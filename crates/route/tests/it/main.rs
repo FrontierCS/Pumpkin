@@ -1,7 +1,3 @@
-//! The model route's closure, against a fake sandbox that sends model requests over a real
-//! session, one at a time. The test is the session's owner: it closes each request, and shows
-//! what would go upstream, or the refusal that the sandbox heard.
-
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -24,7 +20,7 @@ use route::{
 };
 use schema::frame;
 use schema::ir::{Api, HeaderName, ModelName};
-use schema::sandbox::{FromSandbox, Hello, HelloReply, ToSandbox};
+use schema::sandbox::{FromSandbox, Hello, ToSandbox};
 use serde_json::{Value, json};
 use stdx::time::Machine;
 use test_support::http::read_request;
@@ -34,11 +30,8 @@ mod kept;
 mod read;
 mod upstream;
 
-/// A request as its client sends it: method, path, headers and body.
 type Request = (&'static str, String, Vec<(String, String)>, Vec<u8>);
 
-/// Each of `names`, which goes upstream under its own name, or, written `name=other`, under the
-/// other.
 fn models(names: &[&str]) -> BTreeMap<ModelName, ModelName> {
     let model = |name: &str| ModelName::try_from(name.to_owned()).unwrap();
     names
@@ -50,9 +43,6 @@ fn models(names: &[&str]) -> BTreeMap<ModelName, ModelName> {
         .collect()
 }
 
-/// The headers that the Responses API's entry lists, as Codex's library lists them; the Chat
-/// Completions entry and the Gemini API's list none; the Messages entry lists those that Claude
-/// Code sends.
 fn listed(api: Api) -> Headers {
     let names = |names: &[&str]| {
         (names.iter())
@@ -105,8 +95,6 @@ fn listed(api: Api) -> Headers {
     }
 }
 
-/// [`check_apis`] with one entry of the Responses API for `m-large` and `m-small`, and one of Chat
-/// Completions for each of them.
 fn check(cases: &[(&str, Request)], expect: &Expect) {
     let entries = [
         (Api::Responses, &["m-large", "m-small"][..]),
@@ -125,10 +113,6 @@ fn upstream_path(api: Api) -> &'static str {
     }
 }
 
-/// Sends each case's request over a session, as a sandbox, through a route with an entry for each
-/// of `entries`, an API and the models it allows. As the session's owner, it checks against
-/// `expect` what the stand-in model provider received of each that the route admitted, or the
-/// refusal that the sandbox heard.
 fn check_apis(entries: &[(Api, &[&str])], cases: &[(&str, Request)], expect: &Expect) {
     let scratch = TestDir::new();
     let dir = scratch.path();
@@ -199,10 +183,9 @@ fn check_apis(entries: &[(Api, &[&str])], cases: &[(&str, Request)], expect: &Ex
     drop(session);
 }
 
-/// The request line and the headers that the stand-in received, as a snapshot shows them, with
-/// `ureq`'s version masked, which a dependency's update moves.
 fn received_head(line: &str, mut headers: Vec<(String, String)>) -> String {
     for (_, value) in &mut headers {
+        // A dependency's update moves `ureq`'s version.
         if value.starts_with("ureq/") {
             "ureq/<version>".clone_into(value);
         }
@@ -210,9 +193,6 @@ fn received_head(line: &str, mut headers: Vec<(String, String)>) -> String {
     format!("{line} with {headers:?}")
 }
 
-/// The head and the body of a request that the stand-in received, as a snapshot shows them: the
-/// head in full the first time, `first` keeping it, and after that "the same head" if it is, and
-/// the body as "the body as sent" if it is `sent`.
 fn shown_received(
     head: String,
     body: &[u8],
@@ -234,7 +214,6 @@ fn shown_received(
     (head, body)
 }
 
-/// Keeps of an exchange only the names of the headers that the route left behind.
 #[derive(Default)]
 struct Dropped(RefCell<Vec<String>>);
 
@@ -250,7 +229,6 @@ impl Keep for Dropped {
     fn first_output(&self) {}
 }
 
-/// The next of `arrivals`, which must be a model request that arrives within [`HUNG`].
 fn next_model_request(arrivals: &Receiver<Arrival>) -> IncomingModelRequest {
     match arrivals.recv_timeout(HUNG) {
         Ok(Arrival::ModelRequest(incoming)) => incoming,
@@ -258,10 +236,6 @@ fn next_model_request(arrivals: &Receiver<Arrival>) -> IncomingModelRequest {
     }
 }
 
-/// Opens a session on `connection` with a hello, then sends each request in turn, waiting for its
-/// response's end before the next, and returns what it heard back for each: the status, the
-/// headers, the body, and whether it was cut short. It tells `parts`, if any, of each part of a
-/// body as it hears it, and hangs up as it hears the first of request `hangs_up`'s, if any.
 fn fake_sandbox(
     mut connection: UnixStream,
     requests: Vec<Request>,
@@ -269,8 +243,6 @@ fn fake_sandbox(
     hangs_up: Option<u32>,
 ) -> Vec<String> {
     frame::write(&mut connection, &Hello { gpus: None }, &[]).unwrap();
-    let (reply, _) = frame::read::<HelloReply>(&mut connection).unwrap().unwrap();
-    assert_eq!(reply, HelloReply::Accepted, "the answer to the hello");
     let mut heard = Vec::new();
     for (request, (method, path, headers, body)) in (0..).zip(requests) {
         let open = FromSandbox::ModelRequest {
@@ -325,7 +297,6 @@ fn fake_sandbox(
     heard
 }
 
-/// The request headers of the harness the runs use, with ones that must stay behind.
 fn harness_headers() -> Vec<(String, String)> {
     [
         ("host", "127.0.0.1:11235"),
@@ -349,9 +320,6 @@ fn harness_headers() -> Vec<(String, String)> {
     .to_vec()
 }
 
-/// A request's body as the harness sends it: stored nowhere, with tools in an
-/// `additional_tools` item, and an image inline. A function's parameters name a `file_id` and
-/// `tools`, which are no file and no tools.
 fn harness_body() -> Value {
     let parameters = json!({
         "type": "object",
@@ -388,7 +356,6 @@ fn harness_body() -> Value {
     })
 }
 
-/// The harness's request with `edit` applied to its body.
 fn post(edit: impl FnOnce(&mut Value)) -> Request {
     let mut body = harness_body();
     edit(&mut body);
@@ -396,7 +363,6 @@ fn post(edit: impl FnOnce(&mut Value)) -> Request {
     ("POST", "/responses".to_owned(), harness_headers(), body)
 }
 
-/// The request headers of a client of Chat Completions, with ones that must stay behind.
 fn chat_headers() -> Vec<(String, String)> {
     [
         ("host", "127.0.0.1:11235"),
@@ -411,8 +377,6 @@ fn chat_headers() -> Vec<(String, String)> {
     .to_vec()
 }
 
-/// A client's request of Chat Completions with `edit` applied to its body: streamed, with its
-/// usage, a function its model may call, and an image inline.
 fn chat(edit: impl FnOnce(&mut Value)) -> Request {
     let mut body = json!({
         "model": "m-small",
@@ -437,8 +401,6 @@ fn chat(edit: impl FnOnce(&mut Value)) -> Request {
     ("POST", path, chat_headers(), body)
 }
 
-/// The request headers of a client of the Messages API, as Claude Code's are, with ones that must
-/// stay behind.
 fn messages_headers() -> Vec<(String, String)> {
     [
         ("host", "127.0.0.1:11235"),
@@ -457,9 +419,6 @@ fn messages_headers() -> Vec<(String, String)> {
     .to_vec()
 }
 
-/// A client's request of the Messages API with `edit` applied to its body: streamed, with a
-/// system prompt, custom tools, an image inline, and a tool call whose input names a URL and a
-/// file, which are the client's own, and its result. A tool's schema names a `url`.
 fn messages(edit: impl FnOnce(&mut Value)) -> Request {
     let schema = json!({ "type": "object", "properties": { "url": { "type": "string" } } });
     let image = json!({
@@ -500,7 +459,6 @@ fn messages(edit: impl FnOnce(&mut Value)) -> Request {
     ("POST", "/v1/messages".to_owned(), messages_headers(), body)
 }
 
-/// The request headers of a client of the Gemini API, with its key, which must stay behind.
 fn generate_content_headers() -> Vec<(String, String)> {
     [
         ("host", "127.0.0.1:11235"),
@@ -514,10 +472,6 @@ fn generate_content_headers() -> Vec<(String, String)> {
     .to_vec()
 }
 
-/// A client's request of the Gemini API for `m-large`, a stream, with `edit` applied to its
-/// body: with a system instruction, a function declared, whose schema names a `url`, an image
-/// inline, and a function call whose arguments name a URL and tools, which are the client's own,
-/// and its response.
 fn generate_content(edit: impl FnOnce(&mut Value)) -> Request {
     let schema = json!({ "type": "OBJECT", "properties": { "url": { "type": "STRING" } } });
     let image = json!({ "inlineData": { "mimeType": "image/png", "data": "AAAA" } });
@@ -566,7 +520,6 @@ fn at(method: &'static str, path: &str) -> Request {
 )]
 fn closure() {
     let twice = br#"{"model":"m-small","store":true,"store":false,"input":[]}"#;
-    // More unlisted names than `MAX_DROPPED_HEADERS`, one of them twice.
     let (method, path, mut many, body) = post(|_| {});
     many.push(("x-client-request-id".to_owned(), "c-2".to_owned()));
     many.extend((0..MAX_DROPPED_HEADERS).map(|index| (format!("x-n{index:02}"), "v".to_owned())));

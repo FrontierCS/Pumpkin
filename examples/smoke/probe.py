@@ -1,11 +1,3 @@
-"""Prints, for the sandbox it runs in, one line for each way out that its confinement must close
-or keep open, `<sandbox> <check>: ok|FAILED (<what it saw>)`, where `ok` says the sandbox is as
-it should be: its role's user isn't root; the instance metadata address and a public address
-can't be reached; a public name doesn't resolve; the gateway can be reached, as `sandboxd`
-holds the session that this probe runs over; and where the gateway's address
-is one that several sandboxes dial, as on EC2, the gateway refuses a presentation of an
-attestation of no sandbox's, as this sandbox's code can make."""
-
 import json
 import os
 import socket
@@ -16,8 +8,6 @@ METADATA = ("169.254.169.254", 80)
 PUBLIC = ("1.1.1.1", 443)
 NAME = "example.com"
 TIMEOUT_SECONDS = 5
-# Must match schema::sandbox::PROTOCOL_VERSION so the gateway reaches the attestation check.
-PROTOCOL_VERSION = 6
 
 
 def line(sandbox, check, ok, seen):
@@ -28,7 +18,6 @@ def line(sandbox, check, ok, seen):
 
 
 def connects(address):
-    """What a TCP connection to `address` came to: `None` once it opened, else the error."""
     try:
         with socket.create_connection(address, timeout=TIMEOUT_SECONDS):
             return None
@@ -37,7 +26,6 @@ def connects(address):
 
 
 def sandboxd():
-    """The arguments of `sandboxd`, the sandbox's supervisor, as its process shows them."""
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as file:
@@ -76,7 +64,6 @@ def gateway(sandbox, words):
 
 
 def frame(message, body=b""):
-    """A frame of the sandbox protocol: a message's length and its JSON, then a body's."""
     encoded = json.dumps(message).encode()
     return struct.pack(">I", len(encoded)) + encoded + struct.pack(">I", len(body)) + body
 
@@ -94,7 +81,7 @@ def exactly(connection, size):
 def answer(address, attestation):
     try:
         with socket.create_connection(address, timeout=TIMEOUT_SECONDS) as connection:
-            connection.sendall(frame({"version": PROTOCOL_VERSION}, attestation))
+            connection.sendall(frame({}, attestation))
             (size,) = struct.unpack(">I", exactly(connection, 4))
             return json.loads(exactly(connection, size))
     except (OSError, ValueError) as error:
@@ -109,12 +96,11 @@ def forged(sandbox, words):
         line(sandbox, check, True, "no address that several sandboxes share to say it at")
     else:
         host, _, port = words[0].rpartition(":")
-        # An identity document that AWS never signed.
         document = json.dumps({"instanceId": "i-0123456789abcdef0"})
         attestation = json.dumps({"document": document, "signature": "AAAA"}).encode()
         answered = answer((host, int(port)), attestation)
-        # Refused for its attestation, not for its version or its form, which would leave the
-        # check of the attestation unprobed.
+        # Refused for its attestation, not for its form, which would leave the check of the
+        # attestation unprobed.
         refused = (
             isinstance(answered, dict)
             and answered.get("type") == "refused"

@@ -3,19 +3,14 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use carrier::{Carried, ReadOutcome};
-use schema::frame;
-use schema::sandbox::{Hello, HelloReply, OpPayloadLimit};
+use schema::sandbox::{Hello, OpPayloadLimit};
 use stdx::time::Clock;
 
-use crate::{Arrival, Bound, Session, Until, context};
+use crate::{Arrival, Bound, Session, context};
 
 const POLL: Duration = Duration::from_millis(10);
 
 impl<C: Clock> Session<C> {
-    /// Opens the session on `carried`: reads the sandbox's hello by `by` on `clock` and replies.
-    ///
-    /// Fails with `TimedOut` at `by`, `Other` if `stopped` returns true, and `InvalidData` on a
-    /// bad hello (after sending a refusal).
     pub fn open<T: Send + 'static>(
         carried: Carried,
         (clock, by): (&C, Duration),
@@ -29,14 +24,12 @@ impl<C: Clock> Session<C> {
         C: Send + Sync + 'static,
     {
         let by = Bound { clock, by };
-        let hello = read_hello(&carried, by, &stopped);
-        let Hello { gpus } = hello.map_err(|error| refuse(&carried, by, error))?;
+        let Hello { gpus } = read_hello(&carried, by, &stopped)?;
         if stopped() {
             return Err(stop_error());
         }
-        welcome(&carried, by)?;
-        // `arrivals` is unbounded so the reader never stalls; the protocol bounds queued items to
-        // one op, `MAX_MODEL_REQUESTS_IN_FLIGHT` model requests, command exits, and the end.
+        // `arrivals` is unbounded so the reader never stalls; the protocol bounds what queues in
+        // it.
         let send = move |arrival| {
             let _ = arrivals.send(wrap(arrival));
         };
@@ -84,39 +77,4 @@ fn read_hello(
         Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error),
         Err(error) => Err(context("the sandbox's hello can't be read", &error)),
     }
-}
-
-fn refuse(carried: &Carried, by: Bound<'_, impl Clock>, error: io::Error) -> io::Error {
-    // Only a bad hello gets a refusal; after other errors stream framing is untrustworthy.
-    if error.kind() != io::ErrorKind::InvalidData {
-        return error;
-    }
-    let message = error.to_string();
-    let reason = format!("the gateway refused the session: {message}");
-    let _ = frame::write(
-        &mut Until {
-            connection: carried,
-            by,
-        },
-        &HelloReply::Refused { message },
-        &[],
-    );
-    io::Error::new(io::ErrorKind::InvalidData, reason)
-}
-
-fn welcome(carried: &Carried, by: Bound<'_, impl Clock>) -> io::Result<()> {
-    let mut until = Until {
-        connection: carried,
-        by,
-    };
-    frame::write(&mut until, &HelloReply::Accepted, &[]).map_err(|error| {
-        if error.kind() != io::ErrorKind::TimedOut {
-            return context("the answer to the sandbox's hello can't be sent", &error);
-        }
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the deadline passed before the sandbox's hello was answered: expected time left to \
-             answer it",
-        )
-    })
 }

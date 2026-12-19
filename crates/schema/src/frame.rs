@@ -1,9 +1,5 @@
-//! Frames, the unit that a protocol of Pumpkin's programs carries.
-//!
-//! A frame is a message's length and its JSON, then a body's length and its bytes. Both
-//! lengths are big-endian `u32`s, and both are capped, so that a reader never allocates more
-//! than [`MAX_MESSAGE_BYTES`] plus [`MAX_BODY_BYTES`] for a frame. The encoding never changes,
-//! as every version of the sandbox protocol keeps it ([`crate::sandbox`]).
+//! Both lengths of a frame are capped, so that a reader never allocates more than
+//! [`MAX_MESSAGE_BYTES`] plus [`MAX_BODY_BYTES`] for a frame.
 
 use std::io::{self, Read, Write};
 use std::mem;
@@ -11,27 +7,21 @@ use std::mem;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The largest message in a frame.
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
-/// The largest body in a frame. Files longer than this move in several frames.
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
-/// Writes one frame, refusing a message or a body over its maximum.
 pub fn write(writer: &mut impl Write, message: &impl Serialize, body: &[u8]) -> io::Result<()> {
     writer.write_all(&encode(message, body)?)?;
     writer.flush()
 }
 
-/// The bytes of one frame, for a writer that may need several turns to send it.
 pub fn encode(message: &impl Serialize, body: &[u8]) -> io::Result<Vec<u8>> {
     let mut frame = header(message, body.len())?;
     frame.extend_from_slice(body);
     Ok(frame)
 }
 
-/// A frame of `message` whose body is the next bytes of `input`, as many as its limit leaves, up
-/// to [`MAX_BODY_BYTES`]. Fails if `input` ends before its limit.
 pub fn encode_chunk(
     message: &impl Serialize,
     input: &mut io::Take<impl Read>,
@@ -58,7 +48,7 @@ fn header(message: &impl Serialize, size: usize) -> io::Result<Vec<u8>> {
 }
 
 fn encode_len(len: usize, max: usize, what: &str) -> io::Result<[u8; 4]> {
-    // A length that doesn't fit a u32 is over both caps, of at most 1 MiB.
+    // A length that doesn't fit a u32 is over both caps.
     match u32::try_from(len) {
         Ok(encoded) if len <= max => Ok(encoded.to_be_bytes()),
         Ok(_) | Err(_) => Err(io::Error::new(
@@ -68,14 +58,10 @@ fn encode_len(len: usize, max: usize, what: &str) -> io::Result<[u8; 4]> {
     }
 }
 
-/// Reads one frame, or `None` if the connection ended cleanly between frames. It refuses a length
-/// over its cap, and a message that isn't JSON or is no `T`.
 pub fn read<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Option<(T, Vec<u8>)>> {
     Decoder::default().read_one(reader)
 }
 
-/// One stream of frames arriving in pieces. The message must be a `T` before the
-/// decoder accepts even the length of its body.
 pub struct Decoder<T> {
     part: Part<T>,
     filled: usize,
@@ -120,8 +106,6 @@ impl<T: DeserializeOwned> Decoder<T> {
         }
     }
 
-    /// Consumes up to one frame, leaving any following bytes in `input`.
-    /// `None` means more bytes are needed. A decoding error ends the stream.
     pub fn push(&mut self, input: &mut &[u8]) -> io::Result<Option<(T, Vec<u8>)>> {
         self.fill(input, Input::Fragment)
     }
@@ -130,7 +114,6 @@ impl<T: DeserializeOwned> Decoder<T> {
         self.fill(reader, Input::Available)
     }
 
-    /// A peer may close the stream only between frames.
     pub fn eof(&self) -> io::Result<()> {
         if matches!(self.part, Part::MessageLength(_)) && self.filled == 0 {
             Ok(())
