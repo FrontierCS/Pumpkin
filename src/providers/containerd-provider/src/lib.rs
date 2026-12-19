@@ -157,8 +157,8 @@ impl Provider for Containerd {
         path: &Path,
         _interrupted: &dyn Fn() -> bool,
     ) -> Result<SandboxdRef, PublishError> {
-        let path = mountable(path, SANDBOXD_PATH).context("publishing `sandboxd` failed")?;
-        Ok(SandboxdRef::from(path))
+        let path = mountable_path(path, SANDBOXD_PATH).context("publishing `sandboxd` failed")?;
+        Ok(SandboxdRef::from(String::from(path)))
     }
 
     fn meeting(&self) -> Meeting<'_> {
@@ -170,8 +170,7 @@ impl Provider for Containerd {
     }
 
     fn console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
-        let filter = format!("labels.\"{RUN_LABEL}\"=={}", run.as_str());
-        let containers = self.client.list_containers(&filter)?;
+        let containers = self.client.list_containers(&run_filter(run))?;
         let Some(found) = containers.iter().find(|c| c.id == id.as_str()) else {
             return Err(format!(
                 "container {} is no sandbox of run {}: name one that the run's list finds",
@@ -179,11 +178,10 @@ impl Provider for Containerd {
                 run.as_str()
             ));
         };
-        let log_path = found.labels.get(LOG_LABEL).map_or_else(
-            || self.logs_dir.join(format!("{}.log", id.as_str())),
-            PathBuf::from,
-        );
-        let text = tail_log(&log_path, CONSOLE_TAIL_LINES)?;
+        let text = match found.labels.get(LOG_LABEL) {
+            Some(log) => tail_log(Path::new(log), CONSOLE_TAIL_LINES)?,
+            None => String::new(),
+        };
         Ok(Console { text })
     }
 }
@@ -399,13 +397,12 @@ fn mountable_path(host: &Path, container: &str) -> Result<AbsolutePath, String> 
         .map_err(|why| format!("{} can't be mounted at {container}: {why}", host.display()))
 }
 
-fn mountable(host: &Path, container: &str) -> Result<String, String> {
-    mountable_path(host, container).map(String::from)
+fn run_filter(run: &RunTag) -> String {
+    format!("labels.\"{RUN_LABEL}\"=={}", run.as_str())
 }
 
 fn of_run(client: &Client, run: &RunTag) -> Result<Vec<Listed>, String> {
-    let filter = format!("labels.\"{RUN_LABEL}\"=={}", run.as_str());
-    let containers = client.list_containers(&filter)?;
+    let containers = client.list_containers(&run_filter(run))?;
     let mut listed = Vec::with_capacity(containers.len());
     for summary in containers {
         let status = client.task_status(&summary.id)?;
