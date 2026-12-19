@@ -331,11 +331,8 @@ impl Remote {
                 Ok(Box::new(reached))
             }
             (Self::Modal(report), config::RemoteKind::Modal { settings, .. }) => {
-                let pumpkin = workspace::exe("expected Modal's helper beside it");
-                let script = pumpkin.and_then(|pumpkin| modal::helper_beside(&pumpkin));
-                let script = script.map_err(Unusable::Refused)?;
                 let workspace = Workspace::find().map_err(Unusable::Refused)?;
-                let reached = Modal::reach(settings, modal_config, &script, &workspace, &report)?;
+                let reached = Modal::reach(settings, modal_config, &workspace, &report)?;
                 Ok(Box::new(reached))
             }
             (Self::Modal(_), config::RemoteKind::Ec2 { .. }) => {

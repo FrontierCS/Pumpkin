@@ -19,7 +19,7 @@ use workspace::Workspace;
 use crate::assets::Fills;
 use crate::create::Sandboxd;
 use crate::helper::{
-    ConfigFile, Environment, Helper, IMPORT_TIMEOUT, Identity, Profile, Request, Script,
+    ConfigFile, Environment, Helper, IMPORT_TIMEOUT, Identity, Profile, Request, Script, installed,
 };
 use crate::images::Batch;
 
@@ -28,8 +28,6 @@ mod create;
 mod helper;
 mod images;
 mod sandboxes;
-
-pub use helper::helper_beside;
 
 #[derive(Debug, Deserialize)]
 pub struct Settings {
@@ -261,9 +259,9 @@ impl Modal {
     pub fn connect(
         settings: &Settings,
         registry: Registry,
-        script: &Path,
         workspace: &Workspace,
     ) -> Result<Self, String> {
+        let script = installed()?;
         let dir = workspace.provider(PROVIDER_DIR);
         let Settings {
             profile,
@@ -272,7 +270,7 @@ impl Modal {
             dials_from,
             classes,
         } = settings;
-        let script = Script::new(script, &dir, profile.clone(), config.clone());
+        let script = Script::new(&script, &dir, profile.clone(), config.clone());
         let Identity {
             workspace,
             environment,
@@ -316,10 +314,10 @@ impl Modal {
     pub fn reach(
         settings: &Settings,
         config: Option<&Path>,
-        script: &Path,
         workspace: &Workspace,
         recorded: &Recorded,
     ) -> Result<Reached, Unusable> {
+        let script = installed().map_err(Unusable::Refused)?;
         let dir = workspace.provider(PROVIDER_DIR);
         let config = match config {
             Some(config) => {
@@ -328,7 +326,7 @@ impl Modal {
             None => settings.config.clone(),
         };
         let profile = &settings.profile;
-        let script = Script::new(script, &dir, profile.clone(), config);
+        let script = Script::new(&script, &dir, profile.clone(), config);
         let identity =
             (script.identify_recorded(&recorded.environment)).map_err(Unusable::Unreached)?;
         let workspace = &recorded.workspace;

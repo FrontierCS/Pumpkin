@@ -267,14 +267,12 @@ fn connect_remote<'e>(
             Ok((Connected::Ec2(ec2), target))
         }
         config::RemoteKind::Modal { settings, registry } => {
-            let pumpkin = workspace::exe("expected Modal's helper beside it")?;
-            let helper = modal::helper_beside(&pumpkin)?;
             let registry = Registry::new(registry.clone())?;
             let target = RegistryTarget {
                 registry: registry.clone(),
                 repository: settings.images().repository.clone(),
             };
-            let modal = Modal::connect(settings, registry, &helper, &Workspace::find()?)?;
+            let modal = Modal::connect(settings, registry, &Workspace::find()?)?;
             Ok((Connected::Modal(modal), target))
         }
     }
