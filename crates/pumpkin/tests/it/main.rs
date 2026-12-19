@@ -758,7 +758,6 @@ fn lease_task() -> Value {
     };
     let route = json!([{ "api": "responses", "models": ["model-a", "model-b"] }]);
     json!({
-        "ir_version": "pumpkin.ir/v1",
         "name": "example/lease",
         "deadline_seconds": 1800,
         "roles": [

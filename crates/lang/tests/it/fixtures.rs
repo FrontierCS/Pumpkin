@@ -112,7 +112,6 @@ fn tasks() {
                 "target": "final_judge",
                 "timeout_seconds": 120
               },
-              "ir_version": "pumpkin.ir/v1",
               "name": "neutral/judged-neutral",
               "roles": [
                 {
@@ -236,7 +235,6 @@ fn tasks() {
                 "target": "final_judge",
                 "timeout_seconds": 120
               },
-              "ir_version": "pumpkin.ir/v1",
               "name": "neutral/literal",
               "roles": [
                 {
@@ -424,7 +422,6 @@ fn tasks() {
                 "target": "final_judge",
                 "timeout_seconds": 120
               },
-              "ir_version": "pumpkin.ir/v1",
               "name": "neutral/loaded",
               "roles": [
                 {

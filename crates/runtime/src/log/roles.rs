@@ -178,26 +178,33 @@ pub(crate) fn ir_in(dir: &Path) -> Result<Option<ir::Workflow>, ReadError> {
     let Some(bytes) = read_optional(&path)? else {
         return Ok(None);
     };
-    let ir = serde_json::from_slice(&bytes)
-        .or_else(|error| legacy_ir(&bytes).ok_or(error))
-        .map_err(|error| {
-            ReadError::Form(format!(
-                "{} holds an IR that this build doesn't read: {error}",
-                path.display()
-            ))
-        })?;
+    let ir = match serde_json::from_slice(&bytes) {
+        Ok(ir) => Ok(ir),
+        Err(error) => legacy_ir(&bytes).unwrap_or(Err(error)),
+    }
+    .map_err(|error| {
+        ReadError::Form(format!(
+            "{} holds an IR that this build doesn't read: {error}",
+            path.display()
+        ))
+    })?;
     Ok(Some(ir))
 }
 
-/// `bytes` read as an IR in an older form, which a record may hold. A role's `shared` runtime
-/// reads as a `work_phase` target. A target's `lifetime` of `call` or `work` reads as `per_call`
-/// or `work_phase`. An agent's `now` grant, which ran a body to save or lock its output, reads as
-/// a `submit` output grant. `None` if no role holds an older form, or the result isn't an IR. Only
-/// record readers accept it.
-fn legacy_ir(bytes: &[u8]) -> Option<ir::Workflow> {
+/// `bytes` read as an IR in an older form, which a record may hold. An `ir_version` of
+/// `pumpkin.ir/v1`, which older builds wrote, is dropped. A role's `shared` runtime reads as a
+/// `work_phase` target. A target's `lifetime` of `call` or `work` reads as `per_call` or
+/// `work_phase`. An agent's `now` grant, which ran a body to save or lock its output, reads as a
+/// `submit` output grant. `None` if the IR holds no older form, else what reading the converted
+/// IR gives, so that an error names what is still wrong with it. Only record readers accept it.
+fn legacy_ir(bytes: &[u8]) -> Option<Result<ir::Workflow, serde_json::Error>> {
     let mut ir: Value = serde_json::from_slice(bytes).ok()?;
-    let mut converted = false;
-    for role in ir.get_mut("roles")?.as_array_mut()? {
+    let workflow = ir.as_object_mut()?;
+    let mut converted = workflow.get("ir_version") == Some(&Value::from("pumpkin.ir/v1"));
+    if converted {
+        workflow.remove("ir_version");
+    }
+    for role in workflow.get_mut("roles")?.as_array_mut()? {
         let runtime = role.get_mut("runtime")?.as_object_mut()?;
         if runtime.len() == 1
             && let Some(mut shared) = runtime.remove("shared")
@@ -235,5 +242,5 @@ fn legacy_ir(bytes: &[u8]) -> Option<ir::Workflow> {
         }
     }
     converted.then_some(())?;
-    serde_json::from_value(ir).ok()
+    Some(serde_json::from_value(ir))
 }

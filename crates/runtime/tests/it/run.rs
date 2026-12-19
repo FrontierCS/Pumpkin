@@ -17,7 +17,7 @@ use expect_test::{Expect, expect};
 use placement::{ByProvider, Placed};
 use provider::{Provider, Ready};
 use route::{Headers, Key, Serving, UpstreamUrl};
-use runtime::{ModelRoutes, Record, Recorded, Run, System, new_id};
+use runtime::{ModelRoutes, ReadError, Record, Recorded, Run, System, new_id};
 use schema::ir::{self, Api, ModelName, Name};
 use schema::workflow::{ByRole, Workflow};
 use serde_json::{Value, json};
@@ -460,13 +460,15 @@ fn reads_byte_granular_memory_in_record() {
     assert_eq!(old.roles[0].needs.memory_bytes.get(), 1_048_577);
 }
 
-// A record from before output grants holds `now` grants, which the readers take for `submit` ones.
+// A record from before output grants holds `now` grants, which the readers take for `submit` ones,
+// and an `ir_version`, as every record from then does.
 #[test]
 fn reads_now_grants_in_record() {
     let dir = TestDir::new();
     let record = dir.path().join("20261114-120000-00000001");
     begin_record(&record);
     let mut ir = workflow();
+    ir["ir_version"] = json!("pumpkin.ir/v1");
     let now = json!({"name": "final", "now": {
         "body": {"file": "//task.star", "def": "submit"}, "payload_max_bytes": 4096,
     }});
@@ -480,6 +482,47 @@ fn reads_now_grants_in_record() {
         agent.grants[0].function,
         ir::Function::Output(ir::OutputMode::Submit)
     );
+}
+
+// A record from before the IR dropped its own version holds an `ir_version` of `pumpkin.ir/v1`,
+// which the readers drop. They refuse any other.
+#[test]
+fn reads_ir_version_in_record() {
+    let dir = TestDir::new();
+    let read = |id: &str, version: &str| {
+        let record = dir.path().join(id);
+        begin_record(&record);
+        let mut ir = workflow();
+        ir["ir_version"] = json!(version);
+        fs::write(record.join("ir.json"), ir.to_string()).unwrap();
+        Record::open(&record).unwrap().ir()
+    };
+    let unversioned: ir::Workflow = serde_json::from_value(workflow()).unwrap();
+    assert_eq!(
+        read("20261114-120000-00000001", "pumpkin.ir/v1"),
+        Ok(Some(unversioned))
+    );
+    let other = read("20261114-120000-00000002", "pumpkin.ir/v2");
+    assert!(matches!(other, Err(ReadError::Form(_))), "{other:?}");
+}
+
+// An IR of an older form that still doesn't read is refused for what is wrong with it, not for the
+// older form's `ir_version`, which the readers drop.
+#[test]
+fn refuses_an_old_ir_for_its_fault() {
+    let dir = TestDir::new();
+    let record = dir.path().join("20261114-120000-00000001");
+    begin_record(&record);
+    let mut ir = workflow();
+    ir["ir_version"] = json!("pumpkin.ir/v1");
+    ir["roles"][0]["unknown"] = json!(1);
+    fs::write(record.join("ir.json"), ir.to_string()).unwrap();
+    let refused = Record::open(&record).unwrap().ir();
+    let Err(ReadError::Form(message)) = &refused else {
+        panic!("an IR with an unknown field is refused: {refused:?}");
+    };
+    assert!(message.contains("`unknown`"), "{message}");
+    assert!(!message.contains("ir_version"), "{message}");
 }
 
 /// Pretty-printed JSON on one line.
