@@ -14,8 +14,9 @@ Run the [Hello workflow](examples/hello/task.star) on Linux x86-64 with local co
 
 ```console
 $ git clone https://github.com/FrontierCS/Pumpkin && cd Pumpkin
-$ curl --fail --location --remote-name https://github.com/FrontierCS/Pumpkin/releases/latest/download/pumpkin
 $ curl --fail --location --output .pumpkinversion https://github.com/FrontierCS/Pumpkin/releases/latest/download/pumpkinversion
+$ read -r tag _ < .pumpkinversion && git checkout --quiet "$tag"
+$ curl --fail --location --remote-name "https://github.com/FrontierCS/Pumpkin/releases/download/$tag/pumpkin"
 $ chmod +x pumpkin
 $ ./pumpkin run examples/hello/task.star --config examples/containerd.toml --wait
 ```
