@@ -48,4 +48,4 @@ CI retries a failed test twice. A test that then passes is reported as flaky, wi
 
 Keep tests in `cargo xtask ci` independent of containerd, BuildKit, and external services. Loopback connections and temporary files are fine. A test depends only on what it sets up, never on the machine's own configuration, such as `/etc/pumpkin` or `~/.config`, so it passes the same on a laptop, a controller or CI.
 
-The [maintainer](../glossary.md#maintainer) who makes a release chooses which release candidates get a live run. For those candidates, run the checks that `cargo xtask release --help` gives before teams upgrade.
+The maintainer who makes a release chooses which release candidates get a live run. For those candidates, run the checks that `cargo xtask release --help` gives before teams upgrade.

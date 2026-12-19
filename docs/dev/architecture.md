@@ -13,7 +13,7 @@ A run takes five steps.
 1. Pumpkin evaluates the task's Starlark to its images and a workflow IR, which declares roles, grants, model routes, the work deadline, and the final call.
 2. One driver process runs the workflow, on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images into local containerd (`containerd`) or an OCI registry (`ec2`, `modal`), and providers create a sandbox per role instance.
 3. In each container, `sandboxd` meets the driver's gateway by dialing it or by being dialed. It holds a session that carries files, commands, ops, and model requests.
-4. The decision core turns each event into actions, which the runtime carries out and records. The model route forwards the model requests it admits.
+4. The decision core, the part of the driver that does no I/O and reads no clock, turns each event into actions, which the runtime carries out and records. The model route forwards the model requests it admits.
 5. Once all agents' work has ended, the final call runs on its own target and returns the result. The runtime deletes the sandboxes and writes the outcome.
 
 ![The driver reaches sandboxes through its gateway and model providers through the model route.](figures/run-machines.svg)
@@ -58,7 +58,7 @@ A carrier binds a connection to one sandbox before its session opens. Each modul
 
 ### `crates/provider`, `crates/containerd`, `crates/engine`, `crates/aws`
 
-A `Provider` reserves capacity, publishes images, and creates sandboxes. Its `Sweep` touches only sandboxes with the given `RunTag`, so runs sharing a provider never reach each other's sandboxes. A provider call depends only on its arguments and what the platform holds, never on an earlier call, so a new process can reap a run from its record.
+A `Provider` reserves capacity, publishes images, and creates sandboxes. Its `Sweep`, which lists and deletes a run's sandboxes for the run's cleanup and for a reap, touches only sandboxes with the given `RunTag`, so runs sharing a provider never reach each other's sandboxes. A provider call depends only on its arguments and what the platform holds, never on an earlier call, so a new process can reap a run from its record.
 
 No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. `containerd` is the gRPC client and confined OCI spec builder shared by local and EC2 sandboxes. `engine` drives BuildKit (`buildctl`) and OCI registries to build images. `aws::Cli` runs only declared calls, and each `Call` names what IAM must allow, so `pumpkin-admin policy` prints complete policies.
 

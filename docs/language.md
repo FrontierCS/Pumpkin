@@ -42,7 +42,7 @@ lib.star:2:5: a `for` statement is not in Pumpkin's Starlark: build the list wit
 
 ## Files and `load`
 
-Pumpkin searches upward from the entry file's directory for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Pumpkin reserves `@pumpkin//` for the standard library, which currently contains no files. A label with that prefix never resolves to a task file. For harnesses, see [Models](models.md#harnesses).
+Pumpkin searches upward from the entry file's directory for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Pumpkin reserves `@pumpkin//` for the standard library, which holds no files. A label with that prefix never resolves to a task file. For harnesses, see [Models](models.md#harnesses).
 
 Put `load` statements first. Each imports top-level names from another file and can give each a local name.
 

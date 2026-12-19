@@ -1,6 +1,6 @@
 # Preparing a change for review
 
-This guide is for anyone who prepares or reviews a Pumpkin PR. A [maintainer](../glossary.md#maintainer) reviews and merges each PR. Keep each PR to one change. Write an issue so that someone can start the work from it.
+This guide is for anyone who prepares or reviews a Pumpkin PR. A maintainer reviews and merges each PR. Keep each PR to one change. Write an issue so that someone can start the work from it.
 
 For a new command, public API, or feature, name its consumer in this change or a linked one. Discuss a proposal with no caller before you implement it. Explain why a new crate, dependency, or public item belongs in Pumpkin. For a breaking change, show what task authors gain and how they migrate.
 
