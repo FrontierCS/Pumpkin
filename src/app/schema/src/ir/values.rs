@@ -47,30 +47,28 @@ macro_rules! checked_string {
 pub(super) use checked_string;
 
 checked_string!(
-    /// The name of a role or grant, a provider, a class of sandbox, or a sandbox within its
-    /// run: 1 to 64 characters from a-z, 0-9, `_` and `-`, starting with a letter.
+    /// A name: at most [`MAX_NAME_BYTES`] characters of a-z, 0-9, `_` and `-`, starting with a
+    /// letter.
     Name,
     check_name
 );
 
 checked_string!(
-    /// A workflow's name, such as `vendor/task`: 1 to 128 characters
-    /// from A-Z, a-z, 0-9, `.`, `_`, `-` and `/`.
+    /// A workflow's name, such as `vendor/task`: at most [`MAX_WORKFLOW_NAME_BYTES`] characters of
+    /// A-Z, a-z, 0-9, `.`, `_`, `-` and `/`, and not empty.
     WorkflowName,
     check_workflow_name
 );
 
 checked_string!(
-    /// An image, by the digest of its manifest: `sha256:` and 64 lowercase hexadecimal digits.
-    ///
-    /// A manifest names one platform's configuration and layers, so the digest names the same
-    /// bytes wherever they are kept, and nothing of where to fetch them.
+    /// An image, by the digest of its manifest: `sha256:` and its [`SHA256_HEX_DIGITS`] lowercase
+    /// hexadecimal digits.
     Image,
     check_image
 );
 
 checked_string!(
-    /// A content digest: `sha256:` and 64 lowercase hexadecimal digits.
+    /// A content digest: `sha256:` and its [`SHA256_HEX_DIGITS`] lowercase hexadecimal digits.
     Sha256Digest,
     check_sha256_digest
 );
@@ -89,36 +87,36 @@ checked_string!(
 );
 
 checked_string!(
-    /// A path in a sandbox that a workflow may put a directory or a file at: an
-    /// [`AbsolutePath`] other than `/`, outside the directories that hold Pumpkin's own files
-    /// ([`sandbox`](crate::sandbox)).
+    /// A path in a sandbox that a workflow may put a directory or a file at: an absolute path
+    /// other than `/`, outside the directories that hold Pumpkin's own files.
     RolePath,
     check_role_path
 );
 
 checked_string!(
-    /// A path in a sandbox that a role holds an asset at: a [`RolePath`] outside `/dev`, `/proc`
-    /// and `/sys`.
+    /// A path in a sandbox that a role holds an asset at: one that a workflow may put a file at,
+    /// outside `/dev`, `/proc` and `/sys`.
     AssetPath,
     check_asset_path
 );
 
 checked_string!(
-    /// An `https://` URL with a host, of at most 8000 bytes, with no user, and no whitespace or
-    /// control character.
+    /// An `https://` URL with a host, of at most [`MAX_URL_BYTES`] bytes, with no user, and no
+    /// whitespace or control character.
     HttpsUrl,
     check_https_url
 );
 
 checked_string!(
-    /// The name of a model the model provider serves.
+    /// The name of a model the model provider serves: one word.
     ModelName,
     check_model_name
 );
 
 checked_string!(
-    /// The name of an HTTP header that a model route's entry passes: 1 to 64 lowercase characters
-    /// of an HTTP token ([RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2)).
+    /// The name of an HTTP header that a model route's entry passes: at most
+    /// [`MAX_HEADER_NAME_BYTES`] lowercase characters of an HTTP token
+    /// ([RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2)).
     ///
     /// None names a header that carries a credential, picks an account, signs a request, frames a
     /// message or sets its coding, which the route passes for no workflow. The refusal covers
@@ -173,7 +171,11 @@ impl Name {
     }
 }
 
-const MAX_NAME_BYTES: usize = 64;
+pub const MAX_NAME_BYTES: usize = 64;
+
+pub const SHA256_HEX_DIGITS: usize = 64;
+
+pub const MAX_WORKFLOW_NAME_BYTES: usize = 128;
 
 const fn is_name(name: &str) -> bool {
     let [first, rest @ ..] = name.as_bytes() else {
@@ -195,15 +197,15 @@ fn check_name(name: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "`{}` is not a valid name: use 1 to 64 characters from a-z, 0-9, `_` and `-`, \
-             starting with a letter",
+            "`{}` is not a valid name: use 1 to {MAX_NAME_BYTES} characters from a-z, 0-9, `_` \
+             and `-`, starting with a letter",
             name.escape_debug()
         ))
     }
 }
 
 fn check_workflow_name(name: &str) -> Result<(), String> {
-    let valid = (1..=128).contains(&name.len())
+    let valid = (1..=MAX_WORKFLOW_NAME_BYTES).contains(&name.len())
         && name
             .chars()
             .all(|char| char.is_ascii_alphanumeric() || matches!(char, '.' | '_' | '-' | '/'));
@@ -211,8 +213,8 @@ fn check_workflow_name(name: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "`{}` is not a valid workflow name: use 1 to 128 characters from A-Z, a-z, 0-9, \
-             `.`, `_`, `-` and `/`",
+            "`{}` is not a valid workflow name: use 1 to {MAX_WORKFLOW_NAME_BYTES} characters \
+             from A-Z, a-z, 0-9, `.`, `_`, `-` and `/`",
             name.escape_debug()
         ))
     }
@@ -222,7 +224,7 @@ fn check_image(image: &str) -> Result<(), String> {
     check_sha256_digest(image).map_err(|_| {
         format!(
             "`{}` is not an image's manifest digest: name the image by that digest alone, \
-             `sha256:` and 64 lowercase hexadecimal digits",
+             `sha256:` and {SHA256_HEX_DIGITS} lowercase hexadecimal digits",
             image.escape_debug()
         )
     })
@@ -230,7 +232,7 @@ fn check_image(image: &str) -> Result<(), String> {
 
 fn check_sha256_digest(digest: &str) -> Result<(), String> {
     let valid = digest.strip_prefix("sha256:").is_some_and(|hex| {
-        hex.len() == 64
+        hex.len() == SHA256_HEX_DIGITS
             && hex
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -239,7 +241,7 @@ fn check_sha256_digest(digest: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "`{}` is not a digest: use `sha256:` and 64 lowercase hexadecimal digits",
+            "`{}` is not a digest: use `sha256:` and {SHA256_HEX_DIGITS} lowercase hexadecimal digits",
             digest.escape_debug()
         ))
     }
@@ -471,7 +473,7 @@ fn check_asset_path(path: &str) -> Result<(), String> {
 
 // The least that RFC 9110 asks every sender and recipient to take:
 // https://www.rfc-editor.org/rfc/rfc9110.html#section-4.1
-const MAX_URL_BYTES: usize = 8000;
+pub const MAX_URL_BYTES: usize = 8000;
 
 fn check_https_url(url: &str) -> Result<(), String> {
     let refused = |url: &str, why: &str| {
@@ -558,7 +560,7 @@ fn check_model_name(name: &str) -> Result<(), String> {
 }
 
 /// The most bytes a [`HeaderName`] holds, as many as a [`Name`].
-const MAX_HEADER_NAME_BYTES: usize = MAX_NAME_BYTES;
+pub const MAX_HEADER_NAME_BYTES: usize = MAX_NAME_BYTES;
 
 fn check_header_name(name: &str) -> Result<(), String> {
     // HTTP `tchar`, letters in lowercase, as the gateway names a request's headers and the HTTP
@@ -568,8 +570,8 @@ fn check_header_name(name: &str) -> Result<(), String> {
     };
     if name.is_empty() || name.len() > MAX_HEADER_NAME_BYTES || !name.chars().all(token) {
         return Err(format!(
-            "`{}` is not a header name: use 1 to 64 characters from a-z, 0-9 and \
-             ``!#$%&'*+-.^_`|~``",
+            "`{}` is not a header name: use 1 to {MAX_HEADER_NAME_BYTES} characters from a-z, \
+             0-9 and ``!#$%&'*+-.^_`|~``",
             name.escape_debug()
         ));
     }
@@ -680,8 +682,8 @@ fn is_device_name(name: &str) -> bool {
     !name.is_empty() && !name.chars().any(char::is_control)
 }
 
-/// Permission bits, from `0000` to `0777`: read, write and execute, for a file's owner, its
-/// group and others. Written as four octal digits, as `chmod` takes them, such as `0644`.
+/// Permission bits for a file's owner, its group and others: `0` and three octal digits, such as
+/// `0644`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Mode(u16);

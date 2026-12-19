@@ -19,6 +19,39 @@ pub fn exe(expected: &str) -> Result<PathBuf, String> {
     exe.map_err(|error| format!("this `pumpkin`'s executable can't be found ({error}): {expected}"))
 }
 
+/// The docs that ship with this `pumpkin`: its release's, or its checkout's in a development
+/// build.
+pub fn shipped_docs() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let root = exe
+        .parent()
+        .filter(|bin| bin.file_name() == Some("bin".as_ref()))?
+        .parent()?;
+    let docs = match root.file_name() == Some(DIR.as_ref()) {
+        true => root.parent()?.join("docs"),
+        false if root.join("commit").is_file() => root.join("docs"),
+        false => return None,
+    };
+    docs.is_dir().then_some(docs)
+}
+
+/// Where `page` of the docs, and the section that it may name after `#`, is: in the docs that ship
+/// with this `pumpkin`, or else under `docs/`. A section follows in parentheses.
+pub fn docs(page: &str) -> String {
+    let (file, section) = match page.split_once('#') {
+        Some((file, section)) => (file, Some(section)),
+        None => (page, None),
+    };
+    let path = match shipped_docs() {
+        Some(docs) => docs.join(file).display().to_string(),
+        None => format!("docs/{file}"),
+    };
+    match section {
+        Some(section) => format!("{path} (#{section})"),
+        None => path,
+    }
+}
+
 pub fn home(instead: &str) -> Result<PathBuf, String> {
     let home = env::var_os("HOME").filter(|home| !home.is_empty());
     home.map(PathBuf::from)

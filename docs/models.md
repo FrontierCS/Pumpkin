@@ -26,7 +26,7 @@ List the route's entries under the role's `egress.model`. The [Codex harness](ex
 
 <!-- endinclude -->
 
-Choose an `api` from the schema's [`Api` values](../src/app/schema/src/ir.rs). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
+Choose an `api` from its [values](workflows.md#keys). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
 
 The route refuses requests that use provider-side state, run provider-side tools, or ask the model provider to fetch external URLs.
 
@@ -46,7 +46,7 @@ In the `pumpkin wait` summary, each `budget <role> (<models>)` line compares spe
 
 ## Upstreams and prices
 
-For each upstream, add an `[upstreams.<name>]` table to the machine's configuration. Run `pumpkin help config` for the keys and an example.
+For each upstream, add an `[upstreams.<name>]` table to the machine's configuration, with the keys that [Configuration](configuration.md#keys) gives.
 
 If a model goes quiet while producing a response, you can allow longer gaps by setting `idle_read_timeout_seconds = 600` in its upstream table. For a controller run, set it on the machine that submits the run.
 

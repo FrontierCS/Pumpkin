@@ -69,7 +69,7 @@ use log::{Entry, Log, Targeted};
 use model::Served;
 pub use model::{KeptPart, KeptRequest};
 use op::{Unanswered, accepts, request};
-pub use price::TokenPrices;
+pub use price::{MAX_USD_PER_MTOK, TokenPrices};
 pub use read_error::ReadError;
 pub use record::{
     BUILD, Build, Ending, Reaped, Record, RouteEntry, Writer, ir_json, minted, named, new_id,

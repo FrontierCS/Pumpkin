@@ -16,6 +16,7 @@ pub struct NamedSession {
     /// The public description shown to this target when it queries its grants.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub help: String,
+    /// As an agent's grant of a session.
     pub session: Session,
 }
 
@@ -23,16 +24,16 @@ pub struct NamedSession {
 /// runs the commands its holder sends, called as `<name>.open`, `.run`, `.put`, `.get`, `.status`
 /// and `.close`.
 ///
-/// A lease runs one command at a time, until the holder closes it, its time runs out, or the
-/// holder's work ends: the work phase, for the agent; its body, for a target's call. Its time runs
-/// from when its runner is ready until it ends. A target's limits are each call's: a call starts
-/// with all of them.
+/// A lease runs one command or transfer at a time, across all its containers, until the holder
+/// closes it, its time runs out, or the holder's work ends: the work phase, for the agent; its
+/// body, for a target's call. Its time runs from when its runner is ready until it ends. A
+/// target's limits are each call's: a call starts with all of them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
     /// The runner role that each lease starts afresh. Distinct agents may lease the same runner
     /// role. A target's session names a runner no other session names. An agent's runner, and
-    /// each of its [companions](super::RunnerRuntime::companions), has an image no target has.
+    /// each of its companions, has an image no target has.
     pub runner: Name,
     /// The most leases open at once, each until its runner is gone.
     pub instances: NonZeroU32,
@@ -46,7 +47,7 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<NonZeroU64>,
     /// The most bytes of files each transfer may move, at most
-    /// [`MAX_TRANSFER_BYTES`](crate::sandbox::MAX_TRANSFER_BYTES): a tree that holds more is
+    /// [`MAX_TRANSFER_BYTES`](crate::sandbox::MAX_TRANSFER_BYTES) bytes: a tree that holds more is
     /// refused as it is collected.
     pub transfer_bytes: NonZeroU64,
 }

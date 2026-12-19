@@ -13,13 +13,9 @@ use crate::Tokens;
 
 /// The most a price may be, in US dollars a million tokens, as [`schema::workflow::UsdPerHour`]
 /// bounds a sandbox's.
-const MAX_USD_PER_MTOK: f64 = 1e6;
+pub const MAX_USD_PER_MTOK: f64 = 1e6;
 
-/// What a model's tokens cost, each kind in US dollars a million tokens, from 0 to a million.
-///
-/// `input` prices the input that the upstream neither read from its cache nor wrote to it;
-/// `cached` and `cache_write`, if given, the input it read from its cache and wrote to it; and
-/// `output` the output, the reasoning's included.
+/// Each kind's price, in US dollars a million tokens, at most [`MAX_USD_PER_MTOK`].
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(try_from = "Stated")]
 pub struct TokenPrices {
@@ -34,9 +30,13 @@ pub struct TokenPrices {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stated {
+    /// The input that the upstream neither read from its cache nor wrote to it.
     input: f64,
+    /// The input that the upstream read from its cache.
     cached: Option<f64>,
+    /// The input that the upstream wrote to its cache.
     cache_write: Option<f64>,
+    /// The output, reasoning included.
     output: f64,
 }
 

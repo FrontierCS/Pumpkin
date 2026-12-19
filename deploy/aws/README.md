@@ -69,7 +69,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 ### What the outputs feed
 
-- `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's `~/.config/pumpkin/pumpkin.toml`. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.modal]`, as `./pumpkin help config` explains.
+- `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's `~/.config/pumpkin/pumpkin.toml`. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.modal]`, as [Configuration](../../docs/configuration.md) explains.
 - `terraform output -raw client_policy_arn` names the IAM policy a member's machine needs. Attach it through the team's root, or set `role` to the machine's IAM role name and run `aws iam attach-role-policy --role-name "$role" --policy-arn "$(terraform output -raw client_policy_arn)"`. For an IAM user, use `attach-user-policy` with `--user-name`. See [the client policy](policies/client.json.tftpl).
 - `terraform output -raw modal_secret_command` prints the `modal secret create` command each Modal workspace runs once so Modal can pull role images from ECR.
 

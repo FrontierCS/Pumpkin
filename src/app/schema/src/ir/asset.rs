@@ -6,22 +6,22 @@ use serde::{Deserialize, Serialize};
 
 use super::values::{AssetPath, HttpsUrl, RelativePath, Sha256Digest};
 
-/// Files at a path in each of a role's sandboxes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Asset {
+    /// Where the asset is in each sandbox.
     pub path: AssetPath,
+    /// The files it holds.
     pub files: AssetFiles,
 }
 
-/// The files of an [`Asset`], each pinned by its SHA-256: 1 to 100,000 files, no two at one path,
-/// and none below another's path.
-///
-/// A digest names them, by which a provider keeps them once for every asset that holds them. It
-/// is `sha256:` and the SHA-256 of one line for each file, in the bytewise order of their paths.
-/// A line is the file's SHA-256 as 64 hexadecimal digits, two spaces, its path and a newline. The
-/// URLs stay out, as a file is the same wherever it is served. The sizes stay out, as each
-/// SHA-256 already pins its file's size.
+/// An asset's files, each pinned by its SHA-256: at least one, at most [`MAX_ASSET_FILES`], no two
+/// at one path, and none below another's path.
+// A digest names them, by which a provider keeps them once for every asset that holds them. It is
+// `sha256:` and the SHA-256 of one line for each file, in the bytewise order of their paths. A
+// line is the file's SHA-256 as 64 hexadecimal digits, two spaces, its path and a newline. The
+// URLs stay out, as a file is the same wherever it is served. The sizes stay out, as each SHA-256
+// already pins its file's size.
 // The lines are those of Go's module hash, which it hashes again too:
 // https://github.com/golang/mod/blob/b71060237c896c7c9fc602ab66e33ea6079659fa/sumdb/dirhash/hash.go#L30-L65
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,14 +33,15 @@ pub struct AssetFiles(Vec<AssetFile>);
 pub struct AssetFile {
     /// Where it is below its asset's path. It holds no newline.
     pub path: RelativePath,
+    /// Where the file is fetched from.
     pub url: HttpsUrl,
+    /// In bytes.
     pub size: u64,
+    /// The SHA-256 that the fetched file has.
     pub sha256: Sha256Digest,
 }
 
-// The same number as `runtime`'s `ENTRIES`, the most files and directories that the host
-// collects from a sandbox in one tree.
-const MAX_ASSET_FILES: usize = 100_000;
+pub const MAX_ASSET_FILES: usize = 100_000;
 
 impl AssetFiles {
     /// Each file, in the IR's order.

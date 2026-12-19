@@ -17,13 +17,15 @@ use super::{Label, Name};
 pub struct Final {
     /// The target that the call starts, which no job function names.
     pub target: Name,
+    /// The `def` that the call runs.
     pub body: FinalBody,
     /// The keyword arguments that the call passes the body, by the keyword-only parameter each
     /// names; absent, none.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub keywords: serde_json::Map<String, serde_json::Value>,
-    /// Maximum bytes per agent output. Each arrives in one op, so this cannot exceed
-    /// [`MAX_OP_PAYLOAD_BYTES`](crate::sandbox::MAX_OP_PAYLOAD_BYTES).
+    /// The most bytes of each agent's output, at most
+    /// [`MAX_OP_PAYLOAD_BYTES`](crate::sandbox::MAX_OP_PAYLOAD_BYTES) bytes, since each arrives in
+    /// an op.
     pub payload_max_bytes: NonZeroU64,
     /// The call's timeout, counted from its target's start.
     pub timeout_seconds: NonZeroU64,

@@ -50,6 +50,9 @@ use meets::{Listening, Meets, Registrations, WithCompanions, listening};
 /// The most entries, files and directories, that the host collects from a sandbox in one tree.
 pub(super) const ENTRIES: u64 = 100_000;
 
+// An asset holds no more files than the host collects from a sandbox in one tree.
+const _: () = assert!(ENTRIES >= schema::ir::MAX_ASSET_FILES as u64);
+
 // What a sandbox's `/pumpkin` holds at most: anything collected from below it fits.
 const PUMPKIN: Limits = Limits {
     bytes: PUMPKIN_BYTES,

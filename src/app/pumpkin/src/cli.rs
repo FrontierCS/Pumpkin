@@ -4,7 +4,7 @@ mod notes;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
-use std::{env, iter, mem};
+use std::{iter, mem};
 
 use clap::builder::styling::{AnsiColor, Effects, Style, Styles};
 use clap::builder::{OsStringValueParser, StyledStr, TypedValueParser};
@@ -19,7 +19,7 @@ use provider::RunTag;
 use schema::ir::Sha256Digest;
 use task::Entry;
 
-use self::notes::{ADMIN, CONFIG, Layout, NOTES, Notes, section};
+use self::notes::{ADMIN, Layout, NOTES, Notes, section};
 use crate::Reader;
 
 /// Run workflows of agents in sandboxes.
@@ -98,13 +98,12 @@ enum Parsed {
     /// With `[controllers.<name>]` in the configuration and no `--runs`, `view` serves the
     /// controller's runs.
     View(View),
-    /// Print the help of a command or a topic.
+    /// Print the help of a command.
     ///
-    /// Without a command or a topic, `help` prints what `pumpkin --help` does.
+    /// Without a command, `help` prints what `pumpkin --help` does.
     Help {
-        /// A command, or the topic `config`.
-        #[arg(value_name = "topic")]
-        topic: Option<String>,
+        #[arg(value_name = "command")]
+        command: Option<String>,
     },
     /// Remove what ended runs left.
     ///
@@ -245,23 +244,12 @@ impl Help {
         } = self;
         let mut text = help(&mut program.command(), name.as_deref(), action.as_deref());
         if let (Program::Pumpkin, None) = (program, name)
-            && let Some(docs) = released_docs()
+            && let Some(docs) = workspace::shipped_docs()
         {
-            text.push_str(&notes::docs(&docs));
+            text.push_str(&notes::docs(&docs.display().to_string()));
         }
         text
     }
-}
-
-fn released_docs() -> Option<String> {
-    let exe = env::current_exe().ok()?;
-    let bin = exe
-        .parent()
-        .filter(|bin| bin.file_name() == Some("bin".as_ref()))?;
-    let root = bin.parent()?;
-    let docs = root.join("docs");
-    let released = root.join("commit").is_file() && docs.is_dir();
-    released.then(|| docs.into_os_string().into_string().ok())?
 }
 
 /// The program that a command line is for. One executable runs as either, by its name.
@@ -585,7 +573,7 @@ pub(crate) struct Fmt {
 
 const ENTRY_HELP: &str = "A task's entry file, below the nearest directory that holds PUMPKIN.star";
 
-const CONFIG_HELP: &str = "The machine's configuration, which `pumpkin help config` describes \
+const CONFIG_HELP: &str = "The machine's configuration \
                            (default: `$HOME/.config/pumpkin/pumpkin.toml`)";
 
 const CONTROLLER_HELP: &str = "The controller of the configuration's `[controllers.<name>]` to \
@@ -770,7 +758,7 @@ fn command_of(cli: &mut clap::Command, parsed: Parsed) -> Result<Command, clap::
             run: job_run(cli, command)?,
         }),
         Parsed::Driver(driver) => Command::Driver(driver),
-        Parsed::Help { topic } => return help_of(cli, topic.as_deref()),
+        Parsed::Help { command } => return help_of(cli, command.as_deref()),
     })
 }
 
@@ -786,31 +774,34 @@ fn job_run(cli: &mut clap::Command, command: Vec<OsString>) -> Result<Run, clap:
     })
 }
 
-fn help_of(cli: &mut clap::Command, topic: Option<&str>) -> Result<Command, clap::Error> {
-    let Some(topic) = topic else {
+fn help_of(cli: &mut clap::Command, name: Option<&str>) -> Result<Command, clap::Error> {
+    let Some(name) = name else {
         return Ok(Command::Help(Help {
             program: Program::Pumpkin,
             name: None,
             action: None,
         }));
     };
-    if topic == "config" {
-        return Ok(Command::Print(notes::topic(CONFIG).into()));
-    }
     let names: Vec<String> = (cli.get_subcommands())
         .filter(|command| listed(command))
         .map(|command| format!("`{}`", command.get_name()))
         .collect();
-    if names.iter().any(|name| name.trim_matches('`') == topic) {
+    if names.iter().any(|listed| listed.trim_matches('`') == name) {
         return Ok(Command::Help(Help {
             program: Program::Pumpkin,
-            name: Some(topic.to_owned()),
+            name: Some(name.to_owned()),
             action: None,
         }));
     }
+    let page = if name == "config" {
+        "configuration.md"
+    } else {
+        "running.md"
+    };
     let problem = format!(
-        "there is no help for `{topic}`: expected a command ({}) or a topic (`config`)",
-        names.join(", ")
+        "there is no help for `{name}`: name a command ({}), or read the docs at {}",
+        names.join(", "),
+        workspace::docs(page)
     );
     Err(match cli.find_subcommand_mut("help") {
         Some(command) => command.error(ErrorKind::InvalidValue, problem),
@@ -860,12 +851,8 @@ fn command() -> clap::Command {
     let rare: Vec<(&str, &str)> = (rare.iter())
         .map(|(name, about)| (name.as_str(), about.as_str()))
         .collect();
-    let topics = [("config", "The machine's configuration, pumpkin.toml")];
-    let lists = [
-        section("Rarely needed", &rare, Layout::Columns),
-        section("Topics", &topics, Layout::Columns),
-    ];
-    noted(cli.after_help(lists.join("\n\n")), NOTES)
+    let rare = section("Rarely needed", &rare, Layout::Columns);
+    noted(cli.after_help(rare), NOTES)
 }
 
 /// `cli` with each of `notes` ending the help of the command that it names.

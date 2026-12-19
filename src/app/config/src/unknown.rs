@@ -29,10 +29,10 @@ pub(super) fn known(path: &Path, text: &str, unknown: &[Vec<Step>]) -> Result<()
     let names = removed(&mut document, unknown);
     let them = if names.len() == 1 { "it" } else { "them" };
     Err(format!(
-        "{}: no table of a configuration takes {}: remove {them}, as `pumpkin help config` says \
-         what each table takes",
+        "{}: no table of a configuration takes {}: remove {them}, as {} says what each table takes",
         path.display(),
-        names.join(", ")
+        names.join(", "),
+        super::reference()
     ))
 }
 

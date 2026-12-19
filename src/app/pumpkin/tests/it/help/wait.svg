@@ -1,4 +1,4 @@
-<svg width="852px" height="992px" xmlns="http://www.w3.org/2000/svg">
+<svg width="852px" height="974px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -64,69 +64,67 @@
 </tspan>
     <tspan x="10px" y="406px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--config</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;file&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="424px"><tspan>          The machine's configuration, which `pumpkin help config` describes (default:</tspan>
+    <tspan x="10px" y="424px"><tspan>          The machine's configuration (default: `$HOME/.config/pumpkin/pumpkin.toml`)</tspan>
 </tspan>
-    <tspan x="10px" y="442px"><tspan>          `$HOME/.config/pumpkin/pumpkin.toml`)</tspan>
+    <tspan x="10px" y="442px">
 </tspan>
-    <tspan x="10px" y="460px">
+    <tspan x="10px" y="460px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--controller</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="478px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--controller</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;</tspan>
+    <tspan x="10px" y="478px"><tspan>          The controller of the configuration's `[controllers.&lt;name&gt;]` to reach (default: its one</tspan>
 </tspan>
-    <tspan x="10px" y="496px"><tspan>          The controller of the configuration's `[controllers.&lt;name&gt;]` to reach (default: its one</tspan>
+    <tspan x="10px" y="496px"><tspan>          controller)</tspan>
 </tspan>
-    <tspan x="10px" y="514px"><tspan>          controller)</tspan>
+    <tspan x="10px" y="514px">
 </tspan>
-    <tspan x="10px" y="532px">
+    <tspan x="10px" y="532px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--outcome</tspan>
 </tspan>
-    <tspan x="10px" y="550px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--outcome</tspan>
+    <tspan x="10px" y="550px"><tspan>          Print the run's outcome.json on the standard output once it ends, even if it failed to</tspan>
 </tspan>
-    <tspan x="10px" y="568px"><tspan>          Print the run's outcome.json on the standard output once it ends, even if it failed to</tspan>
+    <tspan x="10px" y="568px"><tspan>          start</tspan>
 </tspan>
-    <tspan x="10px" y="586px"><tspan>          start</tspan>
+    <tspan x="10px" y="586px">
 </tspan>
-    <tspan x="10px" y="604px">
+    <tspan x="10px" y="604px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan>
 </tspan>
-    <tspan x="10px" y="622px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan>
+    <tspan x="10px" y="622px"><tspan>          Print help</tspan>
 </tspan>
-    <tspan x="10px" y="640px"><tspan>          Print help</tspan>
+    <tspan x="10px" y="640px">
 </tspan>
-    <tspan x="10px" y="658px">
+    <tspan x="10px" y="658px"><tspan class="fg-bright-green bold">Examples:</tspan>
 </tspan>
-    <tspan x="10px" y="676px"><tspan class="fg-bright-green bold">Examples:</tspan>
+    <tspan x="10px" y="676px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin wait 20261108-000905-126a21e9</tspan>
 </tspan>
-    <tspan x="10px" y="694px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin wait 20261108-000905-126a21e9</tspan>
+    <tspan x="10px" y="694px"><tspan>          Wait for the run with this id</tspan>
 </tspan>
-    <tspan x="10px" y="712px"><tspan>          Wait for the run with this id</tspan>
+    <tspan x="10px" y="712px">
 </tspan>
-    <tspan x="10px" y="730px">
+    <tspan x="10px" y="730px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin wait 126a</tspan>
 </tspan>
-    <tspan x="10px" y="748px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin wait 126a</tspan>
+    <tspan x="10px" y="748px"><tspan>          Wait for the one run whose id's last 8 digits start with `126a`</tspan>
 </tspan>
-    <tspan x="10px" y="766px"><tspan>          Wait for the one run whose id's last 8 digits start with `126a`</tspan>
+    <tspan x="10px" y="766px">
 </tspan>
-    <tspan x="10px" y="784px">
+    <tspan x="10px" y="784px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin wait runs/20261108-000905-126a21e9</tspan>
 </tspan>
-    <tspan x="10px" y="802px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin wait runs/20261108-000905-126a21e9</tspan>
+    <tspan x="10px" y="802px"><tspan>          Wait for the run that this record holds</tspan>
 </tspan>
-    <tspan x="10px" y="820px"><tspan>          Wait for the run that this record holds</tspan>
+    <tspan x="10px" y="820px">
 </tspan>
-    <tspan x="10px" y="838px">
+    <tspan x="10px" y="838px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin wait --outcome 126a &gt; outcome.json</tspan>
 </tspan>
-    <tspan x="10px" y="856px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin wait --outcome 126a &gt; outcome.json</tspan>
+    <tspan x="10px" y="856px"><tspan>          Wait for a run, and save its outcome.json once it ends</tspan>
 </tspan>
-    <tspan x="10px" y="874px"><tspan>          Wait for a run, and save its outcome.json once it ends</tspan>
+    <tspan x="10px" y="874px">
 </tspan>
-    <tspan x="10px" y="892px">
+    <tspan x="10px" y="892px"><tspan class="fg-bright-green bold">Exit status:</tspan>
 </tspan>
-    <tspan x="10px" y="910px"><tspan class="fg-bright-green bold">Exit status:</tspan>
+    <tspan x="10px" y="910px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">0</tspan><tspan>  The run finished with a result.</tspan>
 </tspan>
-    <tspan x="10px" y="928px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">0</tspan><tspan>  The run finished with a result.</tspan>
+    <tspan x="10px" y="928px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">1</tspan><tspan>  The run failed, was interrupted or was lost, or `wait` failed.</tspan>
 </tspan>
-    <tspan x="10px" y="946px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">1</tspan><tspan>  The run failed, was interrupted or was lost, or `wait` failed.</tspan>
+    <tspan x="10px" y="946px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">3</tspan><tspan>  The run finished without a result.</tspan>
 </tspan>
-    <tspan x="10px" y="964px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">3</tspan><tspan>  The run finished without a result.</tspan>
-</tspan>
-    <tspan x="10px" y="982px">
+    <tspan x="10px" y="964px">
 </tspan>
   </text>
 

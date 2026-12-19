@@ -24,21 +24,24 @@ pub enum ArgumentValue {
     Bool(bool),
 }
 
-/// A parameter of a body that its caller gives: its type, with its default if it has one.
-///
-/// Written as its type and its default, `{"type": "bool", "default": false}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Argument {
+    /// Any text.
     Str {
+        /// The value when the caller gives none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default: Option<String>,
     },
+    /// A signed integer in decimal digits.
     Int {
+        /// The value when the caller gives none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default: Option<i64>,
     },
+    /// `true` or `false`.
     Bool {
+        /// The value when the caller gives none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default: Option<bool>,
     },

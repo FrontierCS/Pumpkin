@@ -29,8 +29,8 @@ mod session;
 pub(crate) mod values;
 
 pub use argument::{Argument, ArgumentType, ArgumentValue, OutputCall};
-pub use asset::{Asset, AssetFile, AssetFiles};
-pub use container::{CompanionName, Container};
+pub use asset::{Asset, AssetFile, AssetFiles, MAX_ASSET_FILES};
+pub use container::{CompanionName, Container, MAX_LABEL_BYTES};
 pub use final_call::{Final, FinalBody};
 pub use grant::{Body, Function, Grant, OutputMode};
 pub use job::JobFunction;
@@ -38,7 +38,9 @@ pub use label::{Label, Root};
 pub use session::{NamedSession, Session};
 pub use values::{
     AbsolutePath, Argv, AssetPath, CpuFlag, CpuModel, Env, EnvVar, GpuModel, HeaderName, HttpsUrl,
-    Image, JsonPointer, Mode, ModelName, Models, Name, RolePath, Sha256Digest, WorkflowName,
+    Image, JsonPointer, MAX_HEADER_NAME_BYTES, MAX_NAME_BYTES, MAX_URL_BYTES,
+    MAX_WORKFLOW_NAME_BYTES, Mode, ModelName, Models, Name, RolePath, SHA256_HEX_DIGITS,
+    Sha256Digest, WorkflowName,
 };
 
 /// A struct that a body is read into, [`Body`] or [`FinalBody`].
@@ -72,9 +74,12 @@ impl BodyStruct {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
+    /// The name that `ls` and the run's record give the workflow.
     pub name: WorkflowName,
     /// How long all agents may work, counted from their start, at the latest from the longest
-    /// agent startup bound after run start.
+    /// agent startup bound after run start. With the longest finalize grace and the final call's
+    /// timeout, at most
+    /// [`MAX_RUN_SECONDS`](crate::workflow::MAX_RUN_SECONDS) seconds.
     pub deadline_seconds: NonZeroU64,
     /// The sandboxes in declaration order, including at least one agent.
     pub roles: Vec<Role>,
@@ -83,43 +88,48 @@ pub struct Workflow {
     pub final_call: Final,
 }
 
-/// A sandbox template. Every instance of a role is a sandbox.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
+    /// How grants, sessions and the final call name the role, unique among the roles.
     pub name: Name,
+    /// What an `image()` call gives.
     pub image: Image,
     /// The files that each of the role's sandboxes holds in `main`, never in a companion, each
     /// asset read-only at its path. No two are at one path, or one below another, and an agent's
-    /// `dirs` and `files` are outside them. The role fits only a class that holds assets
-    /// ([`Offers::assets`](crate::workflow::Offers::assets)). Absent, none.
+    /// `dirs` and `files` are outside them. Only a class that holds assets takes the role.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<Asset>,
-    /// The user the role's commands run as.
+    /// The numeric user and group, neither of them root, that the role's commands run as.
     pub user: User,
+    /// What each of the role's sandboxes needs.
     pub needs: Needs,
+    /// What runs in the role's sandboxes.
     pub runtime: Runtime,
 }
 
-/// A numeric user and group, neither of them root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct User {
+    /// The user's number.
     pub uid: NonZeroU32,
+    /// The group's number.
     pub gid: NonZeroU32,
 }
 
-/// The hardware each sandbox of a role needs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Needs<M = NonZeroU64> {
     /// The CPU limit, in thousandths of a CPU.
     pub cpu_millis: NonZeroU64,
-    /// Older records may contain any positive byte count. Execution requires whole MiB.
+    /// The memory limit, in bytes, a whole number of MiB.
+    // Older records may hold any positive byte count, so `M` is generic; execution requires
+    // whole MiB.
     pub memory_bytes: M,
+    /// The GPUs, of one model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<Gpu>,
-    /// The flags of the CPU that the role's commands rely on, such as `avx512f`.
+    /// The flags of the CPU that the role's commands rely on.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub cpu_features: BTreeSet<CpuFlag>,
     /// The model of the CPU that the role's sandboxes run on.
@@ -137,74 +147,68 @@ impl<M: Copy> Needs<M> {
     }
 }
 
-/// GPUs of one model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gpu {
+    /// How many of them each sandbox needs.
     pub count: NonZeroU32,
+    /// What each of them is, the same for all.
     pub model: GpuModel,
 }
 
-/// The CPU and memory limits of each sandbox of a role ([`Needs::resources`]), as a provider
-/// gives them, and as the agent's `ops` reply says them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resources<M = NonZeroU64> {
     /// The CPU limit, in thousandths of a CPU.
     pub cpu_millis: NonZeroU64,
+    /// The memory limit, in bytes.
     pub memory_bytes: M,
 }
 
 /// The thousandths of a CPU in a CPU, the unit of a CPU limit ([`Resources::cpu_millis`]).
 pub const MILLIS_PER_CPU: u64 = 1000;
 
-/// What runs in a role's sandboxes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Runtime {
-    /// An agent harness.
+    /// An agent harness, whose `files`, `stdin` and `env` the agent can read and the record keeps:
+    /// keep secrets out of them.
     Agent(AgentRuntime),
     /// A target runs the commands a call's body sends.
     Target(TargetRuntime),
     /// A runner, which runs the commands its lease's holder sends, in a fresh instance for each
-    /// lease ([`Session`]).
+    /// lease.
     Runner(RunnerRuntime),
 }
 
-/// An agent harness: its directories and files, which the runtime puts in the agent's sandbox
-/// before its command starts, then the command, which reads its standard input's text.
-///
-/// The runtime makes each of them as the role's user, with its mode as a tree gives it, `dirs`
-/// first, in order of their paths, so a directory comes before what it holds: each entry's
-/// parent is in the image or in `dirs`. A file the image has already fails the agent's start, and
-/// a directory it has already is kept as it is. No path is put twice, and none is below a file.
-///
-/// The agent can read `files`, `stdin` and `env`, and the IR is recorded whole: keep secrets out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentRuntime {
-    /// The command that launches the harness.
+    /// The command that launches the harness, as the role's user.
     pub command: Command,
-    /// Absent, none.
+    /// Directories to make as the role's user before the command starts, in order of their paths,
+    /// each with its `mode`, whatever the umask. Each one's parent is in the image or
+    /// among them. A directory that the image has already is kept as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dirs: Vec<Dir>,
-    /// Absent, none.
+    /// Text files to write as the role's user after `dirs`, each with its `mode` as given, whatever
+    /// the umask, in a directory that the image has or `dirs` makes. A file that the image has
+    /// already fails the agent's start. No path of `dirs` and `files` is given twice, and none is
+    /// below a file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<File>,
-    /// Prepend this role's grant guide and a task heading to `stdin`. Absent or false, pass
-    /// `stdin` verbatim.
+    /// Prepend this role's grant guide and a task heading to `stdin`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepend_grant_help: bool,
-    /// The task input, empty when absent. The runtime puts the resulting command input at
-    /// [`command_stdin()`](crate::sandbox::command_stdin).
+    /// The task input, which the command reads on its standard input. Absent, empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,
     /// How long the agent may keep running after a call of its ends its work. Its ops are
-    /// refused meanwhile, while its [model route](ModelRoute) stays open. The agent ends on exit,
+    /// refused meanwhile, while its model route stays open. The agent ends on exit,
     /// at the end of its grace or at the shared deadline, whichever comes first. 0 ends its work
     /// in that call's step.
     pub finalize_grace_seconds: u64,
-    /// The agent's routes out, open while it works; absent, it has none.
+    /// The agent's routes out, open while it works.
     #[serde(default, skip_serializing_if = "Egress::is_empty")]
     pub egress: Egress,
     /// The functions the agent may call while it works.
@@ -212,61 +216,60 @@ pub struct AgentRuntime {
     pub grants: Vec<Grant>,
 }
 
-/// A directory to make in the agent's sandbox.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dir {
+    /// Where it is made.
     pub path: RolePath,
+    /// Its permission bits, to which the owner's read, write and search are added.
     pub mode: Mode,
 }
 
-/// A text file to write in the agent's sandbox.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct File {
+    /// Where it is written.
     pub path: RolePath,
+    /// Its permission bits.
     pub mode: Mode,
+    /// The text it holds.
     pub content: String,
 }
 
-/// How a runner runs each command its lease's holder sends, as the role's user: as a
-/// [`Command`] would with the holder's argument vector.
+/// Each command runs as the role's user, as an agent's `command` runs, with the holder's argument
+/// vector.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerRuntime {
     /// The directory each command starts in.
     pub cwd: AbsolutePath,
-    /// Variables added to each command's environment, as [`Command::env`]'s are.
+    /// Variables added to each command's environment, as an agent's `command.env` is.
     #[serde(default, skip_serializing_if = "Env::is_empty")]
     pub env: Env,
     /// The containers that each of the runner's sandboxes holds beside its own, each named once
-    /// among them. They share the sandbox's [`Needs`] and its lifetime. The runner is placed only
-    /// in a class that holds companions
-    /// ([`Offers::companions`](crate::workflow::Offers::companions)). It is refused, before any
-    /// image is built, if they are more than its provider's sandbox holds for its needs. Absent,
-    /// none.
+    /// among them. They share the sandbox's `needs` and its lifetime. Only a class that holds
+    /// companions takes the runner, and it is refused, before any image is built, if they are more
+    /// than its provider's sandbox holds for its needs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub companions: Vec<Companion>,
 }
 
-/// A container beside a runner's own in each of its sandboxes ([`RunnerRuntime::companions`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Companion {
+    /// How a command or a copy names its container.
     pub name: CompanionName,
-    /// An image no target has, if an agent leases the runner, as for the runner's own
-    /// ([`Session::runner`]).
+    /// An image that no target has, if an agent leases the runner.
     pub image: Image,
     /// The user the companion's commands run as.
     pub user: User,
     /// The directory each command starts in.
     pub cwd: AbsolutePath,
-    /// Variables added to each command's environment, as [`Command::env`]'s are.
+    /// Variables added to each command's environment, as an agent's `command.env` is.
     #[serde(default, skip_serializing_if = "Env::is_empty")]
     pub env: Env,
 }
 
-/// The lifetime of a target sandbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetLifetime {
@@ -281,8 +284,8 @@ pub enum TargetLifetime {
     WorkPhase,
 }
 
-/// How a target runs each command a call's body sends, as the role's user: as a [`Command`] would
-/// with the body's argument vector.
+/// Each command runs as the role's user, as an agent's `command` runs, with the body's argument
+/// vector.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetRuntime {
@@ -291,10 +294,10 @@ pub struct TargetRuntime {
     pub lifetime: Option<TargetLifetime>,
     /// The directory each command starts in.
     pub cwd: AbsolutePath,
-    /// Variables added to each command's environment, as [`Command::env`]'s are.
+    /// Variables added to each command's environment, as an agent's `command.env` is.
     #[serde(default, skip_serializing_if = "Env::is_empty")]
     pub env: Env,
-    /// The target's routes out, open while a call's body runs; absent, it has none.
+    /// The target's routes out, open while a call's body runs.
     #[serde(default, skip_serializing_if = "Egress::is_empty")]
     pub egress: Egress,
     /// The body's session grants, with fresh quotas per call. A `per_call` sandbox's
@@ -303,25 +306,25 @@ pub struct TargetRuntime {
     pub sessions: Vec<NamedSession>,
 }
 
-/// A process to start in a sandbox, as the role's user.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
-    /// The whole command line; the image's own entrypoint and default command are not used.
+    /// The whole command line; the image's own `ENTRYPOINT` and `CMD` are not used.
     pub argv: Argv,
     /// Variables added to the image's environment. The image's variables come first, then
-    /// [Pumpkin's own](crate::sandbox::command_env), then these, each overriding the ones
-    /// before.
+    /// Pumpkin's own `HOME=/pumpkin/home`, then these, each overriding the ones before. A command
+    /// that can make ops then has the directory of
+    /// [`SANDBOXCTL_PATH`](crate::sandbox::SANDBOXCTL_PATH) put first on `PATH`.
     #[serde(default, skip_serializing_if = "Env::is_empty")]
     pub env: Env,
     /// The directory the command starts in.
     pub cwd: AbsolutePath,
 }
 
-/// The routes out of a sandbox beyond its own session, all served by the gateway.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Egress {
+    /// The routes to the upstreams' models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRoute>,
 }
@@ -345,6 +348,7 @@ impl Egress {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelBudget {
+    /// Millionths of a US dollar, such as `15 * USD` for $15.
     pub microusd: NonZeroU64,
 }
 
@@ -386,10 +390,11 @@ impl fmt::Display for ModelBudget {
     }
 }
 
-/// Access to the model provider: one entry at least, each for an API in which the role's code
-/// writes model requests, and each model in one entry alone for its API.
+/// A model route: one entry at least, each for an API in which the role's code writes model
+/// requests.
 ///
-/// A request goes through the entry for its API that allows its model.
+/// Each model is in one entry alone for its API, and a request goes through the entry for its
+/// API that allows its model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<ApiRoute>", into = "Vec<ApiRoute>")]
 pub struct ModelRoute(Vec<ApiRoute>);
@@ -428,7 +433,6 @@ impl From<ModelRoute> for Vec<ApiRoute> {
     }
 }
 
-/// A model route's entry for one API.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiRoute {
@@ -444,13 +448,11 @@ pub struct ApiRoute {
     /// API's own. Any other response header stays behind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub response_headers: Vec<HeaderName>,
-    /// None for an entry whose spend is unbounded.
+    /// Absent, unbounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<ModelBudget>,
 }
 
-/// An API of model providers', in which a role's code writes its model requests. It shows as
-/// the IR names it.
 #[derive(
     Clone,
     Copy,

@@ -1,4 +1,4 @@
-//! The help of each command and each topic, one test each: what `pumpkin` prints with its colour
+//! The help of each command, one test each: what `pumpkin` prints with its colour
 //! forced is drawn as an SVG and compared with a file in `help/`.
 //! Run `cargo xtask update snapshots --package pumpkin help::` to rewrite these files.
 
@@ -7,7 +7,7 @@ use std::process::Command;
 
 use super::{PUMPKIN, Scratch, assert_svg};
 
-// Each command and each topic has a file of its own, as in cargo and rustup. A test asserts what
+// Each command has a file of its own, as in cargo and rustup. A test asserts what
 // both assert: a success, and an empty standard error.
 // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/tests/testsuite/cargo_build/help/mod.rs#L5-L14
 // https://github.com/rust-lang/rustup/blob/08f60b0a9f445bf25153692139700a2cbc1a869b/tests/suite/cli_rustup_ui.rs#L6-L26
@@ -38,8 +38,8 @@ fn drawn(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expected: &st
         assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
         String::from_utf8(output.stdout).unwrap()
     };
-    let styled = commitless(&print(Some("1")));
-    let plain = commitless(&print(None));
+    let styled = print(Some("1"));
+    let plain = print(None);
     assert_eq!(plain, anstream::adapter::strip_str(&styled).to_string());
     assert_svg(expected, &styled);
 }
@@ -65,6 +65,12 @@ fn pumpkin_help_names_a_releases_docs() {
     let help = String::from_utf8(output.stdout).unwrap();
     let named = format!("in this directory:\n  {}\n", docs.display());
     assert!(help.ends_with(&named), "{help}");
+    let output = (scratch.program(release.join("bin/pumpkin"), &["help", "config"]))
+        .output()
+        .unwrap();
+    let refused = String::from_utf8(output.stderr).unwrap();
+    let page = format!("docs at {}\n", docs.join("configuration.md").display());
+    assert!(refused.contains(&page), "{refused}");
 }
 
 #[test]
@@ -145,14 +151,4 @@ fn admin_check_members_help() {
 #[test]
 fn admin_active_help() {
     admin(&["active", "--help"], "help/admin_active.svg");
-}
-
-#[test]
-fn config_topic() {
-    check(&["help", "config"], "help/config.svg");
-}
-
-fn commitless(help: &str) -> String {
-    let revision = runtime::BUILD.commit_hash().unwrap_or("main");
-    help.replace(&format!("/blob/{revision}/"), "/blob/<commit>/")
 }

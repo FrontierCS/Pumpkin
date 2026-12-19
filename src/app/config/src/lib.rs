@@ -58,12 +58,21 @@ struct Controllers {
 
 #[derive(Deserialize)]
 struct Tables {
+    /// A standalone BuildKit daemon, reached through `buildctl`, that builds every provider's
+    /// images.
     buildkit: Option<BuildKitConfig>,
+    /// The OCI registries of remote providers' images, by name.
     registries: Option<BTreeMap<Name, RegistryConfig>>,
+    /// The providers that the machine's runs may place roles on, by name, each under the key of
+    /// its kind.
     providers: Option<BTreeMap<Name, RawKind>>,
+    /// Where the gateway meets the sandboxes that dial it over a network.
     gateway: Option<Gateway>,
+    /// The upstreams that a workflow's model route may reach, by name. Each entry of a route
+    /// reaches the one upstream that serves every model it allows.
     #[serde(default)]
     upstreams: Upstreams,
+    /// The person's controllers, which deploy/aws or deploy/containerd makes, by name.
     controllers: Option<BTreeMap<controller::Name, ControllerTable>>,
 }
 
@@ -82,11 +91,15 @@ pub enum Find {
     Address(controller::Address),
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Interface {
+    /// Its private address, which a machine in the controller's VPC reaches, or one behind a VPN
+    /// that translates its addresses into the VPC's.
     #[default]
     PrivateIp,
+    /// The public IPv4 address that EC2 gives it at each start, which a machine reaches from an
+    /// address that deploy/aws's `ssh_from` lists.
     PublicIp,
 }
 
@@ -99,12 +112,24 @@ impl Interface {
     }
 }
 
+/// A controller of the person's: one that deploy/aws made, by its `region`, or one elsewhere, by
+/// its `address`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ControllerTable {
+    /// The AWS region that deploy/aws was applied in. The client finds the controller there by its
+    /// tag with AWS CLI v2, starts it if it is stopped, and reaches it at the address that
+    /// `ssh_interface` names.
     region: Option<aws::Region>,
+    /// Instead of `region`, the address of the sshd of a controller elsewhere, such as the port
+    /// that deploy/containerd publishes. The client never starts it.
     address: Option<controller::Address>,
-    ssh_interface: Option<Interface>,
+    /// With `region`: which address the client reaches the controller's sshd at, as each command
+    /// reads it from EC2.
+    #[serde(default)]
+    ssh_interface: Interface,
+    /// With `region`: the Modal provider that the controller's runs may place roles on, whose
+    /// other settings the controller gives. Only deploy/aws gives a controller Modal providers.
     modal: Option<modal::ClientPart>,
 }
 
@@ -116,13 +141,14 @@ impl Controller {
             ssh_interface,
             modal,
         } = table;
-        let find = match (region, address, ssh_interface) {
-            (Some(region), None, interface) => Find::Ec2 {
+        let named = ssh_interface != Interface::default();
+        let find = match (region, address, named) {
+            (Some(region), None, _) => Find::Ec2 {
                 region,
-                interface: interface.unwrap_or_default(),
+                interface: ssh_interface,
             },
-            (None, Some(address), None) => Find::Address(address),
-            (None, Some(_), Some(_)) => {
+            (None, Some(address), false) => Find::Address(address),
+            (None, Some(_), true) => {
                 return Err(format!(
                     "`[controllers.{name}]` names `ssh_interface` beside `address`, but only a \
                      controller that deploy/aws made has addresses to choose from: remove \
@@ -160,17 +186,27 @@ pub struct Sent {
 #[derive(Deserialize)]
 #[serde(expecting = "a table of the provider's settings, which may be empty")]
 pub struct ContainerdConfig {
+    /// The absolute path of the daemon's Unix socket.
     #[serde(default = "default_containerd_socket")]
     pub socket: PathBuf,
+    /// The containerd namespace, which BuildKit's containerd worker shares.
     #[serde(default = "default_containerd_namespace")]
     pub namespace: String,
 }
 
-fn default_containerd_socket() -> PathBuf {
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` passes a reference"
+)]
+fn is_default_read_idle(idle: &route::ReadIdle) -> bool {
+    *idle == route::ReadIdle::default()
+}
+
+pub fn default_containerd_socket() -> PathBuf {
     PathBuf::from(containerd::DEFAULT_SOCKET)
 }
 
-fn default_containerd_namespace() -> String {
+pub fn default_containerd_namespace() -> String {
     containerd::DEFAULT_NAMESPACE.to_owned()
 }
 
@@ -192,8 +228,16 @@ impl ContainerdConfig {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum RawKind {
+    /// Sandboxes on the machine's containerd daemon. Its one class, `container`, offers the
+    /// machine's online CPUs and its memory, the CPU flags that /proc/cpuinfo lists for every
+    /// CPU, no CPU model, and no GPU.
     Containerd(ContainerdConfig),
+    /// Sandboxes on EC2 instances of their own, in the envelope that its settings name, which dial
+    /// the private address of `[gateway]`. The provider runs AWS CLI v2 as `aws` from `PATH`, with
+    /// the credentials that `aws` finds, such as the instance's role.
     Ec2(ec2::Settings),
+    /// Sandboxes in a Modal workspace, each behind Modal's TLS tunnel. The provider runs
+    /// pumpkin-modal.py with `uv` from `PATH`.
     Modal(modal::Settings),
 }
 
@@ -216,6 +260,8 @@ pub enum RemoteKind {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gateway {
+    /// This machine's address on the envelope's network, with a port that the envelope's
+    /// security group allows, which EC2 sandboxes dial. A run that places a role on EC2 needs it.
     #[serde(default, deserialize_with = "address")]
     pub private: Option<GatewayAddress>,
 }
@@ -229,19 +275,30 @@ pub struct Upstreams(BTreeMap<Name, Upstream>);
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Upstream {
+    /// The base URL of its API: the URL of the API's endpoint without the endpoint's own path,
+    /// such as `https://api.anthropic.com/v1` for Anthropic's Messages API. It is https, or http
+    /// to a loopback IP address, such as 127.0.0.1 but not localhost.
     #[serde(deserialize_with = "base")]
     url: String,
+    /// The file that holds its key, below this file's directory unless the path is absolute. The
+    /// route sends the key in the header that its API takes for it.
     key_file: PathBuf,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    idle_read_timeout_seconds: Option<route::ReadIdle>,
+    /// The longest a single upstream read may wait, in seconds. The request deadline still applies.
+    #[serde(default, skip_serializing_if = "is_default_read_idle")]
+    idle_read_timeout_seconds: route::ReadIdle,
+    /// The models it serves. No model is listed twice, under one upstream or two.
     models: Vec<Model>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Model {
+    /// The name that a route allows.
     name: ModelName,
+    /// The name that the upstream takes for it.
     upstream_name: ModelName,
+    /// What the model's tokens cost. A model without it has no cost, nor has one whose responses
+    /// report a kind of token that its prices lack.
     #[serde(skip_serializing_if = "Option::is_none")]
     usd_per_mtok: Option<TokenPrices>,
 }
@@ -302,11 +359,11 @@ impl Execution {
         registries: &BTreeMap<Name, RegistryConfig>,
     ) -> Result<Self, String> {
         if raw.is_empty() {
-            return Err(
-                "`[providers]` names no provider: name one in `[providers.<name>.<kind>]`, as \
-                 `pumpkin help config` says"
-                    .to_owned(),
-            );
+            return Err(format!(
+                "`[providers]` names no provider: name one in `[providers.<name>.<kind>]`, as {} \
+                 says",
+                reference()
+            ));
         }
         let mut remote_providers = BTreeMap::new();
         let mut used_registries = BTreeSet::new();
@@ -495,7 +552,7 @@ impl Upstreams {
             api: *api,
             url: UpstreamUrl::try_from(endpoint(url, *api))?,
             key: Key::read(key_file)?,
-            read_idle: idle_read_timeout_seconds.unwrap_or_default(),
+            read_idle: *idle_read_timeout_seconds,
             models: models.collect(),
             headers: Headers {
                 request: request_headers.clone(),
@@ -505,6 +562,7 @@ impl Upstreams {
     }
 }
 
+/// It has no query or fragment, and loses a trailing `/`.
 fn base<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let url = String::deserialize(deserializer)?;
     if url.contains(['?', '#']) {
@@ -528,6 +586,7 @@ fn endpoint(base: &str, api: Api) -> String {
     format!("{base}{path}")
 }
 
+/// It is written `ip:port`, without a host name.
 fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<GatewayAddress>, D::Error> {
     let address = String::deserialize(deserializer)?;
     let parsed: SocketAddr = address.parse().map_err(|_| {
@@ -549,11 +608,16 @@ fn text(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| unread(path, &error))
 }
 
+fn reference() -> String {
+    workspace::docs("configuration.md")
+}
+
 fn unread(path: &Path, error: &io::Error) -> String {
     format!(
-        "the configuration {} can't be read ({error}): write one there, as `pumpkin help config` \
-         says, or name another file with `--config`",
-        path.display()
+        "the configuration {} can't be read ({error}): write one there, as {} says, or name \
+         another file with `--config`",
+        path.display(),
+        reference()
     )
 }
 
@@ -633,8 +697,9 @@ pub fn client(
         (Err(error), Some(name)) => {
             return Err(Unreached::Broken(format!(
                 "the configuration {} can't be read ({error}): write one there that names \
-                 `[controllers.{name}]`, as `pumpkin help config` says",
-                path.display()
+                 `[controllers.{name}]`, as {} says",
+                path.display(),
+                reference()
             )));
         }
         (Err(error), None) if error.kind() == ErrorKind::NotFound && config.is_none() => {
@@ -749,16 +814,17 @@ fn execution_of(
 ) -> Result<Execution, String> {
     let Some(buildkit) = buildkit else {
         return Err(format!(
-            "{}: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as \
-             `pumpkin help config` says",
-            path.display()
+            "{}: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as {} says",
+            path.display(),
+            reference()
         ));
     };
     let Some(providers) = providers else {
         return Err(format!(
             "{}: `[providers.<name>.<kind>]` is missing: name it, or `[controllers.<name>]`, as \
-             `pumpkin help config` says",
-            path.display()
+             {} says",
+            path.display(),
+            reference()
         ));
     };
     Execution::of(buildkit, providers, registries).context(path.display())
@@ -785,9 +851,10 @@ fn controllers_target(
     }
     if controllers.is_empty() {
         return Err(format!(
-            "{}: `[controllers]` names no controller: name each in `[controllers.<name>]`, as \
-             `pumpkin help config` says",
-            path.display()
+            "{}: `[controllers]` names no controller: name each in `[controllers.<name>]`, as {} \
+             says",
+            path.display(),
+            reference()
         ));
     }
     let controllers = (controllers.into_iter())

@@ -1,4 +1,4 @@
-<svg width="852px" height="812px" xmlns="http://www.w3.org/2000/svg">
+<svg width="852px" height="794px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -64,49 +64,47 @@
 </tspan>
     <tspan x="10px" y="406px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--config</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;file&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="424px"><tspan>          The machine's configuration, which `pumpkin help config` describes (default:</tspan>
+    <tspan x="10px" y="424px"><tspan>          The machine's configuration (default: `$HOME/.config/pumpkin/pumpkin.toml`)</tspan>
 </tspan>
-    <tspan x="10px" y="442px"><tspan>          `$HOME/.config/pumpkin/pumpkin.toml`)</tspan>
+    <tspan x="10px" y="442px">
 </tspan>
-    <tspan x="10px" y="460px">
+    <tspan x="10px" y="460px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--controller</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="478px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--controller</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;</tspan>
+    <tspan x="10px" y="478px"><tspan>          The controller of the configuration's `[controllers.&lt;name&gt;]` to reach (default: its one</tspan>
 </tspan>
-    <tspan x="10px" y="496px"><tspan>          The controller of the configuration's `[controllers.&lt;name&gt;]` to reach (default: its one</tspan>
+    <tspan x="10px" y="496px"><tspan>          controller)</tspan>
 </tspan>
-    <tspan x="10px" y="514px"><tspan>          controller)</tspan>
+    <tspan x="10px" y="514px">
 </tspan>
-    <tspan x="10px" y="532px">
+    <tspan x="10px" y="532px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--any-member</tspan>
 </tspan>
-    <tspan x="10px" y="550px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--any-member</tspan>
+    <tspan x="10px" y="550px"><tspan>          Match the run among every member's runs on the controller, not only this member's</tspan>
 </tspan>
-    <tspan x="10px" y="568px"><tspan>          Match the run among every member's runs on the controller, not only this member's</tspan>
+    <tspan x="10px" y="568px">
 </tspan>
-    <tspan x="10px" y="586px">
+    <tspan x="10px" y="586px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan>
 </tspan>
-    <tspan x="10px" y="604px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan>
+    <tspan x="10px" y="604px"><tspan>          Print help</tspan>
 </tspan>
-    <tspan x="10px" y="622px"><tspan>          Print help</tspan>
+    <tspan x="10px" y="622px">
 </tspan>
-    <tspan x="10px" y="640px">
+    <tspan x="10px" y="640px"><tspan class="fg-bright-green bold">Examples:</tspan>
 </tspan>
-    <tspan x="10px" y="658px"><tspan class="fg-bright-green bold">Examples:</tspan>
+    <tspan x="10px" y="658px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin cancel 126a</tspan>
 </tspan>
-    <tspan x="10px" y="676px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin cancel 126a</tspan>
+    <tspan x="10px" y="676px"><tspan>          Stop the one run whose id's last 8 digits start with `126a`</tspan>
 </tspan>
-    <tspan x="10px" y="694px"><tspan>          Stop the one run whose id's last 8 digits start with `126a`</tspan>
+    <tspan x="10px" y="694px">
 </tspan>
-    <tspan x="10px" y="712px">
+    <tspan x="10px" y="712px"><tspan class="fg-bright-green bold">Exit status:</tspan>
 </tspan>
-    <tspan x="10px" y="730px"><tspan class="fg-bright-green bold">Exit status:</tspan>
+    <tspan x="10px" y="730px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">0</tspan><tspan>  The run has ended, and nothing that it left remains.</tspan>
 </tspan>
-    <tspan x="10px" y="748px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">0</tspan><tspan>  The run has ended, and nothing that it left remains.</tspan>
+    <tspan x="10px" y="748px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">3</tspan><tspan>  The run has ended, but one of its providers can't be reached. What the run</tspan>
 </tspan>
-    <tspan x="10px" y="766px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">3</tspan><tspan>  The run has ended, but one of its providers can't be reached. What the run</tspan>
+    <tspan x="10px" y="766px"><tspan>     left there may remain.</tspan>
 </tspan>
-    <tspan x="10px" y="784px"><tspan>     left there may remain.</tspan>
-</tspan>
-    <tspan x="10px" y="802px">
+    <tspan x="10px" y="784px">
 </tspan>
   </text>
 

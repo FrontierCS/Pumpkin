@@ -106,6 +106,8 @@ impl TryFrom<String> for BuildKitHost {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct BuildKitConfig {
+    /// The daemon's address: `unix://<absolute-path>`, such as
+    /// `unix:///run/buildkit/buildkitd.sock`, or `tcp://<host>:<port>`.
     pub host: BuildKitHost,
 }
 

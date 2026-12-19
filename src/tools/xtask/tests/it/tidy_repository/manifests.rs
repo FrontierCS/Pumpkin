@@ -28,6 +28,8 @@ const HOSTS_REASON: &str = "each host's code stays in its own crate";
 
 const PROVIDER_USERS: [&str; 4] = ["config", "controller-host", "pumpkin", "reap"];
 
+const PROVIDER_TESTER: &str = "xtask";
+
 const PROVIDER_CRATES: [&[&str]; 1] = [&["ec2", "ec2-boot"]];
 
 const DEPLOYED: [(&str, &[&str]); 2] = [
@@ -83,7 +85,7 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
         }
         manifests.push((path.as_str(), table));
     }
-    let users = names(&PROVIDER_USERS);
+    let users = provider_users();
     let host_users = names(&HOST_USERS);
     for Dependency {
         manifest,
@@ -97,7 +99,8 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
             .any(|crates| crates.contains(&package) && crates.contains(&on));
         let deploys =
             (DEPLOYED.iter()).any(|(host, providers)| *host == package && providers.contains(&on));
-        if at.starts_with(PROVIDERS) && !PROVIDER_USERS.contains(&package) && !own && !deploys {
+        let user = PROVIDER_USERS.contains(&package) || (dev && package == PROVIDER_TESTER);
+        if at.starts_with(PROVIDERS) && !user && !own && !deploys {
             problems.insert(format!(
                 "{manifest}: `{package}` depends on `{on}`, a provider's crate under \
                  `{PROVIDERS}`, but only that provider's own crates, the hosts that deploy it and \
@@ -156,7 +159,7 @@ fn code_map() {
         .collect();
     let users = format!(
         "{}, their provider's other crates ({}) and the hosts that deploy them ({})",
-        names(&PROVIDER_USERS),
+        provider_users(),
         own.join("; "),
         deployed.join(", ")
     );
@@ -184,6 +187,12 @@ fn read(repo: &Repo<'_>, path: &str) -> Result<(String, toml::Table)> {
     let table = toml::from_str(&text)
         .map_err(|error| format!("{path} isn't a manifest cargo reads: {error}"))?;
     Ok((text, table))
+}
+
+fn provider_users() -> String {
+    let users = PROVIDER_USERS.iter().map(|name| format!("`{name}`"));
+    let tester = format!("`{PROVIDER_TESTER}` in its tests");
+    listed(&users.chain([tester]).collect::<Vec<_>>())
 }
 
 fn names(names: &[&str]) -> String {

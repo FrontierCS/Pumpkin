@@ -62,7 +62,7 @@ A run's [hard end](glossary.md#hard-end) is the latest time any of its sandboxes
 - the longest `finalize_grace_seconds` among its agents;
 - the final call's `timeout_seconds` and its class's `startup_seconds`.
 
-`pumpkin check` refuses a workflow whose deadline, longest finalize grace and final timeout add up to over 30 days, and a provider refuses a class whose `startup_seconds` is over a day, so a hard end always fits the providers' timers.
+The bounds on a workflow's deadline and on a class's `startup_seconds` keep a hard end within the providers' timers.
 
 EC2 and Modal end each sandbox by the hard end even if the driver dies. The containerd provider sets no timer. A container ends when its driver exits, so a hung driver keeps it running.
 
@@ -81,7 +81,7 @@ Members are not isolated from one another. Every member's job runs as the contro
 
 With one controller configured, `pumpkin run` selects it. With several, pass `--controller NAME` to `run` and to later commands, using the name from `[controllers.<name>]`.
 
-The client uploads the repository files under the paths the task uses, including files ignored by Git. It also uploads its Pumpkin installation if the controller lacks that build. The controller builds the images and runs the driver in a separate systemd unit for each job.
+The client runs `ssh`, `ssh-keygen` and `git` from `PATH`. It uploads the repository files under the paths the task uses, including files ignored by Git. It also uploads its Pumpkin installation if the controller lacks that build. The controller builds the images and runs the driver in a separate systemd unit for each job.
 
 With each job, the client sends these credentials and settings, and nothing else of its configuration:
 

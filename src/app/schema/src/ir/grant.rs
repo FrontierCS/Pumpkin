@@ -9,8 +9,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Argument, JobFunction, Label, Name, Session};
 
-/// A function that the role holding it calls by `name` while it works, or, for a session, the
-/// session's functions, each called by `name` and its own.
+/// Each is written as its `name`, an optional `help`, and one key, its function's kind, that holds
+/// the function.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Grant {
     /// Unique among the role's grants.
@@ -27,12 +27,14 @@ pub struct Grant {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Function {
+    /// A job function, whose body each call runs on `target`, as a job that the caller follows.
     Job(JobFunction),
+    /// A session, which leases runners.
     Session(Session),
+    /// An output grant, which saves or locks the caller's output.
     Output(OutputMode),
 }
 
-/// How the grant changes the calling agent's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputMode {
@@ -55,6 +57,42 @@ pub struct Body {
     pub arguments: BTreeMap<Name, Argument>,
 }
 
+macro_rules! keys {
+    ($owner:ident, $key:ident { $($variant:ident: $name:literal, $optional:literal;)* }) => {
+        #[derive(Clone, Copy)]
+        enum $key {
+            $($variant),*
+        }
+
+        impl $key {
+            const fn written(self) -> (&'static str, bool) {
+                match self {
+                    $(Self::$variant => ($name, $optional)),*
+                }
+            }
+        }
+
+        impl $owner {
+            fn key(written: &str) -> Option<$key> {
+                match written {
+                    $($name => Some($key::$variant),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+keys! {
+    Grant, Key {
+        Name: "name", false;
+        Help: "help", true;
+    }
+}
+
+// The decoder has no `name` to give a grant that leaves it out.
+const _: () = assert!(!Key::Name.written().1);
+
 impl<'de> Deserialize<'de> for Grant {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_map(GrantVisitor)
@@ -71,40 +109,52 @@ impl<'de> de::Visitor<'de> for GrantVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Grant, A::Error> {
+        let (name_key, _) = Key::Name.written();
+        let (help_key, help_optional) = Key::Help.written();
         let mut name = None;
         let mut help = None;
         let mut function: Option<(String, Function)> = None;
         while let Some(key) = map.next_key::<String>()? {
-            if key == "name" {
-                if name.is_some() {
-                    return Err(de::Error::duplicate_field("name"));
+            match Grant::key(&key) {
+                Some(Key::Name) => {
+                    if name.is_some() {
+                        return Err(de::Error::duplicate_field(name_key));
+                    }
+                    name = Some(map.next_value()?);
                 }
-                name = Some(map.next_value()?);
-            } else if key == "help" {
-                if help.is_some() {
-                    return Err(de::Error::duplicate_field("help"));
+                Some(Key::Help) => {
+                    if help.is_some() {
+                        return Err(de::Error::duplicate_field(help_key));
+                    }
+                    help = Some(map.next_value()?);
                 }
-                help = Some(map.next_value()?);
-            } else if let Some((kind, _)) = &function {
-                return Err(de::Error::custom(format_args!(
-                    "`{key}` follows `{kind}`, the function's kind: give a grant its `name` and \
-                     one function"
-                )));
-            } else {
-                let read = Function::deserialize(Kind {
-                    key: key.clone(),
-                    map: &mut map,
-                })?;
-                function = Some((key, read));
+                None => {
+                    if let Some((kind, _)) = &function {
+                        return Err(de::Error::custom(format_args!(
+                            "`{key}` follows `{kind}`, the function's kind: give a grant its \
+                             `name` and one function"
+                        )));
+                    }
+                    let read = Function::deserialize(Kind {
+                        key: key.clone(),
+                        map: &mut map,
+                    })?;
+                    function = Some((key, read));
+                }
             }
         }
-        let name = name.ok_or_else(|| de::Error::missing_field("name"))?;
+        let name = name.ok_or_else(|| de::Error::missing_field(name_key))?;
         let (_, function) = function.ok_or_else(|| {
             de::Error::custom("the grant gives no function: give one, under its kind's key")
         })?;
+        let help = match help {
+            Some(help) => help,
+            None if help_optional => String::new(),
+            None => return Err(de::Error::missing_field(help_key)),
+        };
         Ok(Grant {
             name,
-            help: help.unwrap_or_default(),
+            help,
             function,
         })
     }

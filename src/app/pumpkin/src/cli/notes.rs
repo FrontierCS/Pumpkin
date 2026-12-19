@@ -1,9 +1,5 @@
 use std::ffi::OsString;
-use std::iter;
 
-mod config;
-
-pub(super) use config::CONFIG;
 use voice::Exit;
 
 use super::{HEADER, LITERAL, Program};
@@ -72,8 +68,7 @@ pub(super) const NOTES: &[Notes] = &[
                 about: "An outcome short of success, which the command's help says.",
             },
         ],
-        more: "`pumpkin help <command>` prints a command's help, and `pumpkin help <topic>` \
-               prints a topic.",
+        more: "`pumpkin help <command>` prints a command's help.",
         guide: Some(Guide {
             about: "The guide to running workflows",
             page: "running.md",
@@ -264,18 +259,11 @@ pub(super) const NOTES: &[Notes] = &[
     },
     Notes {
         command: &["help"],
-        examples: &[
-            Example {
-                line: "pumpkin help run",
-                about: "Print the help of `run`",
-                ..ALONE
-            },
-            Example {
-                line: "pumpkin help config",
-                about: "Print the topic `config`, which describes pumpkin.toml",
-                ..ALONE
-            },
-        ],
+        examples: &[Example {
+            line: "pumpkin help run",
+            about: "Print the help of `run`",
+            ..ALONE
+        }],
         statuses: &[],
         more: "",
         guide: None,
@@ -462,11 +450,7 @@ impl Notes {
 impl Guide {
     fn paragraph(&self) -> String {
         let Self { about, page } = self;
-        let revision = runtime::BUILD.commit_hash().unwrap_or("main");
-        let repository = install::REPOSITORY_URL;
-        paragraphs(&format!(
-            "{about}: {repository}/blob/{revision}/docs/{page}"
-        ))
+        paragraphs(&format!("{about}: {}", workspace::docs(page)))
     }
 }
 
@@ -646,41 +630,4 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
 
 fn width(text: &str) -> usize {
     text.chars().count()
-}
-
-pub(super) struct Part {
-    text: &'static str,
-    rows: &'static [Row],
-}
-
-struct Row {
-    literal: &'static str,
-    about: &'static str,
-    keys: &'static [(&'static str, &'static str)],
-}
-
-pub(super) fn topic(parts: &[Part]) -> String {
-    let literals = (parts.iter().flat_map(|part| part.rows)).flat_map(|row| {
-        let keys = row.keys.iter().map(|(key, _)| key);
-        iter::once(&row.literal).chain(keys)
-    });
-    let longest = literals.map(|literal| width(literal)).max().unwrap_or(0);
-    let further = format!("{TAB}{TAB}");
-    let parts: Vec<String> = (parts.iter())
-        .map(|Part { text, rows }| {
-            let mut lines = vec![paragraphs(text)];
-            for Row {
-                literal,
-                about,
-                keys,
-            } in *rows
-            {
-                lines.push(aligned(TAB, literal, longest, about));
-                let keys = keys.iter();
-                lines.extend(keys.map(|(key, about)| aligned(&further, key, longest, about)));
-            }
-            lines.join("\n")
-        })
-        .collect();
-    format!("{}\n", parts.join("\n\n"))
 }

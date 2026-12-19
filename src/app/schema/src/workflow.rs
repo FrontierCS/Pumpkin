@@ -218,7 +218,7 @@ pub struct Class {
 /// The most seconds that a sandbox's start may take: a day.
 pub const MAX_STARTUP_SECONDS: u64 = 24 * 60 * 60;
 
-/// How many seconds a sandbox's start may take, from 1 to [`MAX_STARTUP_SECONDS`].
+/// How many seconds a sandbox's start may take, at most [`MAX_STARTUP_SECONDS`] seconds.
 #[derive(
     Clone,
     Copy,
@@ -266,9 +266,11 @@ impl From<StartupSeconds> for u64 {
     }
 }
 
-/// A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`, from 0 to a
-/// million: what an operator says a sandbox costs, which a run's record keeps beside the time it
-/// ran.
+pub const MAX_USD_PER_HOUR: f64 = 1e6;
+
+/// A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`, at most
+/// [`MAX_USD_PER_HOUR`]: what an operator says a sandbox costs, which a run's record keeps beside
+/// the time it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "f64", into = "f64")]
 pub struct UsdPerHour {
@@ -279,9 +281,10 @@ impl TryFrom<f64> for UsdPerHour {
     type Error = String;
 
     fn try_from(usd: f64) -> Result<Self, Self::Error> {
-        if !(0.0..=1e6).contains(&usd) {
+        if !(0.0..=MAX_USD_PER_HOUR).contains(&usd) {
             return Err(format!(
-                "{usd} is not a price in dollars an hour: give one from 0 to 1000000, such as 0.3672"
+                "{usd} is not a price in dollars an hour: give one from 0 to {MAX_USD_PER_HOUR}, \
+                 such as 0.3672"
             ));
         }
         #[expect(

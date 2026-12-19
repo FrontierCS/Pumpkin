@@ -34,7 +34,7 @@ Each repository has a `.pumpkin/` directory, which Git ignores. It holds build a
 
 Pumpkin reads `~/.config/pumpkin/pumpkin.toml`, or the file that `--config` names. On a machine that runs workflows itself, it configures BuildKit and its sandbox providers. On a machine that sends runs to a controller, `[controllers.<name>]` takes their place. For tasks with model access, it also configures the upstreams for their routes, the model prices, and the paths to the upstream keys.
 
-Run `pumpkin help config` for the configuration reference and examples. The [example containerd configuration](examples/containerd.toml) runs workflows on local containerd and BuildKit.
+[Configuration](configuration.md) gives its keys and examples.
 
 ## Checking a task
 

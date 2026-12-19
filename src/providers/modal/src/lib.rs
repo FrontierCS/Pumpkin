@@ -34,10 +34,16 @@ pub use client_part::ClientPart;
 
 #[derive(Debug, Deserialize)]
 pub struct Settings {
+    /// The profile of Modal's configuration file whose token reaches the workspace.
     profile: Profile,
+    /// The absolute path of Modal's configuration file. Absent, Modal reads its own, ~/.modal.toml.
     config: Option<ConfigFile>,
+    /// Where Modal imports images from.
     images: Images,
+    /// This machine's public IPv4 address, from which alone the sandboxes' tunnels take
+    /// connections.
     dials_from: Ipv4Addr,
+    /// The classes of sandbox that the provider offers roles, by name.
     classes: BTreeMap<Name, SandboxClass>,
 }
 
@@ -96,18 +102,29 @@ impl TryFrom<String> for SecretName {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Images {
+    /// The `[registries.<name>]` that holds them.
     pub registry: Name,
+    /// The repository of role images in that registry, such as `pumpkin/roles`.
     pub repository: RepositoryName,
+    /// The Modal secret for a private registry.
     pub secret: Option<SecretName>,
 }
 
 #[derive(Deserialize, Serialize)]
 struct ClassTable {
+    /// The GPU, as Modal names it, such as `H100!`, or `A100-80GB:2` for two. A class with a GPU
+    /// is offered only to roles that need its GPUs.
     gpu: Option<Gpu>,
+    /// The GPU's model, given with `gpu`.
     gpu_model: Option<GpuModel>,
+    /// The most CPU that a role placed in the class may need, in thousandths of a CPU.
     cpu_millis: NonZeroU64,
+    /// The most memory that a role placed in the class may need, in bytes.
     memory_bytes: NonZeroU64,
+    /// How long a sandbox's start may take. A leased runner has as long again to be frozen and
+    /// collected once its lease ends.
     startup_seconds: StartupSeconds,
+    /// What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes.
     usd_per_hour: Option<UsdPerHour>,
 }
 
