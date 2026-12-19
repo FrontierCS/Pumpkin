@@ -1,20 +1,18 @@
 [package]
 name = "placement"
-version.workspace = true
-description = "Placing workflow roles in sandbox classes"
+description = "Places each workflow role in a sandbox class."
 edition.workspace = true
-publish.workspace = true
 
 [lib]
 test = false
 doctest = false
 
 [dependencies]
-schema = { path = "../schema" }
+schema.workspace = true
 
 [dev-dependencies]
-test-support = { path = "../test-support" }
 serde_json.workspace = true
+test-support.workspace = true
 
 [lints]
 workspace = true

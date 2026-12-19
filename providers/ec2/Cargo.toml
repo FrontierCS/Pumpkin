@@ -1,33 +1,31 @@
 [package]
 name = "ec2"
-version.workspace = true
-description = "Pumpkin's EC2 provider: a sandbox for a role as a container on an EC2 instance of its own"
+description = "Runs each sandbox on an EC2 instance of its own."
 edition.workspace = true
-publish.workspace = true
 
 [lib]
 test = false
 doctest = false
 
 [dependencies]
-aws = { path = "../../crates/aws" }
-ec2-boot = { path = "../ec2-boot" }
-embedded = { path = "../../crates/embedded" }
-engine = { path = "../../crates/engine" }
-placement = { path = "../../crates/placement" }
-provider = { path = "../../crates/provider" }
-schema = { path = "../../crates/schema" }
-stdx = { path = "../../crates/stdx" }
-workspace = { path = "../../crates/workspace" }
+aws.workspace = true
 base64.workspace = true
+ec2-boot.workspace = true
+embedded.workspace = true
+engine.workspace = true
 jiff.workspace = true
+placement.workspace = true
+provider.workspace = true
 ring.workspace = true
+schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+stdx.workspace = true
+workspace.workspace = true
 
 [dev-dependencies]
-test-support = { path = "../../crates/test-support" }
 expect-test.workspace = true
+test-support.workspace = true
 
 [lints]
 workspace = true

@@ -1,24 +1,20 @@
 [package]
 name = "lang"
-version.workspace = true
-description = "Pumpkin's workflow language: a subset of Starlark, evaluated to the workflow IR"
+description = "Evaluates Pumpkin's subset of Starlark to a workflow."
 edition.workspace = true
-publish.workspace = true
 
 [lib]
-# The library has tests of its own, as `reference` makes the language guide's tables from lists
-# private to the crate. Tests of the public interface belong in `tests/it`.
 doctest = false
 
 [dependencies]
-recipe = { path = "../recipe" }
-schema = { path = "../schema" }
+recipe.workspace = true
+schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-guide = { path = "../guide" }
 expect-test.workspace = true
+guide.workspace = true
 
 [lints]
 workspace = true

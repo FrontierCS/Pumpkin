@@ -1,16 +1,14 @@
 [package]
 name = "workspace"
-version.workspace = true
-description = "Where `pumpkin`'s files are on this machine: the home directory, its workspace's `.pumpkin` directory, its executable, and paths as its command lines name them"
+description = "Locates `pumpkin`'s files on this machine."
 edition.workspace = true
-publish.workspace = true
 
 [lib]
 test = false
 doctest = false
 
 [dependencies]
-stdx = { path = "../stdx" }
+stdx.workspace = true
 tempfile.workspace = true
 
 [lints]

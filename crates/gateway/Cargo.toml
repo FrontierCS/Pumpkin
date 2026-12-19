@@ -1,22 +1,20 @@
 [package]
 name = "gateway"
-version.workspace = true
-description = "The gateway: the host's end of the sessions that Pumpkin's sandboxes open"
+description = "Serves the host's end of the sessions that sandboxes open."
 edition.workspace = true
-publish.workspace = true
 
 [lib]
 test = false
 doctest = false
 
 [dependencies]
-carrier = { path = "../carrier" }
-schema = { path = "../schema" }
-stdx = { path = "../stdx" }
+carrier.workspace = true
+schema.workspace = true
+stdx.workspace = true
 
 [dev-dependencies]
-test-support = { path = "../test-support" }
 serde_json.workspace = true
+test-support.workspace = true
 
 [lints]
 workspace = true

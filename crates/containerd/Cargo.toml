@@ -1,29 +1,27 @@
 [package]
 name = "containerd"
-version.workspace = true
-description = "containerd gRPC client and OCI runtime spec builder for confined sandboxes"
+description = "Drives containerd over gRPC to run confined containers."
 edition.workspace = true
-publish.workspace = true
 
 [lib]
 test = false
 doctest = false
 
 [dependencies]
-schema = { path = "../schema" }
-stdx = { path = "../stdx" }
 jiff.workspace = true
 prost.workspace = true
 rustix = { workspace = true, features = ["event", "process"] }
+schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+stdx.workspace = true
 
 [dev-dependencies]
-rustix = { workspace = true, features = ["net"] }
-stdx = { path = "../stdx" }
-test-support = { path = "../test-support" }
 prost.workspace = true
+rustix = { workspace = true, features = ["net"] }
+stdx.workspace = true
+test-support.workspace = true
 
 [lints]
 workspace = true

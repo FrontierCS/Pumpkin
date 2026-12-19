@@ -1,20 +1,18 @@
 [package]
 name = "aws"
-version.workspace = true
-description = "AWS's command line as Pumpkin's providers and admin tools run it"
+description = "Runs AWS's command line for the calls that Pumpkin declares."
 edition.workspace = true
-publish.workspace = true
 
 [lib]
 test = false
 doctest = false
 
 [dependencies]
-http-client = { path = "../http-client" }
-stdx = { path = "../stdx" }
-tls = { path = "../tls" }
+http-client.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+stdx.workspace = true
+tls.workspace = true
 
 [lints]
 workspace = true

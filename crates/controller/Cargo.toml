@@ -1,38 +1,36 @@
 [package]
 name = "controller"
-version.workspace = true
-description = "A client's end of its link to a controller: reaching the controller over SSH, sending it a task, and the commands that follow, cancel, reap, list and view the runs there"
+description = "Runs a client's commands on its controller."
 edition.workspace = true
-publish.workspace = true
 
 [lib]
 test = false
 doctest = false
 
 [dependencies]
-aws = { path = "../aws" }
-aws-host = { path = "../../hosts/aws" }
-config = { path = "../config" }
-controller-link = { path = "../controller-link" }
-controller-protocol = { path = "../controller-protocol" }
-install = { path = "../install" }
-progress = { path = "../progress" }
-provider = { path = "../provider" }
-reap = { path = "../reap" }
-retention = { path = "../retention" }
-runtime = { path = "../runtime" }
-schema = { path = "../schema" }
-stdx = { path = "../stdx" }
-task = { path = "../task" }
-view = { path = "../view" }
-voice = { path = "../voice" }
-workspace = { path = "../workspace" }
+aws.workspace = true
+aws-host.workspace = true
+config.workspace = true
+controller-link.workspace = true
+controller-protocol.workspace = true
+install.workspace = true
 jiff.workspace = true
 libc.workspace = true
+progress.workspace = true
+provider.workspace = true
+reap.workspace = true
+retention.workspace = true
+runtime.workspace = true
 rustix = { workspace = true, features = ["event"] }
+schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+stdx.workspace = true
+task.workspace = true
 tempfile.workspace = true
+view.workspace = true
+voice.workspace = true
+workspace.workspace = true
 
 [lints]
 workspace = true

@@ -1,47 +1,45 @@
 [package]
 name = "controller-host"
-version.workspace = true
-description = "The controller's end of a client's link, the jobs it runs, and the host's install and its units, which call the code of the host's kind"
+description = "Serves a controller's clients and runs their jobs."
 edition.workspace = true
-publish.workspace = true
 
 [lib]
 test = false
 doctest = false
 
 [dependencies]
-aws = { path = "../aws" }
-aws-host = { path = "../../hosts/aws" }
-config = { path = "../config" }
-containerd = { path = "../containerd" }
-containerd-host = { path = "../../hosts/containerd" }
-controller-link = { path = "../controller-link" }
-controller-protocol = { path = "../controller-protocol" }
-embedded = { path = "../embedded" }
-engine = { path = "../engine" }
-host = { path = "../host" }
-install = { path = "../install" }
-jobs = { path = "../jobs" }
-members = { path = "../members" }
-progress = { path = "../progress" }
-provider = { path = "../provider" }
-reap = { path = "../reap" }
-retention = { path = "../retention" }
-runtime = { path = "../runtime" }
-schema = { path = "../schema" }
-stdx = { path = "../stdx" }
-view = { path = "../view" }
-voice = { path = "../voice" }
-workspace = { path = "../workspace" }
+aws.workspace = true
+aws-host.workspace = true
+config.workspace = true
+containerd.workspace = true
+containerd-host.workspace = true
+controller-link.workspace = true
+controller-protocol.workspace = true
+embedded.workspace = true
+engine.workspace = true
+host.workspace = true
+install.workspace = true
+jobs.workspace = true
 libc.workspace = true
+members.workspace = true
+progress.workspace = true
+provider.workspace = true
+reap.workspace = true
+retention.workspace = true
+runtime.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
+schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+stdx.workspace = true
 tempfile.workspace = true
 toml = { workspace = true, features = ["display"] }
+view.workspace = true
+voice.workspace = true
+workspace.workspace = true
 
 [dev-dependencies]
-test-support = { path = "../test-support" }
+test-support.workspace = true
 
 [lints]
 workspace = true
