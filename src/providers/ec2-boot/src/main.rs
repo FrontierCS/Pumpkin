@@ -113,9 +113,9 @@ fn start(started_container: &mut bool) -> Result<(), String> {
         ));
     }
 
-    let timeout = pulls_by
-        .remaining()
-        .ok_or_else(|| "boot deadline passed before starting container".to_owned())?;
+    if pulls_by.remaining().is_none() {
+        return Err("boot deadline passed before starting container".to_owned());
+    }
     let config = build_run_config(ContainerLaunch {
         info,
         identity: &identity,
@@ -127,7 +127,7 @@ fn start(started_container: &mut bool) -> Result<(), String> {
         gateway,
         ops,
         model,
-        timeout,
+        deadline: pulls_by,
     })?;
     client.create_and_start(&config)?;
     *started_container = true;
@@ -184,7 +184,7 @@ struct ContainerLaunch<'a> {
     gateway: SocketAddrV4,
     ops: bool,
     model: bool,
-    timeout: Duration,
+    deadline: Deadline,
 }
 
 fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
@@ -199,7 +199,7 @@ fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
         gateway,
         ops,
         model,
-        timeout,
+        deadline,
     } = launch;
     let attestation_json =
         serde_json::to_string(identity).context("encoding instance identity as JSON failed")?;
@@ -244,7 +244,7 @@ fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
         labels: BTreeMap::new(),
         spec,
         log_path,
-        timeout,
+        deadline,
     })
 }
 

@@ -281,8 +281,8 @@ pub(crate) fn find_image_by_digest(
     socket: &Path,
     namespace: &str,
     digest: &str,
+    deadline: Deadline,
 ) -> Result<Option<ImageInfo>, String> {
-    let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("finding image `{digest}`"), &status))?;
     let response: ListImagesResponse = session

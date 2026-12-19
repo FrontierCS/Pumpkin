@@ -18,7 +18,7 @@ use crate::hpack;
 const MAX_DECODING_BYTES: usize = 16 << 20;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn parse_namespace(namespace: &str) -> Result<String, String> {
     if namespace.is_empty() {

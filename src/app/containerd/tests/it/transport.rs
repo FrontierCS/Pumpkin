@@ -28,6 +28,7 @@ use containerd::{
 };
 use prost::Message as _;
 use schema::ir::AbsolutePath;
+use stdx::Deadline;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 use test_support::TestDir;
 
@@ -977,6 +978,30 @@ fn server_streaming_multiframe_window_update_and_deadline_timeout() {
     );
 }
 
+#[test]
+fn an_image_lookup_ends_by_its_deadline() {
+    let dir = TestDir::new();
+    let socket = dir.path().join("hung.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = thread::scope(|scope| {
+        scope.spawn(|| serve_version_conn(&listener, "v2.0.0"));
+        Client::connect(&socket, "pumpkin").unwrap()
+    });
+    let server = thread::spawn(move || {
+        let mut conn = accept_h2(&listener);
+        read_unary_request(&mut conn).unwrap();
+        let mut drain = [0_u8; 64];
+        while matches!(conn.read(&mut drain), Ok(n) if n > 0) {}
+    });
+
+    let began = Instant::now();
+    let by = Deadline::after(Duration::from_millis(120));
+    let err = client.find_image_by_digest("sha256:man", by).unwrap_err();
+    assert!(err.contains("DeadlineExceeded"), "got: {err}");
+    assert!(began.elapsed() < Duration::from_secs(2));
+    server.join().unwrap();
+}
+
 fn write_executable(path: &Path, script: &str) {
     fs::write(path, script).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1524,7 +1549,7 @@ fn sample_run_config(id: &str) -> RunConfig {
         labels: BTreeMap::new(),
         spec: super::sample_spec(NetworkMode::None),
         log_path: AbsolutePath::from_static("/tmp/sandbox.log"),
-        timeout: Duration::from_secs(10),
+        deadline: Deadline::after(Duration::from_secs(10)),
     }
 }
 

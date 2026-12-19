@@ -139,7 +139,8 @@ impl Provider for Containerd {
         if interrupted() {
             return Err(PublishError::Interrupted);
         }
-        let info = found(&self.client, image.as_str()).map_err(PublishError::Failed)?;
+        let lookup = Deadline::after(containerd::CALL_TIMEOUT);
+        let info = found(&self.client, image.as_str(), lookup).map_err(PublishError::Failed)?;
         let expected = Platform::linux_amd64();
         if info.platform != expected {
             return Err(PublishError::Failed(format!(
@@ -206,11 +207,11 @@ impl Creator<SocketDial> for Containerd {
         let role_name = &role.name;
 
         let deadline = Deadline::at_unix(by.since_epoch());
-        let timeout = deadline
-            .remaining()
-            .ok_or_else(|| "creating container timed out before starting".to_owned())?;
+        if deadline.remaining().is_none() {
+            return Err("creating container timed out before starting".to_owned());
+        }
 
-        let info = found(&self.client, image.as_str())?;
+        let info = found(&self.client, image.as_str(), deadline)?;
         let share = cpus::share(&self.cpus, run, role_name, *instance)?;
 
         let logs_dir = ensure_logs_dir(&self.logs_dir)?;
@@ -234,7 +235,7 @@ impl Creator<SocketDial> for Containerd {
             labels,
             spec,
             log_path: log_path.clone(),
-            timeout,
+            deadline,
         };
         if let Err(error) = self.client.create_and_start(&config) {
             let _ = fs::remove_file(log_path.as_str());
@@ -330,8 +331,9 @@ fn build_spec(
     })
 }
 
-fn found(client: &Client, digest: &str) -> Result<ImageInfo, String> {
-    client.find_image_by_digest(digest)?.ok_or_else(|| {
+fn found(client: &Client, digest: &str, deadline: Deadline) -> Result<ImageInfo, String> {
+    let info = client.find_image_by_digest(digest, deadline)?;
+    info.ok_or_else(|| {
         format!(
             "containerd namespace `{}` has no image {digest}: build or import it there, as \
              Pumpkin pulls none into local containerd",

@@ -8,7 +8,8 @@ use std::{fmt, fs};
 
 use proto::{Empty, VersionResponse};
 use stdx::Deadline;
-use transport::{CALL_TIMEOUT, Session, format_status, parse_namespace};
+pub use transport::CALL_TIMEOUT;
+use transport::{Session, format_status, parse_namespace};
 
 mod containers;
 mod h2;
@@ -136,8 +137,12 @@ impl Client {
 
     /// Finds an image by target manifest `digest`, returning `None` if absent and rejecting index
     /// manifests.
-    pub fn find_image_by_digest(&self, digest: &str) -> Result<Option<ImageInfo>, String> {
-        images::find_image_by_digest(&self.socket, &self.namespace, digest)
+    pub fn find_image_by_digest(
+        &self,
+        digest: &str,
+        deadline: Deadline,
+    ) -> Result<Option<ImageInfo>, String> {
+        images::find_image_by_digest(&self.socket, &self.namespace, digest, deadline)
     }
 
     pub fn list_images(&self) -> Result<Vec<ListedImage>, String> {

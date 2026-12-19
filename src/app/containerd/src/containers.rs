@@ -46,7 +46,7 @@ const PATH_TASKS_WAIT: &str = "/containerd.services.tasks.v1.Tasks/Wait";
 const PATH_TASKS_KILL: &str = "/containerd.services.tasks.v1.Tasks/Kill";
 const PATH_TASKS_DELETE: &str = "/containerd.services.tasks.v1.Tasks/Delete";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RunConfig {
     pub id: String,
     pub image: String,
@@ -56,7 +56,7 @@ pub struct RunConfig {
     pub spec: ContainerSpec,
     /// Absolute host path where the shim appends stdout and stderr (`file://`).
     pub log_path: AbsolutePath,
-    pub timeout: Duration,
+    pub deadline: Deadline,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,7 +245,7 @@ pub(crate) fn create_and_start(
     }
     let spec_json = build_oci_spec_json(&spec_input)?;
 
-    let deadline = Deadline::after(config.timeout);
+    let deadline = config.deadline;
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("creating container `{}`", config.id), &status))?;
 
