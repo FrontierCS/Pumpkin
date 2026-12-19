@@ -310,6 +310,70 @@ dependencies = [
 ]
 
 [[package]]
+name = "controller"
+version = "0.0.0"
+dependencies = [
+ "aws",
+ "config",
+ "controller-link",
+ "controller-protocol",
+ "iam",
+ "install",
+ "jiff",
+ "libc",
+ "progress",
+ "provider",
+ "reap",
+ "retention",
+ "runtime",
+ "rustix",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "task",
+ "tempfile",
+ "view",
+ "voice",
+ "workspace",
+]
+
+[[package]]
+name = "controller-host"
+version = "0.0.0"
+dependencies = [
+ "aws",
+ "config",
+ "containerd",
+ "controller-link",
+ "controller-protocol",
+ "ec2",
+ "engine",
+ "expect-test",
+ "iam",
+ "install",
+ "jobs",
+ "libc",
+ "members",
+ "progress",
+ "provider",
+ "reap",
+ "retention",
+ "runtime",
+ "rustix",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "tempfile",
+ "test-support",
+ "toml",
+ "view",
+ "voice",
+ "workspace",
+]
+
+[[package]]
 name = "controller-link"
 version = "0.0.0"
 dependencies = [
@@ -318,6 +382,26 @@ dependencies = [
  "serde_json",
  "sha2",
  "stdx",
+]
+
+[[package]]
+name = "controller-protocol"
+version = "0.0.0"
+dependencies = [
+ "config",
+ "controller-link",
+ "engine",
+ "members",
+ "progress",
+ "reap",
+ "runtime",
+ "schema",
+ "serde",
+ "serde_json",
+ "sha2",
+ "stdx",
+ "view",
+ "workspace",
 ]
 
 [[package]]
@@ -572,6 +656,7 @@ version = "0.0.0"
 dependencies = [
  "aws",
  "ec2",
+ "serde",
 ]
 
 [[package]]
@@ -914,7 +999,8 @@ dependencies = [
  "config",
  "containerd",
  "containerd-provider",
- "controller-link",
+ "controller",
+ "controller-host",
  "ec2",
  "engine",
  "expect-test",
@@ -922,7 +1008,6 @@ dependencies = [
  "iam",
  "install",
  "jiff",
- "jobs",
  "lang",
  "libc",
  "members",
@@ -933,7 +1018,6 @@ dependencies = [
  "progress",
  "provider",
  "reap",
- "retention",
  "route",
  "runtime",
  "rustix",
@@ -943,7 +1027,6 @@ dependencies = [
  "sha2",
  "stdx",
  "task",
- "tempfile",
  "test-support",
  "tls",
  "toml",

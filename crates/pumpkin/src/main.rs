@@ -1,15 +1,18 @@
-//! The `pumpkin` command: `main` hands each parsed command to its module, and this file holds the
-//! small commands. `voice` says how they speak to the person at the terminal.
+//! The `pumpkin` command: `main` hands each parsed command to the crate or module that runs it,
+//! and this file holds the small commands. `voice` says how they speak to the person at the
+//! terminal.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use std::{env, fmt, io};
 
 use clap::builder::StyledStr;
+use controller_host::{deployment, host, job, serve};
 use engine::{BuildKit, BuildKitConfig};
 use runtime::Record;
 use rustix::fs::Mode;
 use rustix::process::umask;
-pub(crate) use schema::words::{counted, size};
+use schema::words::counted;
 use stdx::Context;
 use stdx::terminal::Text;
 use view::Remote as _;
@@ -17,22 +20,15 @@ use voice::{Exit, advise, next, print_painted, say, show};
 use workspace::Workspace;
 
 mod cli;
-mod controller;
-mod deployment;
 mod driver;
-mod host;
-mod job;
 mod keydir;
-mod link;
-mod manifest;
 mod run;
 mod sandboxd;
-mod serve;
 
 use progress::ending::{Printed, end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
 use reap::{ReapedRuns, STOPPING, Scope, signalled};
-use run::{driver_run, run, start};
+use run::{driver_run, start};
 
 // musl's allocator is much slower than glibc's at reading a run's records, as ripgrep found of its
 // own work, and mimalloc builds with a C compiler alone, where jemalloc needs `make`:
@@ -73,7 +69,7 @@ fn main() -> Exit {
         Ok(cli::Command::Check(flags)) => check(flags),
         Ok(cli::Command::Fmt(flags)) => fmt(flags),
         Ok(cli::Command::View(flags)) => view(flags),
-        Ok(cli::Command::Job(flags)) => job::job(flags),
+        Ok(cli::Command::Job(flags)) => job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
         Ok(cli::Command::Install(target)) => host::install(&target),
         Ok(cli::Command::CheckDeployment(settings)) => deployment::check(&settings),
@@ -155,7 +151,7 @@ fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
         return Ok((runs, absolute));
     }
     // The workspace's path is absolute.
-    let runs = default_runs()?;
+    let runs = Workspace::find()?.runs_utf8()?;
     Ok((runs.clone(), runs))
 }
 
@@ -182,6 +178,53 @@ fn client_of<'r>(
             Ok(client.map(|client| (client, prefix.as_str())))
         }
     }
+}
+
+/// Starts a run here, or sends it to the controller that the configuration names.
+fn run(flags: cli::Run) -> Result<Exit, String> {
+    if let Some(client) = config::client(flags.config.as_deref(), flags.controller.as_ref())? {
+        let cli::Run {
+            entry,
+            args: cli::TaskArgs(args),
+            runs,
+            config,
+            controller: _,
+            sandboxd,
+            wait: cli::Waiting(wait),
+        } = flags;
+        unsendable(
+            &client,
+            &[
+                ("`--runs`", runs.is_some()),
+                ("`--sandboxd`", sandboxd.is_some()),
+            ],
+        )?;
+        return controller::run(&client, &entry, &args, config.as_deref(), wait);
+    }
+    start(
+        &runtime::new_id(SystemTime::now())?,
+        flags,
+        Reader::Operator,
+    )
+}
+
+/// Fails, naming each flag given, as each names something of this machine's that a run on the
+/// controller can't use.
+fn unsendable(client: &config::Client, flags: &[(&str, bool)]) -> Result<(), String> {
+    let given: Vec<&str> = flags
+        .iter()
+        .filter(|(_, given)| *given)
+        .map(|(flag, _)| *flag)
+        .collect();
+    if given.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} names this machine's, but its configuration sends runs to controller `{}`: leave it \
+         out",
+        given.join(" and "),
+        client.controller.name
+    ))
 }
 
 fn wait(flags: cli::Wait) -> Result<Exit, String> {
@@ -283,6 +326,28 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
+/// Runs a controller job in its tree and keeps its unit alive until the run ends.
+fn job(flags: cli::Job) -> Result<Exit, String> {
+    let cli::Job { id, tree, run } = flags;
+    let job::Prepared { config, controller } = job::prepare(&id, &tree)?;
+    let run = cli::Run {
+        runs: None,
+        config: Some(config),
+        controller: Some(controller),
+        wait: cli::Waiting(None),
+        ..run
+    };
+    // Only one who follows the run reads the job's log.
+    let exit = start(&id, run, Reader::Follower)?;
+    // Keep the systemd unit alive until the run finishes.
+    if exit == Exit::Success {
+        let runs = Workspace::find()?.runs_utf8()?;
+        let record = Record::open(&Path::new(&runs).join(id.as_str()))?;
+        drop(record.wait(|| {})?);
+    }
+    Ok(exit)
+}
+
 /// Serves the runs in the directory `flags` name, or else, with `[controllers.<name>]` in the
 /// configuration, a controller's runs, until the process is stopped.
 fn view(flags: cli::View) -> Result<Exit, String> {
@@ -304,12 +369,6 @@ fn view(flags: cli::View) -> Result<Exit, String> {
         (view::Runs::here(runs, given, absolute), serving)
     };
     match view::view(runs, &serving, port)? {}
-}
-
-/// The time `since_epoch` after the Unix epoch, or the latest time jiff holds if that is past it.
-fn utc(since_epoch: std::time::Duration) -> jiff::Timestamp {
-    let at = jiff::Timestamp::UNIX_EPOCH.saturating_add(since_epoch);
-    at.unwrap_or(jiff::Timestamp::MAX)
 }
 
 /// The record that `run` names, and the runs directory that the commands to run next name for it
@@ -464,18 +523,6 @@ fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
     ))
 }
 
-fn default_runs() -> Result<String, String> {
-    let runs = Workspace::find()?.runs();
-    runs.into_os_string().into_string().map_err(|runs| {
-        format!(
-            "the workspace's runs directory {} isn't UTF-8, as the commands that `pumpkin` says \
-             to run next name it: move the workspace to a UTF-8 path, or name a UTF-8 directory \
-             with `--runs`",
-            Path::new(&runs).display()
-        )
-    })
-}
-
 fn config_path(given: Option<String>) -> Result<PathBuf, String> {
     given.map_or_else(config::default_path, |config| Ok(PathBuf::from(config)))
 }
@@ -489,9 +536,7 @@ pub(crate) fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result
     let workspace = Workspace::find()?;
     let mut buildkit = BuildKit::connect(config, &workspace.buildkit())?;
     if reader == Reader::Follower
-        && let Some(scratch) = job::Volumes::discover(workspace.repository())?
-            .staging_dir()
-            .map(Path::to_owned)
+        && let Some(scratch) = job::staging_dir(workspace.repository())?
     {
         buildkit = buildkit.with_staging_dir(scratch);
     }

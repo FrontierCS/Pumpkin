@@ -4,6 +4,8 @@
 //! makes its jobs' calls: they run the providers and read their settings. The providers'
 //! other principals make their own calls. A client's calls reach its controller.
 
+pub mod controller_instances;
+
 use aws::iam::{self, Allow, Call, Ecr, Fill, Placeholder, Resource};
 
 // Declares `Principal` and `ALL`, its principals in the order listed, as `voice`'s `statuses!`

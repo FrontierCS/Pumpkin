@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io, iter};
 
 use engine::BuildContext;
-use lang::{Args, Label, Loader, Plan, Problems, Recipe, SourceMap};
+use lang::{Label, Loader, Plan, Problems, Recipe, SourceMap};
 use recipe::Given;
 use schema::ir::Image;
 use schema::words::counted;
@@ -27,6 +27,9 @@ mod build;
 pub mod style;
 
 pub use build::BuildMode;
+/// A task's args, which its evaluation and its bodies take, so that a crate that sends a task
+/// needs no `lang` of its own.
+pub use lang::Args;
 
 use crate::bodies::{Keeping, Sources};
 use crate::style::Formatter;

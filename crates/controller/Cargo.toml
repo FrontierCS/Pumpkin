@@ -1,0 +1,38 @@
+[package]
+name = "controller"
+version.workspace = true
+description = "A client's end of its link to a controller: reaching the controller over SSH, sending it a task, and the commands that follow, cancel, reap, list and view the runs there"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+aws = { path = "../aws" }
+config = { path = "../config" }
+controller-link = { path = "../controller-link" }
+controller-protocol = { path = "../controller-protocol" }
+iam = { path = "../iam" }
+install = { path = "../install" }
+progress = { path = "../progress" }
+provider = { path = "../provider" }
+reap = { path = "../reap" }
+retention = { path = "../retention" }
+runtime = { path = "../runtime" }
+schema = { path = "../schema" }
+stdx = { path = "../stdx" }
+task = { path = "../task" }
+view = { path = "../view" }
+voice = { path = "../voice" }
+workspace = { path = "../workspace" }
+jiff.workspace = true
+libc.workspace = true
+rustix = { workspace = true, features = ["event"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

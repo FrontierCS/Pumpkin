@@ -1,0 +1,96 @@
+//! The files a copy holds, and the files and directories that fill it in.
+//! Paths travel as Unix names, including ones that aren't UTF-8.
+
+use std::io::Read;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use controller_link::record::{Revision, Stamp};
+use controller_link::stream::Unanswered;
+use serde::{Deserialize, Serialize};
+use stdx::Context as _;
+
+use super::{Ask, Request};
+
+// Set from the largest controller record measured:
+// https://github.com/FrontierCS/Pumpkin/pull/121
+/// The most files and directories that a copy of a record holds.
+pub const RECORD_ENTRIES: usize = 100_000;
+
+#[derive(Serialize, Deserialize)]
+pub struct CopyRequest {
+    pub id: String,
+    pub held_bytes: usize,
+}
+
+/// That the client holds a whole copy of run `id`'s record, for the member that its link acts for.
+/// If that member is the run's, the controller keeps its record `retention::KEPT_DAYS` days from
+/// then.
+#[derive(Serialize, Deserialize)]
+pub struct CopiedRequest {
+    pub id: String,
+    pub revision: Revision,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CopiedHead {
+    Noted,
+}
+
+impl Request for CopiedRequest {
+    type Answer = ();
+    type Head = CopiedHead;
+
+    fn ask(self) -> Ask {
+        Ask::Copied(self)
+    }
+
+    fn sent((): ()) -> io::Result<(CopiedHead, Vec<u8>)> {
+        Ok((CopiedHead::Noted, Vec::new()))
+    }
+
+    fn received(head: CopiedHead, _: &mut impl Read) -> Result<(), Unanswered> {
+        let CopiedHead::Noted = head;
+        Ok(())
+    }
+}
+
+pub fn stamp_of(metadata: &fs::Metadata) -> Stamp {
+    Stamp {
+        size_bytes: metadata.len(),
+        modified_seconds: metadata.mtime(),
+    }
+}
+
+/// Gives `visit` each file and directory below `root`, by its path below `root`, with its metadata,
+/// or the error of reading it, until `visit` fails.
+pub fn walk<E>(
+    root: &Path,
+    mut visit: impl FnMut(Result<(PathBuf, fs::Metadata), String>) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut pending = vec![PathBuf::new()];
+    while let Some(below) = pending.pop() {
+        let dir = root.join(&below);
+        let entries = match fs::read_dir(&dir).context(dir.display()) {
+            Ok(entries) => entries,
+            Err(error) => {
+                visit(Err(error))?;
+                continue;
+            }
+        };
+        for entry in entries {
+            let entry = entry.context(dir.display()).and_then(|entry| {
+                let path = below.join(entry.file_name());
+                let meta = fs::symlink_metadata(entry.path()).context(entry.path().display())?;
+                if meta.is_dir() {
+                    pending.push(path.clone());
+                }
+                Ok((path, meta))
+            });
+            visit(entry)?;
+        }
+    }
+    Ok(())
+}

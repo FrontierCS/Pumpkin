@@ -86,7 +86,7 @@ pub(crate) fn asked(parts: &[&str], request: &Request) -> Result<Asked, Response
         Ok(Asked::Exchange { request, part })
     };
     let digest = |what: &str, hex: &str| {
-        Sha256Digest::try_from(format!("sha256:{hex}")).map_err(|_| {
+        Sha256Digest::from_hex(hex).ok_or_else(|| {
             bad(&format!(
                 "`{hex}` is no {what}: expected 64 lowercase hexadecimal digits"
             ))

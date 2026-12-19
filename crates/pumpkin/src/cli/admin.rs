@@ -16,11 +16,11 @@ use std::path::PathBuf;
 use aws::ParameterArn;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Arg, CommandFactory as _, FromArgMatches as _, Parser};
+use controller_host::host::{Kind, Target};
 use iam::Principal;
 
 use super::notes::ADMIN;
 use super::{Command, Program, Refusal, first_word, flagged, noted, printed};
-use crate::host::{Kind, Target};
 
 /// The name that makes `pumpkin` run as `pumpkin-admin`. An install holds a link to `pumpkin` by
 /// that name.
@@ -50,6 +50,7 @@ enum Parsed {
     Install {
         /// What the controller runs on.
         #[arg(value_name = "target")]
+        #[arg(value_parser = Named::new(Kind::ALL, Kind::name, Kind::about))]
         target: Kind,
         /// Where the controller's settings are: on `ec2`, the ARN of their SSM parameter; on
         /// `containerd`, the absolute path of their file. The host file names it.
@@ -77,7 +78,8 @@ enum Parsed {
     #[command(after_help = iam::placeholders())]
     Policy {
         /// The principal whose policy to print.
-        #[arg(value_name = "principal", value_parser = Principals::new())]
+        #[arg(value_name = "principal")]
+        #[arg(value_parser = Named::new(Principal::ALL, Principal::name, Principal::about))]
         principal: Principal,
     },
     /// Stop the controller once it has been idle for 30 minutes.
@@ -109,43 +111,48 @@ enum Parsed {
     },
 }
 
-/// The parser of `policy`'s principal, by its name, whose help lists each principal with what it
-/// is.
+/// The parser of a value among `all`, such as `policy`'s principal, by its name, whose help lists
+/// each value with what it is.
 #[derive(Clone)]
-struct Principals(PossibleValuesParser);
+struct Named<T: 'static> {
+    all: &'static [T],
+    name: fn(T) -> &'static str,
+    parser: PossibleValuesParser,
+}
 
-impl Principals {
-    fn new() -> Self {
-        let named = (Principal::ALL.iter())
-            .map(|principal| PossibleValue::new(principal.name()).help(principal.about()));
-        Self(PossibleValuesParser::new(named))
+impl<T: Copy> Named<T> {
+    fn new(all: &'static [T], name: fn(T) -> &'static str, about: fn(T) -> &'static str) -> Self {
+        let named = (all.iter()).map(|value| PossibleValue::new(name(*value)).help(about(*value)));
+        Self {
+            all,
+            name,
+            parser: PossibleValuesParser::new(named),
+        }
     }
 }
 
-impl TypedValueParser for Principals {
-    type Value = Principal;
+impl<T: Copy + Send + Sync + 'static> TypedValueParser for Named<T> {
+    type Value = T;
 
     fn parse_ref(
         &self,
         cmd: &clap::Command,
         arg: Option<&Arg>,
         value: &OsStr,
-    ) -> Result<Principal, clap::Error> {
-        // A name that isn't UTF-8 is refused by its lossy text, among the principals' names, as
-        // clap refuses a value of a `ValueEnum`:
+    ) -> Result<T, clap::Error> {
+        // A name that isn't UTF-8 is refused by its lossy text, among the values' names, as clap
+        // refuses a value of a `ValueEnum`:
         // https://github.com/clap-rs/clap/blob/13f2db5072d600c11d8d6298e4e9ba53ffc6c1ab/clap_builder/src/builder/value_parser.rs#L1110-L1118
-        let name = self
-            .0
-            .parse_ref(cmd, arg, OsStr::new(&*value.to_string_lossy()))?;
-        let found = (Principal::ALL.iter()).find(|principal| principal.name() == name);
-        let Some(principal) = found else {
-            unreachable!("the parser admits only a principal's name");
+        let name = (self.parser).parse_ref(cmd, arg, OsStr::new(&*value.to_string_lossy()))?;
+        let found = (self.all.iter()).find(|value| (self.name)(**value) == name);
+        let Some(value) = found else {
+            unreachable!("the parser admits only a value's name");
         };
-        Ok(*principal)
+        Ok(*value)
     }
 
     fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
-        self.0.possible_values()
+        self.parser.possible_values()
     }
 }
 

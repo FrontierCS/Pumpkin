@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 aws = { path = "../aws" }
 ec2 = { path = "../ec2" }
+serde.workspace = true
 
 [lints]
 workspace = true
