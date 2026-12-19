@@ -1,10 +1,3 @@
-//! Local `containerd` sandbox provider.
-//!
-//! Launches each role instance as a confined container with loopback-only networking
-//! (`NetworkMode::None`), cgroup v2 CPU/memory/PID/cpuset limits, zero capabilities, seccomp, and
-//! read-only bind mounts for `sandboxd`, its [`SocketDial`] directory, optional `sandboxctl`, and
-//! role assets from [`AssetCache`].
-
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
@@ -29,6 +22,7 @@ use schema::workflow::{Class, Offers, StartupSeconds};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
+use workspace::Workspace;
 
 use crate::cpus::Cpus;
 
@@ -61,7 +55,6 @@ const DEFAULT_PATH_ENV: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 const CONSOLE_TAIL_LINES: usize = 20;
 const CONSOLE_READ_CAP: u64 = 64 << 10;
 
-/// Local sandbox provider backed by a `containerd` daemon over its Unix socket.
 #[derive(Debug)]
 pub struct Containerd {
     client: Arc<Client>,
@@ -72,12 +65,10 @@ pub struct Containerd {
 }
 
 impl Containerd {
-    /// Checks cgroup v2 (`cpuset` included), seccomp, and host resources, then returns a provider.
-    pub fn connect(
-        client: Arc<Client>,
-        assets: AssetCache,
-        logs_dir: PathBuf,
-    ) -> Result<Self, String> {
+    pub fn connect(client: Arc<Client>, workspace: &Workspace) -> Result<Self, String> {
+        let dir = workspace.provider("containerd");
+        let assets = AssetCache::new(&dir.join("assets"));
+        let logs_dir = dir.join("logs");
         check_cgroup_v2(true)?;
         check_seccomp()?;
         let version = client.version();
@@ -95,8 +86,6 @@ impl Containerd {
         })
     }
 
-    /// Connects to the containerd that the run recorded solely to sweep a run's containers,
-    /// skipping host confinement checks. A failure to connect leaves it unreached.
     pub fn reach(recorded: &Recorded) -> Result<Reached, Unusable> {
         let client = Client::connect(Path::new(&recorded.socket), &recorded.namespace)
             .map_err(Unusable::Unreached)?;
@@ -104,7 +93,6 @@ impl Containerd {
     }
 }
 
-/// Containerd handle reached solely to list and delete a run's containers ([`Containerd::reach`]).
 #[derive(Debug)]
 pub struct Reached {
     client: Client,
@@ -367,8 +355,6 @@ fn resolve_image(client: &Client, reference: &str) -> Result<ImageInfo, String> 
     ))
 }
 
-/// What a run's record keeps of the containerd that ran it: what a reap reaches again
-/// ([`Recorded`]), and the daemon's version, revision and platform.
 #[derive(Serialize)]
 #[serde(tag = "runtime", rename = "containerd")]
 struct Report {
@@ -379,8 +365,6 @@ struct Report {
     platform: String,
 }
 
-/// What a reap reaches of a run's report ([`Containerd::reach`]): its socket and namespace. It
-/// reads no other field, so a report with more still reads.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub struct Recorded {
     socket: String,

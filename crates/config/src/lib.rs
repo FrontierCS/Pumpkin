@@ -4,10 +4,12 @@ use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+mod client_part;
 pub mod controller;
 mod unknown;
 
 use carrier::attested::GatewayAddress;
+pub use client_part::{ClientPartKind, ClientParts};
 use engine::{BuildKitConfig, RegistryConfig};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
@@ -68,7 +70,7 @@ struct Tables {
 pub struct Controller {
     pub name: controller::Name,
     pub find: Find,
-    pub modal: Option<ClientModal>,
+    pub parts: ClientParts,
 }
 
 #[derive(Clone)]
@@ -103,7 +105,7 @@ struct ControllerTable {
     region: Option<aws::Region>,
     address: Option<controller::Address>,
     ssh_interface: Option<Interface>,
-    modal: Option<ClientModal>,
+    modal: Option<modal::ClientPart>,
 }
 
 impl Controller {
@@ -135,21 +137,14 @@ impl Controller {
                 ));
             }
         };
-        if let (Find::Address(_), Some(_)) = (&find, &modal) {
-            return Err(format!(
-                "`[controllers.{name}]` names `modal` beside `address`, but a Modal provider needs \
-                 a controller that deploy/aws made: remove `[controllers.{name}.modal]`"
-            ));
+        let parts = ClientParts { modal };
+        if let Find::Address(_) = &find {
+            for kind in parts.kinds() {
+                kind.beside_address(&name)?;
+            }
         }
-        Ok(Self { name, find, modal })
+        Ok(Self { name, find, parts })
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClientModal {
-    profile: String,
-    classes: BTreeMap<Name, modal::SandboxClass>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -158,14 +153,8 @@ pub struct Sent {
     pub controller: controller::Name,
     #[serde(default)]
     pub upstreams: Upstreams,
-    pub modal: Option<SentModal>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SentModal {
-    profile: String,
-    classes: BTreeMap<Name, modal::SandboxClass>,
+    #[serde(default)]
+    pub parts: ClientParts,
 }
 
 #[derive(Deserialize)]
@@ -343,6 +332,46 @@ impl Execution {
             providers: Providers(remote_providers),
         })
     }
+}
+
+fn remove_providers(tables: &mut toml::Table, kind: ClientPartKind) {
+    let providers = tables
+        .get_mut("providers")
+        .and_then(toml::Value::as_table_mut);
+    let Some(providers) = providers else {
+        return;
+    };
+    let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(providers)
+        .into_iter()
+        .partition(|(_, kinds)| kinds.get(kind.name()).is_some_and(toml::Value::is_table));
+    let kept_registries: BTreeSet<String> = kept.iter().filter_map(registry_of).collect();
+    let unused: BTreeSet<String> = (removed.iter())
+        .filter_map(registry_of)
+        .filter(|registry| !kept_registries.contains(registry))
+        .collect();
+    providers.extend(kept);
+    let registries = tables
+        .get_mut("registries")
+        .and_then(toml::Value::as_table_mut);
+    if let Some(registries) = registries {
+        registries.retain(|name, _| !unused.contains(name));
+    }
+}
+
+fn registry_of((_, kinds): &(String, toml::Value)) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Imaged {
+        images: Images,
+    }
+    #[derive(Deserialize)]
+    struct Images {
+        registry: String,
+    }
+    let kinds = kinds.as_table()?;
+    (kinds.values()).find_map(|settings| {
+        let Imaged { images } = settings.clone().try_into().ok()?;
+        Some(images.registry)
+    })
 }
 
 fn check_unused_registries(
@@ -795,39 +824,17 @@ impl Client {
                 key_file(name).into(),
             ));
         }
-        let modal = (self.controller.modal.as_ref()).map(|modal| {
-            let ClientModal { profile, classes } = modal;
-            SentModal {
-                profile: profile.clone(),
-                classes: classes.clone(),
-            }
-        });
         let controller = self.controller.name.clone();
         let sent = Sent {
             controller,
             upstreams,
-            modal,
+            parts: self.controller.parts.clone(),
         };
         (sent, keys)
     }
 
-    pub fn modal_file(&self) -> Result<Option<Vec<u8>>, String> {
-        if self.controller.modal.is_none() {
-            return Ok(None);
-        }
-        let name = &self.controller.name;
-        let path =
-            workspace::home(&format!("remove `[controllers.{name}.modal]`"))?.join(".modal.toml");
-        if !path.try_exists().context(path.display())? {
-            return Ok(None);
-        }
-        let read = fs::read(&path).map_err(|error| {
-            format!(
-                "Modal's configuration file {} can't be read ({error}): let this user read it",
-                path.display()
-            )
-        })?;
-        Ok(Some(read))
+    pub fn credentials(&self) -> Result<BTreeMap<ClientPartKind, Vec<u8>>, String> {
+        self.controller.parts.credentials(&self.controller.name)
     }
 }
 

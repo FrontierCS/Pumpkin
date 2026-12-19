@@ -1,11 +1,10 @@
-//! Stops jobs by their systemd unit and reaps runs of this build using the client's credentials,
-//! streaming what each reap did as it ends.
-
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use config::ClientPartKind;
 use controller_link::cancel;
 use controller_link::stream::refuse;
 use controller_protocol::link::{CancelAnswer, CancelRequest, ReapHead, ReapRequest};
@@ -22,11 +21,10 @@ use workspace::Workspace;
 
 use crate::job;
 
-/// Answers `request`, as [`cancelled`] does, or refuses it.
 pub(super) fn cancel(
     output: &mut impl Write,
     home: &Path,
-    request: CancelRequest,
+    request: &CancelRequest,
     body: &[u8],
     member: &Member,
 ) -> io::Result<()> {
@@ -34,19 +32,16 @@ pub(super) fn cancel(
     cancel::write(output, answer)
 }
 
-/// Stops job `request.id`, refusing, with nothing done, one of another member's than `member`
-/// unless `request.any_member`.
 fn cancelled(
     output: &mut impl Write,
     home: &Path,
-    request: CancelRequest,
+    request: &CancelRequest,
     body: &[u8],
     member: &Member,
 ) -> Result<CancelAnswer, String> {
-    let tag = RunTag::try_from(request.id)?;
+    let tag = RunTag::try_from(request.id.clone())?;
     let id = tag.as_str();
     let jobs = jobs::tmpfs()?;
-    // A listing can see the durable job directory while Start is still submitting its unit.
     match File::open(&jobs) {
         Ok(jobs) => jobs.lock_shared().context("waiting for the job to start")?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -58,7 +53,6 @@ fn cancelled(
     }
     if !request.any_member {
         let any = next::again("cancel", &["--any-member".to_owned()], &[id.to_owned()]);
-        // A job whose member can't be read may be another's, so it is refused as theirs is.
         match jobs::member(&dir) {
             Ok(owner) if owner == *member => {}
             Ok(owner) => return Err(format!("run {id} is {owner}'s: to stop it: {any}")),
@@ -73,7 +67,6 @@ fn cancelled(
     let record = workspace::runs_below(home).join(id);
     if !super::exists(&record)? {
         stop(&tag, &held)?;
-        // The driver can publish its record between the first check and the stop.
         if !super::exists(&record)? {
             return Ok(CancelAnswer::Unstarted);
         }
@@ -81,7 +74,6 @@ fn cancelled(
     match runtime::writer(&record) {
         Ok(Writer::This) => {}
         writer => {
-            // The unit can be stopped even when its record's writer cannot be read.
             stop(&tag, &held)?;
             let writer = match writer {
                 Ok(Writer::Other(build)) => Some(build),
@@ -90,13 +82,13 @@ fn cancelled(
             return Ok(CancelAnswer::Stopped { writer });
         }
     }
-    let modal = modal(request.modal_bytes.map(|_| body))?;
+    let credentials = in_tmpfs(request.credentials(body)?)?;
     let runs = Workspace::find()?.runs_utf8()?;
     let record = Record::find(Path::new(&runs), id)?;
     if reap::signalled(&record)? {
         cancel::stopping(output).context("writing that the run stops failed")?;
     }
-    let scope = Scope::Controller(modal.as_ref().map(NamedTempFile::path));
+    let scope = Scope::Controller(paths(&credentials));
     Ok(match scope.ended(&record)? {
         Ok(reaped) => CancelAnswer::Ended { reaped },
         Err(message) => CancelAnswer::EndedUnreaped { message },
@@ -126,41 +118,52 @@ fn stop(id: &RunTag, held: &Path) -> Result<(), String> {
             Ok(())
         };
     }
-    // ExecStopPost removes the keys, but it may not have run whole: systemd's stop timeout kills
-    // it.
     match fs::remove_dir_all(held) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         removed => removed.context(held.display()),
     }
 }
 
-/// A Modal configuration kept in tmpfs for the duration of this request.
-fn modal(body: Option<&[u8]>) -> Result<Option<NamedTempFile>, String> {
-    let Some(body) = body else { return Ok(None) };
+fn in_tmpfs(
+    credentials: BTreeMap<ClientPartKind, &[u8]>,
+) -> Result<BTreeMap<ClientPartKind, NamedTempFile>, String> {
+    if credentials.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let runtime = jobs::runtime_dir()?;
-    let mut file = tempfile::Builder::new()
-        .prefix("pumpkin-modal.")
-        .tempfile_in(&runtime)
-        .context(runtime.display())?;
-    file.write_all(body).context(file.path().display())?;
-    Ok(Some(file))
+    let mut files = BTreeMap::new();
+    for (kind, credential) in credentials {
+        let mut file = tempfile::Builder::new()
+            .prefix(&format!("pumpkin-{}.", kind.name()))
+            .tempfile_in(&runtime)
+            .context(runtime.display())?;
+        file.write_all(credential).context(file.path().display())?;
+        files.insert(kind, file);
+    }
+    Ok(files)
 }
 
-/// Reaps the ended or lost runs below `home` that this build wrote, with the Modal configuration
-/// in `body` if `request` has one, and streams what came of each run, or refuses.
+fn paths(files: &BTreeMap<ClientPartKind, NamedTempFile>) -> BTreeMap<ClientPartKind, &Path> {
+    (files.iter())
+        .map(|(kind, file)| (*kind, file.path()))
+        .collect()
+}
+
 pub(super) fn reap(
     output: &mut impl Write,
     home: &Path,
-    request: ReapRequest,
+    request: &ReapRequest,
     body: &[u8],
 ) -> io::Result<()> {
-    let swept = modal(request.modal_bytes.map(|_| body)).and_then(|modal| {
-        let scope = Scope::Controller(modal.as_ref().map(NamedTempFile::path));
-        let runs = workspace::runs_below(home);
-        scope.sweep(&runs, |reaping| {
-            ReapRequest::write_run(output, &reaping).context("writing a run's reap failed")
-        })
-    });
+    let swept = (request.credentials(body))
+        .and_then(in_tmpfs)
+        .and_then(|credentials| {
+            let scope = Scope::Controller(paths(&credentials));
+            let runs = workspace::runs_below(home);
+            scope.sweep(&runs, |reaping| {
+                ReapRequest::write_run(output, &reaping).context("writing a run's reap failed")
+            })
+        });
     match swept {
         Ok(()) => frame::write(output, &ReapHead::Reaped, &[]),
         Err(message) => refuse(output, message),

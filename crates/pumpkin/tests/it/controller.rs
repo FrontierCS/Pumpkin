@@ -551,7 +551,7 @@ fn start_with_large_arguments_and_model_catalog() {
 }
 
 fn start_head(body_bytes: usize, credential_bytes: usize) -> serde_json::Value {
-    json!({ "type": "start", "body_bytes": body_bytes, "credential_bytes": credential_bytes })
+    json!({ "type": "start", "body_bytes": body_bytes, "secret_bytes": credential_bytes })
 }
 
 fn start_job(id: &str, modal_bytes: usize) -> serde_json::Value {
@@ -559,7 +559,8 @@ fn start_job(id: &str, modal_bytes: usize) -> serde_json::Value {
         "id": id, "repo": "tasks",
         "tree": format!("sha256:{EMPTY_TREE}"), "install": format!("sha256:{EMPTY_TREE}"),
         "words": ["--", "task.star"],
-        "sent": { "controller": "alice" }, "key_bytes": [], "modal_bytes": modal_bytes,
+        "sent": { "controller": "alice", "parts": { "modal": { "profile": "alice", "classes": {} } } },
+        "key_bytes": [], "credential_bytes": { "modal": modal_bytes },
     })
 }
 
@@ -641,7 +642,7 @@ fn retry_start() {
     let modal = vec![b'm'; schema::frame::MAX_BODY_BYTES + 1];
     assert_eq!(ask(&modal)["type"], "started");
     assert_eq!(ask(b"repeated")["type"], "already_started");
-    assert_eq!(fs::read(tmpfs.join("modal.toml")).unwrap(), modal);
+    assert_eq!(fs::read(tmpfs.join("modal.credentials")).unwrap(), modal);
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     assert_eq!(
         argv.lines()
@@ -2435,7 +2436,7 @@ fn cancel_full_id_refused() {
     scratch.write_executable("bin/systemctl", SYSTEMCTL_NOTED.as_bytes());
     let args = ["cancel", &id];
     let by_bob = ran_by(&scratch, on_repo(&scratch, "repo-bob", &bob, &args), &args);
-    let cancel = json!({ "type": "cancel", "id": id, "any_member": false, "modal_bytes": null });
+    let cancel = json!({ "type": "cancel", "id": id, "any_member": false, "credential_bytes": {} });
     let mut asked = Vec::new();
     schema::frame::write(&mut asked, &cancel, &[]).unwrap();
     let served = serve_fed_for(&scratch, &["--member", "bob"], &asked);
@@ -2546,7 +2547,7 @@ fn member_unread() {
         &args,
     ));
     let cancel =
-        json!({ "type": "cancel", "id": unread, "any_member": false, "modal_bytes": null });
+        json!({ "type": "cancel", "id": unread, "any_member": false, "credential_bytes": {} });
     let mut asked = Vec::new();
     schema::frame::write(&mut asked, &cancel, &[]).unwrap();
     lines.push(serve_fed_for(&scratch, &["--member", "bob"], &asked));
@@ -2774,7 +2775,7 @@ fn serve_refusals() {
             credential lengths that overflow:
             exit status: 0
               {"type":"serving"}, and a body of 0 bytes
-              {"message":"the job gives a different length for its credentials","type":"refused"}, and a body of 0 bytes"#]],
+              {"message":"the job gives a different length for its keys and credentials","type":"refused"}, and a body of 0 bytes"#]],
     );
 }
 

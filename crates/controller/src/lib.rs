@@ -40,10 +40,8 @@ const SHORT_TIMEOUT: Duration = Duration::from_mins(10);
 // https://github.com/ansible/ansible/blob/2a4acd774aec2625b09cca2284cb2a08654e4cdd/lib/ansible/plugins/connection/ssh.py#L550-L610
 const OPENINGS: u32 = 8;
 
-/// The directory of this machine's copies of the records of controller `name`'s runs, `<name>` in
-/// the default runs directory, so that no two controllers' copies, nor this machine's own runs,
-/// share one.
-// As git keeps the branches of each remote apart, in `refs/remotes/<name>/`:
+// Each controller's copies are kept apart, as git keeps each remote's branches in
+// `refs/remotes/<name>/`:
 // https://github.com/git/git/blob/f7de81456940dd6f3274e461149bba12965de609/Documentation/glossary-content.adoc#L615-L622
 pub fn copies(name: &Name) -> Result<PathBuf, String> {
     Ok(PathBuf::from(Workspace::find()?.runs_utf8()?).join(name))
@@ -108,7 +106,7 @@ impl Reached {
         let config::Controller {
             name,
             find,
-            modal: _,
+            parts: _,
         } = &client.controller;
         let alias = match find {
             Find::Ec2 {

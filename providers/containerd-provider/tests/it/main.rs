@@ -23,7 +23,7 @@ use std::{fs, thread};
 use carrier::Pending;
 use carrier::socket::Sockets;
 use containerd::Client;
-use containerd_provider::{AssetCache, Containerd};
+use containerd_provider::Containerd;
 use engine::{
     BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform as ImagePlatform, Recipe,
     Started as BuildStarted, finish,
@@ -49,8 +49,8 @@ use stdx::time::{Clock as _, Machine};
 use stdx::{Context, Deadline};
 use test_support::suite::{Locals, Subject, asked, from_now, ids, reserve_with_room, suite_role};
 use test_support::{BUSYBOX, CTL, TestDir, ctr, hung};
+use workspace::Workspace;
 
-// The roles that a fixture reserves for, one to a phase, so that a test may start any of them.
 const ROLES: [&str; 8] = [
     "confined", "first", "leaver", "model", "ops", "refused", "stand-in", "turns",
 ];
@@ -61,7 +61,6 @@ struct Fixture {
     sockets: Sockets,
     run: RunTag,
     other_run: RunTag,
-    // Held for the fixture's life: a create takes its share of the run's reservation.
     _held: Reservation,
 }
 
@@ -159,7 +158,6 @@ impl Fixture {
         let sandboxd = provider()
             .publish_sandboxd(sandboxd, &|| false)
             .map_err(|error| error.to_string())?;
-        // The provider's one class.
         let class = provider().ready().classes.keys().next().unwrap().clone();
         let by = from_now(declared_startup());
         let create = Create {
@@ -190,9 +188,6 @@ impl Started {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // Nothing here panics, since a panic while a failed test unwinds would abort the test
-        // binary and hide the other tests' results: failures are printed instead. Without an
-        // engine, no test started a container.
         if let Ok(provider) = connected() {
             let provider: &dyn Provider = provider;
             for run in [&self.run, &self.other_run] {
@@ -237,20 +232,16 @@ fn connected() -> &'static Result<Containerd, String> {
     static PROVIDER: OnceLock<Result<Containerd, String>> = OnceLock::new();
     PROVIDER.get_or_init(|| {
         let client = reached().as_ref().map_err(String::clone)?.clone();
-        Containerd::connect(client, cache(), logs_dir())
+        Containerd::connect(client, &workspace())
     })
 }
 
-fn cache() -> AssetCache {
-    AssetCache::new(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("assets"))
+fn workspace() -> Workspace {
+    Workspace::at(Path::new(env!("CARGO_TARGET_TMPDIR")).join("containerd/.pumpkin"))
 }
 
 fn buildkit_dir() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("buildkit")
-}
-
-fn logs_dir() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join("containerd-logs")
 }
 
 fn client() -> &'static Arc<Client> {
@@ -324,8 +315,6 @@ fn same_size_edits_reach_the_image() {
         dir: Some(dir.path().to_owned()),
         ..BuildContext::default()
     };
-    // A fresh prefix forces two cold input tags even on a reused builder. Each read of this file
-    // gives a new random UUID.
     let prefix = fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();
     let build = |version| {
         let text = format!("{} {version}", prefix.trim_end());
@@ -456,8 +445,6 @@ fn processes(sandbox: &Started, done: impl Fn(&str) -> bool) -> String {
     }
 }
 
-// A role's command exits leaving processes that freezing kills: one orphaned to `sandboxd`, and
-// one in a session of its own, outside its command's process group.
 #[test]
 #[ignore = "needs containerd: run cargo xtask live containerd"]
 fn freezes_what_it_left() {
@@ -481,12 +468,9 @@ fn freezes_what_it_left() {
                 (sleep 600 &); setsid sleep 600 &
                 exit 3"#;
             let mut lines = vec![format!("{:?}", sh(&mut sandbox, 1, script))];
-            // The script exits without waiting for its sleeps, which may not run yet: until then,
-            // each shows as the command that starts it, beside the subshell that forks one.
             let left = "/.pumpkin/sandboxd /.pumpkin/gateway/s, sleep 600, sleep 600";
             let before = processes(&sandbox, |listed| listed == left);
             lines.push(format!("before freezing: {before}"));
-            // Freezing returns once the processes it kills are gone.
             sandbox.session().freeze(hung()).unwrap();
             let after = processes(&sandbox, |_| true);
             lines.push(format!("after freezing: {after}"));
@@ -619,7 +603,6 @@ fn cpus() {
             let held = sets.iter().flatten().map(|&cpu| siblings(cpu));
             let held = held.collect::<BTreeSet<_>>().len() as u64;
             let wide = RunTag::try_from(format!("{}-wide", fixture.run.as_str())).unwrap();
-            // One core more than the others leave.
             let left = threads * (cores as u64 - held + 1);
             let left = provider().reserve(&wide, &[vec![sized("wide", left)]]);
             let refused = left.unwrap_err();
@@ -693,13 +676,11 @@ impl Subject for Platform {
     fn connect(&self) -> Result<Box<dyn Provider + '_>, String> {
         Ok(Box::new(Containerd::connect(
             client().clone(),
-            cache(),
-            logs_dir(),
+            &workspace(),
         )?))
     }
 
     fn locals(&self, dir: &Path) -> Locals {
-        // One that no user may execute, which the container's start fails to run.
         let broken = dir.join("unexecutable");
         fs::write(&broken, "not a program").unwrap();
         Locals {
@@ -712,7 +693,6 @@ impl Subject for Platform {
         }
     }
 
-    // Pausing freezes every process in the container, `sandboxd` among them, before it returns.
     fn stall(&self, id: &SandboxId) {
         let output = ctr()
             .args(["tasks", "pause", id.as_str()])
@@ -812,8 +792,6 @@ fn sandboxctl_on_path() {
     );
 }
 
-// `sandboxd` closes the control socket's directory to all but the role's user, and `sandboxctl` is
-// read-only, so writing it fails the last command.
 #[test]
 #[ignore = "needs containerd: run cargo xtask live containerd"]
 #[expect(
@@ -962,8 +940,6 @@ fn ops() {
     );
 }
 
-// A refused call fails its caller alone, so that the session serves the next; `/proc/1/mem` can't
-// be opened, as `sandboxd` is non-dumpable.
 #[test]
 #[ignore = "needs containerd: run cargo xtask live containerd"]
 #[expect(
@@ -978,7 +954,6 @@ fn refused_calls() {
             let (sandboxd, image) = (&fixture.sandboxd, image());
             let sandbox = fixture.try_start(&fixture.run, "refused", sandboxd, &image, ops, false);
             let mut sandbox = sandbox.unwrap();
-            // The second `sandboxd`'s session, at a socket moved to where the sandbox dials.
             let name = Name::try_from("second".to_owned()).unwrap();
             let (_, second) = fixture.sockets.issue(&name).unwrap();
             let issued = fixture.dir.join("sockets/second").join(SOCKET_NAME);
@@ -1007,7 +982,6 @@ fn refused_calls() {
                 huge = MAX_OP_PAYLOAD_BYTES + 1,
             );
             let process = sandbox.session().start(launch(1, &script), hung()).unwrap();
-            // Open `second` concurrently; the command inside `serve` blocks on it.
             let (status, arrived) = thread::scope(|scope| {
                 let second = scope.spawn(move || {
                     test_support::open(second, hung(), test_support::SessionOptions::default())
@@ -1058,8 +1032,6 @@ fn refused_calls() {
     );
 }
 
-// A payload's file is read in its caller's turn, so one replaced by a symbolic link while its
-// caller waits is refused, as `sandboxd` opens no link.
 #[test]
 #[ignore = "needs containerd: run cargo xtask live containerd"]
 fn turns() {
@@ -1093,11 +1065,6 @@ fn turns() {
                 wait $third; echo "status 3: exit $?: $(cat 3.out)"
                 wait $fourth; echo "call train swapped: exit $?: $(cat swapped.out)"
                 ninth=$($ctl status 9 2>&1); echo "status 9: exit $?: $ninth""#;
-            // The owner holds the first op, and puts `in/held`, while the other callers arrive. In
-            // the script, `sent` waits until a caller's `sandboxctl` sleeps, which it does only as
-            // it waits for its answer, since connecting to a Unix socket waits only on a full
-            // backlog. Once each has sent its call, the script touches `ready`, which the second
-            // command waits for, and the owner answers the first op.
             let session = sandbox.session();
             let callers = session.start(launch(1, script), hung()).unwrap();
             let first = sandbox
@@ -1110,11 +1077,9 @@ fn turns() {
                 .put(&absolute("/pumpkin/in"), held, hung())
                 .unwrap();
             sh(&mut sandbox, 2, "until [ -e ready ]; do sleep 0.01; done");
-            // No op can arrive while the first is in flight.
             let mut arrived = vec![reply(sandbox.session(), first, &[])];
             let (status, rest) = serve(&mut sandbox, callers, &[]);
             arrived.extend(rest);
-            // The callers of status 2 and 3 may take their turns in either order.
             arrived.sort();
             let mut lines = vec![format!("{status:?}")];
             lines.extend(log(fixture, &mut sandbox));
@@ -1173,8 +1138,6 @@ fn model_endpoint() {
                 post 'POST /responses HTTP/1.0\r\n\r\n'
                 post "GET / HTTP/1.1\r\nx: $(head -c {pad} /dev/zero | tr '\0' a)""#,
                 over = MAX_MODEL_REQUEST_BYTES + 1,
-                // A head of 16 KiB, the endpoint's bound, with no end: all of it is read, so the
-                // refusal reaches the client before the connection closes.
                 pad = (16 << 10) - "GET / HTTP/1.1\r\nx: ".len(),
             );
             let session = sandbox.session();
@@ -1232,8 +1195,6 @@ fn hold_flight(sandbox: &mut Started) -> Vec<String> {
 }
 
 fn respond_late(sandbox: &mut Started) -> String {
-    // `sandboxd` has read the request, and reads no further, so the byte the client sends once
-    // told to waits unread in `sandboxd`'s queue, where the command finds it.
     let incoming = next_model_request(&sandbox.arrivals);
     let late = [Put::Dir(relative("late"), dir_mode())];
     sandbox
@@ -1282,7 +1243,6 @@ fn respond(incoming: IncomingModelRequest) -> String {
         request.method, request.path, request.headers
     );
     if request.path == "/headless" {
-        // A head too long for a frame, which ends the request without a response.
         let headers = vec![("x-pad".to_owned(), "a".repeat(MAX_MESSAGE_BYTES))];
         let refused = incoming
             .respond(200, headers, (&Machine, hung()))
@@ -1290,8 +1250,6 @@ fn respond(incoming: IncomingModelRequest) -> String {
         return format!("{asked}: {:?}", refused.kind());
     }
     if request.path == "/late" {
-        // Far more than the client's buffers hold, yet within what the kernel queues to send on
-        // `sandboxd`'s socket, so that much of it is still queued there as `sandboxd` closes.
         let mut response = incoming
             .respond(200, Vec::new(), (&Machine, hung()))
             .unwrap();
@@ -1332,7 +1290,6 @@ fn log(fixture: &Fixture, sandbox: &mut Started) -> Vec<String> {
     stdout.lines().map(str::to_owned).chain(stderr).collect()
 }
 
-// Bytes that are no UTF-8, 2.5 MiB of them.
 fn payload() -> Vec<u8> {
     (0..5 << 19)
         .map(|n: u32| n.to_le_bytes()[0] | 0x80)
@@ -1405,7 +1362,6 @@ fn reply(session: &mut Session<Machine>, arrival: Arrival, payload: &[u8]) -> St
     asked
 }
 
-/// Lease `lease`, and the container of its runner that an op names, unless that is `main`.
 fn in_container(lease: u64, container: &Container) -> String {
     match container {
         Container::Main => lease.to_string(),

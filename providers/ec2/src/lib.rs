@@ -1,14 +1,3 @@
-//! EC2 sandbox provider: runs each role instance as a container on its own EC2 instance,
-//! isolated by run tag (`pumpkin:run`).
-//!
-//! # The envelope
-//!
-//! The operator provisions the AWS envelope once (security group, instance profile, image
-//! repositories, launch templates, and `EventBridge` Scheduler termination group/role) and passes
-//! it via [`Settings`]. Launch templates must boot an `x86_64` Nitro AMI with cloud-init, systemd,
-//! containerd, iproute, ECR's credential helper, nftables, and curl, and delete ENIs/EBS volumes on
-//! termination. Each launch overrides instance metadata options itself.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -26,6 +15,7 @@ use schema::ir::{self, CpuFlag, CpuModel, Image, Name};
 use schema::sandbox::PrivateDial;
 use schema::workflow::{Class, Offers, StartupSeconds, UsdPerHour};
 use serde::{Deserialize, Serialize};
+use workspace::Workspace;
 
 use crate::iam::CALLS;
 
@@ -35,7 +25,6 @@ mod identity;
 mod launch;
 mod user_data;
 
-// Default startup budget: launch + boot + containerd/pulls + container start + sandboxd dial.
 const STARTUP_SECONDS: StartupSeconds =
     StartupSeconds::new(600 + 300 + 300 + 240 + 180 + 120).unwrap();
 
@@ -43,16 +32,6 @@ const MILLIS_PER_CPU: NonZeroU64 = NonZeroU64::new(ir::MILLIS_PER_CPU).unwrap();
 
 const MIB: NonZeroU64 = NonZeroU64::new(1 << 20).unwrap();
 
-/// AWS envelope settings deserialized from `[providers.<name>.ec2]`:
-///
-/// ```toml
-/// region = "us-west-1"
-/// images = { registry = "aws", roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }
-/// timer = { group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
-/// classes.cpu = { template = "lt-0123456789abcdef0", version = 1, vcpus = 8, memory_mib = 8192 }
-/// ```
-// Omit `deny_unknown_fields` so controller jobs ignore newer keys; strict readers use
-// `serde_ignored`.
 #[derive(Debug, Deserialize)]
 pub struct Settings {
     region: Region,
@@ -61,7 +40,6 @@ pub struct Settings {
     timer: Timer,
 }
 
-/// Registry name and repositories holding role and `sandboxd` images.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Images {
     pub registry: Name,
@@ -83,7 +61,6 @@ impl Settings {
         &self.images
     }
 
-    /// Classes offered by this envelope.
     pub fn classes(&self) -> BTreeMap<Name, Class> {
         let classes = (self.classes.iter()).map(|(name, class)| {
             let (cpu_millis, memory_bytes) = class.role_limits();
@@ -107,7 +84,6 @@ impl Settings {
     }
 }
 
-// EventBridge Scheduler group and IAM role used to terminate instances past their hard end.
 #[derive(Clone, Debug, Deserialize)]
 struct Timer {
     group: GroupName,
@@ -163,7 +139,6 @@ impl InstanceClass {
     }
 }
 
-// Bounded so `mib * MIB` never overflows `u64`.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(try_from = "NonZeroU64")]
 struct MemoryMib(NonZeroU64);
@@ -182,7 +157,6 @@ impl TryFrom<NonZeroU64> for MemoryMib {
     }
 }
 
-// Reserves shrinking memory tiers for the kernel, OS, and containerd.
 fn reserved_mib(memory_mib: u64) -> u64 {
     let tiers = [
         (4096, 25),
@@ -209,7 +183,6 @@ impl TryFrom<String> for TemplateId {
     type Error = String;
 
     fn try_from(id: String) -> Result<Self, Self::Error> {
-        // Rejects `,` and `=` so IDs cannot inject `--launch-template` shorthand fields.
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
         let digits = id.strip_prefix("lt-").filter(|digits| digits.len() == 17);
         if !digits.is_some_and(|digits| digits.bytes().all(hex)) {
@@ -223,7 +196,6 @@ impl TryFrom<String> for TemplateId {
     }
 }
 
-/// Connected EC2 sandbox provider with bounded AWS, registry, and BuildKit calls.
 #[derive(Debug)]
 pub struct Ec2<'e> {
     reached: Reached,
@@ -238,13 +210,13 @@ pub struct Ec2<'e> {
 }
 
 impl<'e> Ec2<'e> {
-    /// Verifies AWS credentials and both image repositories and returns a ready provider.
     pub fn connect(
         settings: &Settings,
         registry: Registry,
         buildkit: &'e BuildKit,
-        dir: &Path,
+        workspace: &Workspace,
     ) -> Result<Self, String> {
+        let dir = workspace.provider("ec2");
         let Settings {
             region,
             classes,
@@ -285,13 +257,11 @@ impl<'e> Ec2<'e> {
                 classes: settings.classes(),
             },
             documents,
-            dir: dir.to_owned(),
+            dir,
         })
     }
 }
 
-/// What a run's record keeps of the AWS account and region that [`Ec2::connect`] reached: what a
-/// reap checks ([`Recorded`]), and the caller, repositories and timer role that the run used.
 #[derive(Serialize)]
 #[serde(tag = "runtime", rename = "ec2")]
 struct Report {
@@ -308,8 +278,6 @@ struct Repositories {
     sandboxd: String,
 }
 
-/// What a reap checks of a run's report ([`Ec2::reach`]): its region, account and scheduler group.
-/// It reads no other field, so a report with more still reads.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub struct Recorded {
     region: String,
@@ -318,9 +286,6 @@ pub struct Recorded {
 }
 
 impl Ec2<'_> {
-    /// Connects to AWS in `settings.region` solely for sweeping a run's instances, once the
-    /// settings and the credentials match the region, scheduler group and account that the run
-    /// recorded. A mismatch is refused; a failure to reach AWS leaves it unreached.
     pub fn reach(settings: &Settings, recorded: &Recorded) -> Result<Reached, Unusable> {
         let Recorded {
             region,
@@ -366,7 +331,6 @@ impl Sweep for Ec2<'_> {
     }
 }
 
-/// EC2 handle reached solely to list and delete a run's instances ([`Ec2::reach`]).
 #[derive(Debug)]
 pub struct Reached {
     cli: Cli,

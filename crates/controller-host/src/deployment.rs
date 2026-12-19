@@ -1,37 +1,16 @@
-//! `pumpkin-admin check`: a check, with read-only calls on AWS, that a controller's deployment is
-//! as this release relies on, from the ARN of its settings alone, which name the rest.
-//!
-//! It checks what an apply of deploy/aws doesn't make by construction:
-//!
-//! - The settings parse as a job takes them. A module and a release of different tags may
-//!   disagree on them.
-//! - The members' list parses. The admin writes it.
-//! - One live instance carries the controller's tag, and it runs with a public address. An
-//!   apply leaves the instance's public address as it is.
-//! - IAM allows each role its policy, as `pumpkin-admin policy` prints it, filled with the
-//!   deployment's values. The policies of a module of another tag, or a service control policy,
-//!   may deny it. The controller's role is the one of its instance profile, so an instance with
-//!   no profile, or a profile with no role, is a problem too. The controller's statements for the
-//!   Modal provider are checked only if the settings name one.
-//!
-//! Every check runs, and each problem it finds is a [`Problem`], said on a line of its own once
-//! all have run; with none, the command says nothing. What only a running controller shows, a
-//! stopped one leaves unchecked, as a line that fails nothing, since the check starts nothing.
-//! Reachability is left to the client's connection to the controller's `sshd`, which says what to
-//! fix, and to AWS's VPC Reachability Analyzer.
-// As kubeadm's preflight runs every checker and gathers their errors before it fails, and `brew
-// doctor` gathers each check's finding with its remedy and exits nonzero on any; both say a line
-// on success too, which this leaves out, as quiet success is the rule here:
+// Every check runs, and each problem is said once all have, as kubeadm's preflight gathers every
+// checker's errors before it fails, and `brew doctor` each check's finding with its remedy:
 // https://github.com/kubernetes/kubernetes/blob/8db047b9682a763d9110f321919afdd6e522fe72/cmd/kubeadm/app/preflight/checks.go#L71-L74
 // https://github.com/Homebrew/brew/blob/3e47189a707c739ee1278a28a3b845f5834574e6/Library/Homebrew/cmd/doctor.rb#L58-L102
 
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
 use aws::iam::{Allow, Filling};
 use aws::{Cli, EcrHost, ParameterArn, Problem, Region};
 use config::controller::Name;
-use config::{Config, Execution, RemoteKind};
+use config::{ClientParts, Config, Execution, RemoteKind};
 use iam::{CHECK, Principal, controller_instances};
 use instance::{Described, Instance, ProfileNamed};
 use members::Members;
@@ -212,20 +191,16 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
             return Read::default();
         }
     };
-    let modal = job::names_kind(&tables, "modal").then(|| {
-        toml::Table::from_iter([
-            ("profile".to_owned(), "check".into()),
-            ("classes".to_owned(), toml::Table::new().into()),
-            ("dials_from".to_owned(), STAND_IN.to_string().into()),
-        ])
-    });
+    let parts = ClientParts::stand_ins(&tables);
     let upstreams = toml::Value::Table(toml::Table::new());
     let configured = job::configuration(
         tables,
         NAMED,
         envelope,
         Some(STAND_IN),
-        modal.as_ref(),
+        &parts,
+        &BTreeMap::new(),
+        &Ok(STAND_IN),
         upstreams,
     );
     let config = match configured {

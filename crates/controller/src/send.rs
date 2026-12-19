@@ -1,14 +1,3 @@
-//! Sending a run's job to the controller. The task's files go by content to the controller's
-//! store, and a command starts the job from them.
-//!
-//! The controller says which blobs of the task's manifest its store lacks, and only those are
-//! sent, each from its held offset. Large task uploads can use several links.
-//! After a cut, the next store query finds which complete frames arrived.
-//!
-//! The start request sends this machine's settings and keys on the link's standard input. The
-//! controller writes them to the job's directory in tmpfs and starts its systemd unit, which
-//! outlives the connection.
-
 mod upload;
 
 use std::collections::BTreeSet;
@@ -19,7 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use controller_protocol::link::store::Missing;
-use controller_protocol::link::{JobStart, StartAnswer, StartRequest};
+use controller_protocol::link::{self, JobStart, StartAnswer, StartRequest};
 use controller_protocol::manifest;
 use provider::RunTag;
 use schema::words::size;
@@ -38,28 +27,19 @@ use crate::hashed::{self, Hashed};
 // https://github.com/moby/buildkit/blob/1d510a3097d9fbd85a42d162d42c3a79eda1f795/util/progress/progressui/printer.go#L93-L101
 const PROGRESS: Duration = Duration::from_secs(15);
 
-/// A task's git repository, as this machine sends it to the controller.
 pub(super) struct Tree {
-    /// The files the task reaches, by content.
     hashed: Hashed,
-    /// The entry's path below the repository's top.
     entry: String,
-    /// The repository's name, the top's own as `plain` gives it, which its trees on the
-    /// controller are below.
     repo: String,
-    /// The task's workflow, as checking it gave it, which isn't sent.
     pub(super) workflow: Workflow,
 }
 
-/// Hashes every file below the paths that the task reaches in its repository, whether git tracks
-/// it, ignores it or neither.
 pub(super) fn tree(entry: &task::Entry, args: &task::Args) -> Result<Tree, String> {
     let path = fs::canonicalize(entry.path()).context(entry.path())?;
     let dir = path.parent().unwrap_or(Path::new("/"));
     let git = |dir: &Path, args: &[&str]| {
         let mut git = stdx::process::command("git", Environment::Only(&["HOME", "PATH"]));
         git.arg("-C").arg(dir).args(args);
-        // Named by its subcommand, which `-C` comes before.
         let name = format!("git {}", args[0]);
         let how = Run::new(Bound::Within(SHORT_TIMEOUT), Echo::Silent).named(&name);
         stdx::process::run(&mut git, how).map(|output| output.stdout)
@@ -113,8 +93,6 @@ pub(super) fn tree(entry: &task::Entry, args: &task::Args) -> Result<Tree, Strin
     })
 }
 
-/// `name` with each character that isn't ASCII alphanumeric or one of `._-` made `_`, to be a
-/// directory's name.
 fn plain(name: &str) -> String {
     let kept = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
     name.chars()
@@ -122,16 +100,12 @@ fn plain(name: &str) -> String {
         .collect()
 }
 
-/// A pathspec of git's for each path that checking the task whose entry is `entry` reached,
-/// `reached` below its `root`, each a file or a directory, that names it below `top`, the
-/// repository's top, and nothing else.
 fn pathspecs(
     entry: &task::Entry,
     root: &Path,
     reached: &BTreeSet<String>,
     top: &Path,
 ) -> Result<Vec<String>, String> {
-    // At or below the top, unless the marker is above the repository that holds the entry.
     let prefix = root.strip_prefix(top).map_err(|_| {
         format!(
             "{entry}: the task's root, {}, is above its git repository, {}, which is all that a \
@@ -142,21 +116,15 @@ fn pathspecs(
         )
     })?;
     let prefix = prefix.to_string_lossy();
-    // `literal`, so that no character of a path is a wildcard; `.` names the whole top.
     let spec = |path: &str| match (prefix.as_ref(), path) {
         ("", "") => ".".to_owned(),
         ("", path) | (path, "") => format!(":(literal){path}"),
         (prefix, path) => format!(":(literal){prefix}/{path}"),
     };
-    // The entry is reached, so there is a path at least, and git lists every file without one.
     assert!(!reached.is_empty(), "checking a task reaches its entry");
     Ok(reached.iter().map(|path| spec(path)).collect())
 }
 
-/// Sends the task's `tree` and the client's configuration, keys and Modal configuration to the
-/// controller. Then it starts the job `id` there, which runs the task with `args`.
-/// The keys go on the connection's standard input, to the job's directory in tmpfs, and are not
-/// stored.
 pub(super) fn send(
     reached: &mut Reached,
     client: &config::Client,
@@ -178,11 +146,7 @@ pub(super) fn send(
         key_bytes.push(read.len());
         body.extend(read);
     }
-    let modal = client.modal_file()?;
-    let modal_bytes = modal.as_ref().map(Vec::len);
-    if let Some(modal) = modal {
-        body.extend(modal);
-    }
+    let credential_bytes = link::append_credentials(client.credentials()?, &mut body);
     let start = JobStart {
         id: id.as_str().to_owned(),
         repo: tree.repo.clone(),
@@ -193,7 +157,7 @@ pub(super) fn send(
             .collect(),
         sent,
         key_bytes,
-        modal_bytes,
+        credential_bytes,
     };
     let request = StartRequest::encode(&start, &mut body)?;
     let mut left = None;

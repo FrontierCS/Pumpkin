@@ -1,26 +1,3 @@
-//! The Modal provider: a sandbox for a role as a sandbox in a Modal workspace.
-//!
-//! A role's image reaches Modal as Modal imports it from an OCI registry (`Images`), using an
-//! optional Modal secret for private registries. The provider keeps to a run's own sandboxes by
-//! the tag that carries its run.
-//!
-//! The provider reaches Modal only through its helper (`helper`), a Python program on Modal's
-//! SDK, run once for each call, which reaches the workspace with the profile's token, from Modal's
-//! own configuration file.
-//!
-//! # Settings
-//!
-//! Only deserialization makes [`Settings`], from a table such as this, in TOML:
-//!
-//! ```toml
-//! profile = "pumpkin"
-//! images.registry = "aws"
-//! images.repository = "pumpkin/roles"
-//! images.secret = "pumpkin-registry"
-//! dials_from = "203.0.113.7"
-//! classes.cpu = { cpu_millis = 2000, memory_bytes = 4294967296, startup_seconds = 600 }
-//! ```
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -37,34 +14,29 @@ use schema::sandbox::SANDBOXD_PATH;
 use schema::workflow::{Class, Offers, StartupSeconds, UsdPerHour};
 use serde::{Deserialize, Serialize};
 use stdx::Deadline;
+use workspace::Workspace;
 
 use crate::assets::Fills;
 use crate::create::Sandboxd;
 use crate::helper::{
-    ConfigFile, Environment, Helper, IMPORT_TIMEOUT, Identity, Profile, Request, Script,
+    ConfigFile, Environment, Helper, IMPORT_TIMEOUT, Identity, Profile, Request, Script, installed,
 };
 use crate::images::Batch;
 
 mod assets;
+mod client_part;
 mod create;
 mod helper;
 mod images;
 mod sandboxes;
 
-pub use helper::helper_beside;
+pub use client_part::ClientPart;
 
-/// The provider's settings, in a table such as [the crate's](crate#settings).
-// Without `deny_unknown_fields`, so that a reader of settings may ignore a key that a later
-// version adds. A reader that refuses such a key finds it through `serde_ignored`.
 #[derive(Debug, Deserialize)]
 pub struct Settings {
     profile: Profile,
-    /// Modal's configuration file that holds the profile, if not Modal's own default,
-    /// `~/.modal.toml`.
     config: Option<ConfigFile>,
     images: Images,
-    /// The public IPv4 address of this machine's that its connections to Modal come from, from
-    /// which alone a sandbox's tunnel takes them.
     dials_from: Ipv4Addr,
     classes: BTreeMap<Name, SandboxClass>,
 }
@@ -83,8 +55,6 @@ impl Settings {
         &self.images
     }
 
-    /// The classes of sandbox that the settings state, by name, which [`Provider::ready`] gives
-    /// once [`Modal::connect`] has reached the workspace.
     pub fn classes(&self) -> BTreeMap<Name, Class> {
         let classes = self.classes.iter();
         classes
@@ -93,7 +63,6 @@ impl Settings {
     }
 }
 
-/// The name of a Modal secret.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SecretName(String);
@@ -125,8 +94,6 @@ impl TryFrom<String> for SecretName {
     }
 }
 
-/// Where Modal imports the provider's images from.
-// Without `deny_unknown_fields`, as `Settings`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Images {
     pub registry: Name,
@@ -134,13 +101,6 @@ pub struct Images {
     pub secret: Option<SecretName>,
 }
 
-/// A class of sandbox as its table holds it: its GPU, if any, as Modal takes it and as
-/// `nvidia-smi` names its model, the most CPU and memory of its sandboxes, which Modal gives
-/// each as both its request and its limit, and how long one takes to start, such as `{ gpu =
-/// "H100!", gpu_model = "NVIDIA H100 80GB HBM3", cpu_millis = 4000, memory_bytes = 8589934592,
-/// startup_seconds = 1800 }`; without `gpu` and `gpu_model`, it has none. With `usd_per_hour`,
-/// such as `3.95`, it has the price that the operator says a sandbox costs.
-// Without `deny_unknown_fields`, as `Settings`.
 #[derive(Deserialize, Serialize)]
 struct ClassTable {
     gpu: Option<Gpu>,
@@ -151,8 +111,6 @@ struct ClassTable {
     usd_per_hour: Option<UsdPerHour>,
 }
 
-/// A class of sandbox: what a run may rely on of it, and its GPU, if any. It reads and writes as
-/// a table of the provider's settings' `classes`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "ClassTable", into = "ClassTable")]
 pub struct SandboxClass {
@@ -160,8 +118,6 @@ pub struct SandboxClass {
     gpu: Option<Gpu>,
 }
 
-/// A GPU as Modal's SDK takes it: its type, such as `H100`, `H100!` or `A100-80GB`, which Modal
-/// refuses if it lacks it, then `:` and its count, for more than one, such as `A100-80GB:2`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 struct Gpu {
@@ -247,8 +203,6 @@ impl From<SandboxClass> for ClassTable {
             startup_seconds,
             usd_per_hour,
         } = class;
-        // Its GPU's count is `gpu`'s, a class of the settings names no CPU's flags or model, and
-        // every class holds companions and assets.
         let Offers {
             cpu_millis,
             memory_bytes,
@@ -269,12 +223,6 @@ impl From<SandboxClass> for ClassTable {
     }
 }
 
-/// The Modal workspace, reached, which every sandbox of the provider's runs in, and the OCI
-/// repository it imports images from.
-///
-/// Each call but an asset's publish returns within a bound, a create's at the create's deadline
-/// ([`Create::by`]). A delete waits for each sandbox to finish. Registry calls are bounded as
-/// [`engine::Registry`] bounds them.
 #[derive(Debug)]
 pub struct Modal {
     reached: Reached,
@@ -286,9 +234,6 @@ pub struct Modal {
     fills: Fills,
 }
 
-/// What a run's record keeps of the Modal workspace that [`Modal::connect`] reached: what a reap
-/// checks ([`Recorded`]), and the profile, image secret and repository that the run used, and the
-/// address it dialed Modal from.
 #[derive(Serialize)]
 #[serde(tag = "runtime", rename = "modal")]
 struct Report {
@@ -305,23 +250,19 @@ struct ReportedImages {
     secret: Option<String>,
 }
 
-/// What a reap checks of a run's report ([`Modal::reach`]): its workspace and environment. It
-/// reads no other field, so a report with more still reads.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub struct Recorded {
     workspace: String,
     environment: Environment,
 }
 
+const PROVIDER_DIR: &str = "modal";
+
 impl Modal {
-    /// Reaches the workspace that `settings`' profile reaches, through the helper at `script`,
-    /// whose lock is beside it, and checks the settings' repository in `registry`. Each later
-    /// call stays in the environment that the profile defaults to now, which the report records.
     pub fn connect(
         settings: &Settings,
         registry: Registry,
-        script: &Path,
-        dir: &Path,
+        workspace: &Workspace,
     ) -> Result<Self, String> {
         let Settings {
             profile,
@@ -330,7 +271,12 @@ impl Modal {
             dials_from,
             classes,
         } = settings;
-        let script = Script::new(script, dir, profile.clone(), config.clone());
+        if let Some(config) = config {
+            config.present(profile)?;
+        }
+        let script = installed()?;
+        let dir = workspace.provider(PROVIDER_DIR);
+        let script = Script::new(&script, &dir, profile.clone(), config.clone());
         let Identity {
             workspace,
             environment,
@@ -371,19 +317,10 @@ impl Modal {
         })
     }
 
-    /// Reaches the environment that the run recorded, in the workspace that `settings`' profile
-    /// reaches, even if the profile now defaults to another environment. It reads Modal's
-    /// configuration file `config` if given, else theirs, through the helper at `script`, writing
-    /// in `dir` as [`connect`](Self::connect) does, for a sweep of a run's sandboxes alone:
-    /// nothing else of the settings is reached, and nothing is reported. It fails if `config` is
-    /// relative, the configuration lacks the profile, or the profile reaches a workspace other
-    /// than the run's, or an environment of its name with another ID, which is refused; if the
-    /// helper fails, it is unreached.
     pub fn reach(
         settings: &Settings,
         config: Option<&Path>,
-        script: &Path,
-        dir: &Path,
+        workspace: &Workspace,
         recorded: &Recorded,
     ) -> Result<Reached, Unusable> {
         let config = match config {
@@ -393,7 +330,12 @@ impl Modal {
             None => settings.config.clone(),
         };
         let profile = &settings.profile;
-        let script = Script::new(script, dir, profile.clone(), config);
+        if let Some(config) = &config {
+            config.present(profile).map_err(Unusable::Refused)?;
+        }
+        let script = installed().map_err(Unusable::Refused)?;
+        let dir = workspace.provider(PROVIDER_DIR);
+        let script = Script::new(&script, &dir, profile.clone(), config);
         let identity =
             (script.identify_recorded(&recorded.environment)).map_err(Unusable::Unreached)?;
         let workspace = &recorded.workspace;
@@ -430,8 +372,6 @@ impl Sweep for Modal {
     }
 }
 
-/// A workspace that a profile reaches, reached for a sweep of a run's sandboxes alone
-/// ([`Modal::reach`]): it lists and deletes them as [`Modal`] does, and bounds its calls alike.
 #[derive(Debug)]
 pub struct Reached {
     helper: Helper,
@@ -442,14 +382,10 @@ impl Provider for Modal {
         &self.ready
     }
 
-    // Modal allocates resources per sandbox at creation.
     fn reserve(&self, _run: &RunTag, _phases: &[Vec<Role>]) -> Result<Reservation, String> {
         Ok(Reservation::new(()))
     }
 
-    /// Publishes `image`, a role's, as [`Provider::publish_image`] asks: verifies it is in the
-    /// repository for `sandboxd`'s platform, then has Modal import it from there by its digest,
-    /// without its entrypoint. Its reference is its id in Modal and the digest, `im-…@sha256:…`.
     fn publish_image(
         &self,
         image: &Image,
@@ -473,7 +409,6 @@ impl Provider for Modal {
         sandboxes::publish_sandboxd(path).map_err(PublishError::from)
     }
 
-    // A sandbox's only way in is its tunnel, where the gateway dials it.
     fn meeting(&self) -> Meeting<'_> {
         Meeting::Listen(self)
     }
@@ -488,14 +423,11 @@ impl Provider for Modal {
 }
 
 impl Modal {
-    /// Verifies each of `images`, which are distinct, in the repository for `sandboxd`'s platform
-    /// and returns their digest references in order.
     fn push(
         &self,
         images: &[&Image],
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Vec<String>, PublishError> {
-        // Modal runs `sandboxd`'s platform alone.
         let runs = "Modal runs sandboxes on";
         let mut references = Vec::with_capacity(images.len());
         for image in images {
@@ -515,9 +447,6 @@ impl Modal {
         Ok(references)
     }
 
-    /// Has Modal import the image at each of `references`, which [`push`](Self::push) gave, with
-    /// `sandboxd` built in if given. Returns what the helper answers: their ids in Modal, in the
-    /// order of `references`.
     fn import(
         &self,
         references: &[String],
@@ -546,10 +475,6 @@ impl Creator<ListenDials, Listened> for Modal {
 }
 
 impl Listens for Modal {
-    /// Publishes `images` as [`Listens::publish_companion_images`] asks. Each is pushed as a
-    /// role's is ([`Provider::publish_image`]), once however often `images` names it. Modal then
-    /// imports them all in one call, and builds `sandboxd` into each. A sidecar starts only from an
-    /// image that Modal has built. So no create waits for a build.
     fn publish_companion_images(
         &self,
         images: &[Image],
