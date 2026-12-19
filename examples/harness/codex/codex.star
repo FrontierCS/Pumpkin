@@ -44,10 +44,7 @@ _FUNCTIONS = {
 }
 
 # The request headers Codex sends that the route passes upstream, besides the Responses API's
-# own: those that describe its client or its session, and two that name a form of its requests,
-# which the route reads in any form: `x-codex-beta-features` the form of compaction they use, and
-# `x-openai-internal-codex-responses-lite` the form that lists the tools in an `additional_tools`
-# input item rather than in `tools`.
+# own.
 _REQUEST_HEADERS = [
     "originator",
     "user-agent",
@@ -57,6 +54,12 @@ _REQUEST_HEADERS = [
     "x-codex-window-id",
     "x-codex-turn-metadata",
     "x-openai-internal-codex-responses-lite",
+    "x-client-request-id",
+    "x-codex-exclude",
+    "x-codex-exclude-stream-fields",
+    "x-codex-turn-state",
+    "x-codex-parent-thread-id",
+    "x-openai-subagent",
 ]
 
 # The response headers Codex reads that the route passes back, besides the API's own: the model
