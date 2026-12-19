@@ -125,12 +125,12 @@ fn usage() {
 
             Commands:
               check   Check tasks without building or running them
-              fmt     Format `.star` files
+              fmt     Format `.star` files, going on past one that fails
               run     Build a task and start a run of it
-              wait    Wait for a run to end and say how it ended
+              wait    Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
               ls      List runs and their states
-              cancel  Stop a run and remove what it left
-              view    Serve the runs to this machine's browser
+              cancel  Stop a run and remove what it left; ending `cancel` doesn't end the stop
+              view    Serve the runs to this machine's browser until a signal stops it
               help    Print the help of a command
 
             Options:
@@ -138,19 +138,11 @@ fn usage() {
               -h, --help     Print help
 
             Rarely needed:
-              reap        Remove what ended runs left
+              reap        Remove what ended runs left, printing the ids of the runs it cleaned
               controller  Run the controller's own commands
 
-            Exit status:
-              0  Success.
-              1  An error. A `pumpkin:` line on the standard error says why.
-              2  A usage error.
-              3  An outcome short of success, which the command's help says.
-
-            `pumpkin help <command>` prints a command's help.
-
-            The guide to running workflows:
-            https://github.com/FrontierCS/Pumpkin/blob/main/docs/running.md
+            Docs:
+              https://github.com/FrontierCS/Pumpkin/blob/main/docs/running.md
             pumpkin: to read how to use it: pumpkin help
             $ pumpkin bogus
             exit status: Some(2)
@@ -271,31 +263,16 @@ fn usage() {
             $ pumpkin-admin check --help
             exit status: Some(0)
             printed:
-              Check the controller's deployment, with read-only calls on AWS.
-
-              `check` reads the settings that the ARN names, what they name, and the controller's instance. It
-              asks IAM's policy simulator about the policy of each role that `pumpkin-admin policy` prints. It
-              runs every check, and says each problem on a line of its own: the resource, what is wrong, and what
-              to fix. It says nothing if there is none. It starts nothing, so it leaves unchecked what only a
-              running controller shows, and says so.
+              Check the controller's deployment, with read-only calls on AWS
 
               Usage: pumpkin-admin check --settings <arn>
 
               Options:
-                    --settings <arn>
-                        The ARN of the SSM parameter of the controller's settings
+                    --settings <arn>  The ARN of the SSM parameter of the controller's settings
+                -h, --help            Print help
 
-                -h, --help
-                        Print help
-
-              Examples:
-                pumpkin-admin check --settings \
-                  arn:aws:ssm:us-west-1:123456789012:parameter/pumpkin-alice/settings
-                        Check the deployment whose settings the ARN names
-
-              Exit status:
-                0  `check` found no problem.
-                1  `check` found a problem, or failed.
+              Docs:
+                https://github.com/FrontierCS/Pumpkin/blob/main/docs/controller.md#checking-a-deployment
             $ pumpkin-admin run a.star
             exit status: Some(2)
             error: unrecognized subcommand 'run'

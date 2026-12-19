@@ -51,7 +51,7 @@ A finished `outcome.json` has `state: "finished"`. Its `agents` array lists ever
 
 The `verdict` records the final call. If its `kind` is `returned`, the result holds the values in the order the final body returned them. If it is `no_result`, `failure` records a timeout or an error and its reason. A failed run instead records `state: "failed"` and a reason, and an interrupted run records `state: "interrupted"` and the signal.
 
-`pumpkin wait --outcome` prints the whole outcome. After the README's [Hello run](../README.md#start), set `run_id` to the ID it printed, and show the verdict from the Pumpkin checkout:
+After the README's [Hello run](../README.md#start), set `run_id` to the ID it printed, and show the verdict from the Pumpkin checkout:
 
 ```sh
 ./pumpkin wait --runs .pumpkin/runs --outcome "${run_id:?set run_id to the Hello run ID}" | jq '.verdict'
@@ -106,7 +106,7 @@ Conversation items and repeated fields, such as tool definitions, are stored onc
 
 ## The page
 
-Run `pumpkin view` and open the printed address to browse local or controller records. Open a run to see its summary, sandbox timeline, connections, and log, which follows a live run.
+Open the address that `pumpkin view` prints, which holds the token that the page needs. It lists the runs newest first, as `ls` does. Open a run to see its summary, sandbox timeline, connections, and log, which follows a live run. The page changes a run only by a cancel, which runs `pumpkin cancel`.
 
 Hover over the start of a sandbox's lane to inspect its startup timings. These cover the wait for creation, the provider's creation phases, the wait to meet the gateway, and setup. For a sandbox with companions, the timeline shows how many containers met, the first and slowest meeting times, and any missing containers.
 

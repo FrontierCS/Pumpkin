@@ -91,7 +91,7 @@ impl Settings {
 
 #[derive(Clone, Debug, Deserialize)]
 struct Timer {
-    /// The schedule group that holds its schedules.
+    /// The `EventBridge` Scheduler group that holds its schedules.
     group: GroupName,
     /// The ARN of the role that its schedules terminate instances with.
     role_arn: RoleArn,

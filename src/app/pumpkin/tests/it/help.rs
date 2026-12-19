@@ -129,6 +129,20 @@ fn admin_help() {
 }
 
 #[test]
+fn admin_help_command() {
+    let scratch = Scratch::new();
+    let output = |args: &[&str]| scratch.admin(args).output().unwrap();
+    for (args, like) in [
+        (&["help"][..], &["--help"][..]),
+        (&["help", "idle"], &["idle", "--help"]),
+    ] {
+        let (asked, helped) = (output(args), output(like));
+        assert_eq!(asked.status.code(), Some(0));
+        assert_eq!(asked.stdout, helped.stdout);
+    }
+}
+
+#[test]
 fn admin_install_help() {
     admin(&["install", "--help"], "help/admin_install.svg");
 }

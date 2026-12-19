@@ -125,7 +125,7 @@ A key's path joins the names of the tables that hold it with `.`, and `[]` stand
 | `providers.<name>.ec2.images.roles` | yes | The repository of role images, such as `pumpkin/roles`. An OCI repository name. |
 | `providers.<name>.ec2.images.sandboxd` | yes | The repository of `sandboxd` images, such as `pumpkin/sandboxd`. An OCI repository name. |
 | `providers.<name>.ec2.timer` | yes | The sandboxes' timer, which terminates each instance at its run's hard end. |
-| `providers.<name>.ec2.timer.group` | yes | The schedule group that holds its schedules. |
+| `providers.<name>.ec2.timer.group` | yes | The `EventBridge` Scheduler group that holds its schedules. |
 | `providers.<name>.ec2.timer.role_arn` | yes | The ARN of the role that its schedules terminate instances with. The ARN of an IAM role, such as `arn:aws:iam::123456789012:role/pumpkin-timer`. |
 | `providers.<name>.modal` |  | Or: Sandboxes in a Modal workspace, each behind Modal's TLS tunnel. The provider runs pumpkin-modal.py with `uv` from `PATH`. |
 | `providers.<name>.modal.profile` | yes | The profile of Modal's configuration file whose token reaches the workspace. |

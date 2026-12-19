@@ -9,7 +9,7 @@ use stdx::Context as _;
 use stdx::process::Failure;
 use voice::Exit;
 
-const IDLE: Duration = Duration::from_mins(30);
+pub const IDLE: Duration = Duration::from_mins(30);
 
 const DIR: &str = "/var/lib/pumpkin";
 

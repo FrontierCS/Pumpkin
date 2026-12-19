@@ -23,7 +23,7 @@ use super::{
 
 /// How many of the runs that ended within the last day `ls` shows without `--all` or a prefix,
 /// the newest. With a live run's steps and the totals, they fit a terminal of 24 rows.
-const ENDED_SHOWN: usize = 5;
+pub const ENDED_SHOWN: usize = 5;
 
 /// How many cells a step's bar takes, and the halves of a cell that it fills.
 const BAR_CELLS: usize = 10;

@@ -28,7 +28,7 @@ const HOSTS_REASON: &str = "each host's code stays in its own crate";
 
 const PROVIDER_USERS: [&str; 4] = ["config", "controller-host", "pumpkin", "reap"];
 
-const PROVIDER_TESTER: &str = "xtask";
+const TESTER: &str = "xtask";
 
 const PROVIDER_CRATES: [&[&str]; 1] = [&["ec2", "ec2-boot"]];
 
@@ -86,7 +86,7 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
         manifests.push((path.as_str(), table));
     }
     let users = provider_users();
-    let host_users = names(&HOST_USERS);
+    let host_users = host_users();
     for Dependency {
         manifest,
         package,
@@ -99,7 +99,7 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
             .any(|crates| crates.contains(&package) && crates.contains(&on));
         let deploys =
             (DEPLOYED.iter()).any(|(host, providers)| *host == package && providers.contains(&on));
-        let user = PROVIDER_USERS.contains(&package) || (dev && package == PROVIDER_TESTER);
+        let user = PROVIDER_USERS.contains(&package) || (dev && package == TESTER);
         if at.starts_with(PROVIDERS) && !user && !own && !deploys {
             problems.insert(format!(
                 "{manifest}: `{package}` depends on `{on}`, a provider's crate under \
@@ -110,7 +110,8 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
                  together in {RULES_PATH}"
             ));
         }
-        if at.starts_with(HOSTS) && !HOST_USERS.contains(&package) {
+        let tester = dev && package == TESTER;
+        if at.starts_with(HOSTS) && !HOST_USERS.contains(&package) && !tester {
             problems.insert(format!(
                 "{manifest}: `{package}` depends on `{on}`, a host's crate under `{HOSTS}`, but \
                  only {host_users} may depend on it, so that {HOSTS_REASON}: move the code that \
@@ -171,7 +172,7 @@ fn code_map() {
             LIBS_REASON,
         ),
         (PROVIDERS, "any crate", &users, PROVIDERS_REASON),
-        (HOSTS, "any crate", &names(&HOST_USERS), HOSTS_REASON),
+        (HOSTS, "any crate", &host_users(), HOSTS_REASON),
     ];
     let mut table =
         "| Crates under | Depend on | May be used by | So that |\n| --- | --- | --- | --- |\n"
@@ -189,9 +190,15 @@ fn read(repo: &Repo<'_>, path: &str) -> Result<(String, toml::Table)> {
     Ok((text, table))
 }
 
+fn host_users() -> String {
+    let users = HOST_USERS.iter().map(|name| format!("`{name}`"));
+    let tester = format!("`{TESTER}` in its tests");
+    listed(&users.chain([tester]).collect::<Vec<_>>())
+}
+
 fn provider_users() -> String {
     let users = PROVIDER_USERS.iter().map(|name| format!("`{name}`"));
-    let tester = format!("`{PROVIDER_TESTER}` in its tests");
+    let tester = format!("`{TESTER}` in its tests");
     listed(&users.chain([tester]).collect::<Vec<_>>())
 }
 

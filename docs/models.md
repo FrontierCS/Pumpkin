@@ -38,7 +38,7 @@ Inside the sandbox, a harness sends requests without a key to `MODEL_URL`, the e
 
 Set `budget.microusd` in millionths of a US dollar. For example, `15 * USD` gives the role $15 to spend across all models in that entry. Omit `budget` to leave the entry unbounded.
 
-Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. A run needs prices for every token kind of every budgeted model. With a configuration, at `--config` or `~/.config/pumpkin/pumpkin.toml`, `pumpkin check` also needs those prices, and an upstream with a readable key file for each route entry's models. Without one, it skips these checks.
+Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. A run needs prices for every token kind of every budgeted model. With a configuration, `pumpkin check` also needs those prices, and an upstream with a readable key file for each route entry's models. Without one, it skips these checks.
 
 Once recorded spend reaches the budget, later requests through that entry get HTTP 400 with the entry's model names. Other entries remain available. Requests already in flight are still answered, so spend can pass the budget. A response that reports no usage adds nothing, so a budget never caps an upstream that doesn't report usage.
 

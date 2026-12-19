@@ -23,7 +23,7 @@ Run the commands from a directory that holds these examples in `docs/examples/`:
 ./pumpkin run docs/examples/team/task.star --config docs/examples/containerd.toml --wait
 ```
 
-For a task that uses a model, copy `docs/examples/containerd.toml` to `~/.config/pumpkin/examples.toml` and add an [upstream](../models.md#upstreams-and-prices) that serves the model. Its `key_file` names the file that holds the upstream's key, below the configuration's directory:
+For a task that uses a model, copy `docs/examples/containerd.toml` to `~/.config/pumpkin/examples.toml` and add an [upstream](../models.md#upstreams-and-prices) that serves the model, with the [keys](../configuration.md#keys) that it takes:
 
 ```toml
 [upstreams.gateway]

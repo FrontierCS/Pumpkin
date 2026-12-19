@@ -17,6 +17,7 @@ tempfile.workspace = true
 xflags.workspace = true
 
 [dev-dependencies]
+aws-host.workspace = true
 config.workspace = true
 ec2.workspace = true
 expect-test.workspace = true

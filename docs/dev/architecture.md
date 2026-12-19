@@ -81,7 +81,7 @@ Each crate lives under `src/`, in the directory of its kind: `src/libs/` holds t
 | --- | --- | --- | --- |
 | `src/libs/` | only each other, but in their tests | any crate | any crate of the workspace can use them |
 | `src/providers/` | any crate | `config`, `controller-host`, `pumpkin`, `reap` and `xtask` in its tests, their provider's other crates (`ec2` and `ec2-boot`) and the hosts that deploy them (`aws-host` deploys `ec2` and `modal`, `containerd-host` deploys `containerd-provider`) | the rest of the workspace knows providers only through `provider::Provider` |
-| `src/hosts/` | any crate | `controller`, `controller-host` and `pumpkin` | each host's code stays in its own crate |
+| `src/hosts/` | any crate | `controller`, `controller-host`, `pumpkin` and `xtask` in its tests | each host's code stays in its own crate |
 
 <!-- endsnapshot -->
 

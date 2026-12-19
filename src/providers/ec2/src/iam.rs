@@ -8,43 +8,29 @@ use aws::iam::{Allow, Call, Condition, Ecr, Key, List, Part, Placeholder, Resour
 
 use crate::launch::RUN_TAG;
 
-/// The envelope's launch templates, the only ones a create launches from.
-pub(crate) const LAUNCH_TEMPLATES: List = List::new(
-    "launch_template_arns",
-    "the ARNs of the envelope's launch templates",
-);
+/// The ARNs of the envelope's launch templates, the only ones a create launches from.
+pub(crate) const LAUNCH_TEMPLATES: List = List::new("launch_template_arns");
 
 /// The instance types of the envelope's launch templates, the only ones a create launches.
-pub(crate) const INSTANCE_TYPES: List = List::new(
-    "instance_types",
-    "the instance types of the envelope's launch templates",
-);
+pub(crate) const INSTANCE_TYPES: List = List::new("instance_types");
 
-/// The role of the instance profile of the envelope's launch templates.
-pub const SANDBOX_ROLE: Placeholder =
-    Placeholder::new("sandbox_role_arn", "the ARN of the sandbox instances' role");
+/// The ARN of the role of the sandbox instances' profile.
+pub const SANDBOX_ROLE: Placeholder = Placeholder::new("sandbox_role_arn");
 
-/// The instance profile of the envelope's launch templates.
-pub(crate) const SANDBOX_PROFILE: Placeholder = Placeholder::new(
-    "sandbox_profile_arn",
-    "the ARN of the sandbox instances' instance profile",
-);
+/// The ARN of the sandbox instances' instance profile.
+pub(crate) const SANDBOX_PROFILE: Placeholder = Placeholder::new("sandbox_profile_arn");
 
-pub const TIMER_ROLE: Placeholder =
-    Placeholder::new("timer_role_arn", "the ARN of the timer's role");
+/// The ARN of the timer's role.
+pub const TIMER_ROLE: Placeholder = Placeholder::new("timer_role_arn");
 
-pub(crate) const TIMER_GROUP: Placeholder =
-    Placeholder::new("timer_group", "the name of the timer's schedule group");
+/// The name of the timer's schedule group.
+pub(crate) const TIMER_GROUP: Placeholder = Placeholder::new("timer_group");
 
-pub(crate) const ROLES_REPOSITORY: Placeholder = Placeholder::new(
-    "roles_repository_arn",
-    "the ARN of the roles' images' repository",
-);
+/// The ARN of the roles' images' repository.
+pub(crate) const ROLES_REPOSITORY: Placeholder = Placeholder::new("roles_repository_arn");
 
-pub(crate) const SANDBOXD_REPOSITORY: Placeholder = Placeholder::new(
-    "sandboxd_repository_arn",
-    "the ARN of the repository of the images of `sandboxd`",
-);
+/// The ARN of the repository of the images of `sandboxd`.
+pub(crate) const SANDBOXD_REPOSITORY: Placeholder = Placeholder::new("sandboxd_repository_arn");
 
 const REPOSITORIES: &[Resource] = &[
     Resource::Arn(&ROLES_REPOSITORY),

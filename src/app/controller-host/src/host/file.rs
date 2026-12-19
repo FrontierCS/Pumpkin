@@ -137,18 +137,6 @@ impl Kind {
             Self::Containerd => "containerd",
         }
     }
-
-    pub fn about(self) -> &'static str {
-        match self {
-            Self::Ec2 => {
-                "An EC2 instance that deploy/aws made. It stops once idle, and a client starts it \
-                 again"
-            }
-            Self::Containerd => {
-                "The container that deploy/containerd makes. It never stops by itself"
-            }
-        }
-    }
 }
 
 #[derive(Deserialize, Serialize)]

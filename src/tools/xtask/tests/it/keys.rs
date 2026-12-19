@@ -41,6 +41,81 @@ fn op_replies() {
     guide::assert_snapshot("docs/workflows.md", "op-replies", &table);
 }
 
+#[test]
+fn exit_statuses() {
+    let sources = Sources::read(&["src/app/voice/src"]);
+    let found = sources.find(ROOT, &syn::parse_str("voice::Exit").unwrap());
+    let Some(
+        place @ Place {
+            def: Def::Enum(item),
+            ..
+        },
+    ) = found
+    else {
+        panic!("`voice::Exit` is no enum");
+    };
+    let mut table = String::from("| Status | Meaning |\n| --- | --- |\n");
+    for variant in &item.variants {
+        let Some((_, Expr::Lit(code))) = &variant.discriminant else {
+            panic!("`{}` names no status", variant.ident);
+        };
+        let Lit::Int(code) = &code.lit else {
+            panic!("`{}` names no status", variant.ident);
+        };
+        let meaning = sources.documented(place.scope(), &variant.attrs, &variant.ident);
+        writeln!(table, "| {code} | {} |", meaning.replace('|', "\\|")).unwrap();
+    }
+    guide::assert_snapshot("docs/running.md", "exit-statuses", &table);
+}
+
+#[test]
+fn policy_placeholders() {
+    let sources = Sources::read(&[
+        "src/libs/aws/src",
+        "src/hosts/aws/src",
+        "src/providers/ec2/src",
+    ]);
+    let policies = (aws_host::iam::Principal::ALL.iter())
+        .map(|principal| (principal.name(), aws_host::iam::policy(*principal)));
+    let mut taken: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (principal, policy) in policies {
+        for written in policy.split("${").skip(1) {
+            let written = format!("${{{}}}", &written[..written.find('}').unwrap()]);
+            let principals = taken.entry(written).or_default();
+            if !principals.contains(&principal) {
+                principals.push(principal);
+            }
+        }
+    }
+    let mut table = String::from("| Placeholder | Policies | Meaning |\n| --- | --- | --- |\n");
+    for (written, principals) in taken {
+        let found =
+            (sources.consts.iter()).find(|it| placeholder(&it.expr).as_deref() == Some(&written));
+        let Some(found) = found else {
+            panic!("`{written}` is in a policy, but no `Placeholder` or `List` names it");
+        };
+        let scope = Scope {
+            krate: &found.krate,
+            module: &found.module,
+            owner: None,
+        };
+        let meaning = sources.doc(scope, &found.attrs);
+        assert!(
+            !meaning.is_empty(),
+            "the placeholder `{written}` says nothing in a doc"
+        );
+        let principals: Vec<String> = principals.iter().map(|it| format!("`{it}`")).collect();
+        let meaning = meaning.replace('|', "\\|");
+        writeln!(
+            table,
+            "| `{written}` | {} | {meaning} |",
+            principals.join(", ")
+        )
+        .unwrap();
+    }
+    guide::assert_snapshot("docs/controller.md", "policy-placeholders", &table);
+}
+
 /// Each default that serde declares, by the function that gives it, as the table shows its value.
 fn defaults() -> BTreeMap<&'static str, String> {
     let socket = config::default_containerd_socket();
@@ -155,6 +230,27 @@ fn constants() -> BTreeMap<&'static str, Evaluated> {
 fn none(empty: bool) -> String {
     assert!(empty, "a default shown as none holds something");
     "none".to_owned()
+}
+
+fn placeholder(expr: &Expr) -> Option<String> {
+    let Expr::Call(call) = expr else {
+        return None;
+    };
+    let Expr::Path(callee) = &*call.func else {
+        return None;
+    };
+    let (Some(Expr::Lit(name)), [ty, new]) = (call.args.first(), &segments(&callee.path)[..])
+    else {
+        return None;
+    };
+    let Lit::Str(name) = &name.lit else {
+        return None;
+    };
+    match (ty.as_str(), new.as_str()) {
+        ("Placeholder", "new") => Some(format!("${{{}}}", name.value())),
+        ("List", "new") => Some(format!("${{jsonencode({})}}", name.value())),
+        _ => None,
+    }
 }
 
 const LEAVES: &[&str] = &[

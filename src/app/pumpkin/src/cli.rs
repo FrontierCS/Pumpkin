@@ -1,10 +1,10 @@
 pub(crate) mod admin;
-mod notes;
 
 use std::ffi::OsString;
+use std::iter;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
-use std::{iter, mem};
+use std::time::Duration;
 
 use clap::builder::styling::{AnsiColor, Effects, Style, Styles};
 use clap::builder::{OsStringValueParser, StyledStr, TypedValueParser};
@@ -19,14 +19,9 @@ use provider::RunTag;
 use schema::ir::Sha256Digest;
 use task::Entry;
 
-use self::notes::{ADMIN, Layout, NOTES, Notes, section};
 use crate::Reader;
 
 /// Run workflows of agents in sandboxes.
-///
-/// In each run, agents work in sandboxes and a final call returns the run's result. The
-/// repository's `.pumpkin` directory holds the runs' records and the state of builds and
-/// providers. A command's `--runs` names another directory for the records.
 #[derive(Parser)]
 #[command(
     name = "pumpkin",
@@ -38,89 +33,38 @@ use crate::Reader;
 )]
 enum Parsed {
     /// Check tasks without building or running them.
-    ///
-    /// Evaluate each entry with the same `--arg`s, check its workflow and image recipes, and lint
-    /// the files it loads. If configured, check model routes and the prices used by budgets.
-    /// With `[providers]`, check which classes fit and whether a role placed on EC2 has a
-    /// private gateway address. This needs neither containerd nor the network. `run` checks the
-    /// containerd host's capacity and CPU flags. Success prints nothing.
+    #[command(after_help = docs("running.md#checking-a-task"))]
     Check(Check),
-    /// Format `.star` files.
-    ///
-    /// `fmt` rewrites each `.star` file in the one style of the workflow language. It formats the
-    /// files it is given and the `.star` files below the directories it is given. Below a
-    /// directory, it skips names that start with `.` and anything a symbolic link leads to. If a
-    /// file can't be formatted, `fmt` says why and formats the others. It prints nothing on
-    /// success.
+    /// Format `.star` files, going on past one that fails.
+    #[command(after_help = docs("language.md#formatting-and-the-lint"))]
     Fmt(Fmt),
     /// Build a task and start a run of it.
-    ///
-    /// For a local run, the driver places the roles before building the images. By default,
-    /// `run` prints the run ID after startup and exits. The driver continues in the background.
-    ///
-    /// With a controller, `run` prints the ID as soon as the job is submitted. Use `pumpkin wait`
-    /// to follow the build and the run. Controller runs refuse `--runs`.
+    #[command(after_help = docs("running.md#running"))]
     Run(Run),
-    /// Wait for a run to end and say how it ended.
-    ///
-    /// While the run goes on, `wait` says each of its milestones on the standard error. Once the
-    /// run has ended, `wait` says its summary and the command that runs it again. Ending `wait`
-    /// doesn't stop the run, but `pumpkin cancel` does.
-    ///
-    /// With `[controllers.<name>]` in the configuration and no `--runs`, `wait` follows the run
-    /// on the controller. It then copies the record into `<name>` in the default runs directory.
+    /// Wait for a run's end: its milestones on stderr, then its summary and how to rerun it.
+    #[command(after_help = docs("running.md#following-and-listing-runs"))]
     Wait(Wait),
     /// List runs and their states.
-    ///
-    /// `ls` prints the live runs, newest first, each with its phase and each agent, call and lease
-    /// under it. Then come the runs that ended, newest first, and a line of totals. A result shows
-    /// its numbers, booleans and strings of one line, as far as its line allows, and `+n` counts
-    /// the values left out. On a terminal, `ls` colours each state and draws each step's time
-    /// against its bound as a bar, unless `NO_COLOR` is set. If a run can't be listed, `ls` says
-    /// why and lists the others. With `[controllers.<name>]` in the configuration and no `--runs`,
-    /// `ls` lists the controller's runs beside this machine's copies of them.
+    #[command(after_help = docs("running.md#following-and-listing-runs"))]
     Ls(Ls),
-    /// Stop a run and remove what it left.
-    ///
-    /// `cancel` sends SIGTERM to a live run's driver and waits for the run to end. Ending `cancel`
-    /// doesn't end the stop. `cancel` then removes what the run left, as `pumpkin reap` does, and
-    /// says how the run ended. A run that has ended or is lost gets no signal.
-    ///
-    /// With `[controllers.<name>]` in the configuration and no `--runs`, `cancel` stops the run on
-    /// the controller. It then copies a started run's record here, as `pumpkin wait` does.
+    /// Stop a run and remove what it left; ending `cancel` doesn't end the stop.
+    #[command(after_help = docs("running.md#stopping-runs-and-cleaning-up"))]
     Cancel(Cancel),
-    /// Serve the runs to this machine's browser.
-    ///
-    /// `view` prints the address to open and serves until a signal stops it. It listens on
-    /// 127.0.0.1 alone and needs the token in the address. The page lists the runs newest first,
-    /// each as `ls` says it. A run's page shows its summary, its sandboxes' lanes, who talks to
-    /// whom and its log. The page changes a run only by a cancel, which runs `pumpkin cancel`.
-    /// With `[controllers.<name>]` in the configuration and no `--runs`, `view` serves the
-    /// controller's runs.
+    /// Serve the runs to this machine's browser until a signal stops it.
+    #[command(after_help = docs("record.md#the-page"))]
     View(View),
     /// Print the help of a command.
-    ///
-    /// Without a command, `help` prints what `pumpkin --help` does.
+    #[command(after_help = docs("running.md"))]
     Help {
+        /// The command whose help to print.
         #[arg(value_name = "command")]
         command: Option<String>,
     },
-    /// Remove what ended runs left.
-    ///
-    /// For each run whose driver has ended, `reap` deletes the sandboxes that remain on each
-    /// provider it ran on. It removes the run's socket directories and records a lost run as
-    /// failed. It leaves a live run to its driver. If a run can't be reaped, `reap` says why and
-    /// reaps the others. It prints the ids of the runs it cleaned.
-    ///
-    /// With `[controllers.<name>]` in the configuration and no `--runs`, `reap` reaps the
-    /// controller's runs that this build made.
-    #[command(hide = true)]
+    /// Remove what ended runs left, printing the ids of the runs it cleaned.
+    #[command(hide = true, after_help = docs("running.md#stopping-runs-and-cleaning-up"))]
     Reap(Reap),
     /// Run the controller's own commands.
-    ///
-    /// These actions run on the controller. `serve` answers a client's `ssh` link and starts each
-    /// `job` in a unit of its own. Run `pumpkin-admin` for administration.
-    #[command(hide = true)]
+    #[command(hide = true, after_help = docs(CONTROLLER_PAGE))]
     #[command(disable_help_subcommand = true, subcommand_value_name = "action")]
     #[command(subcommand_help_heading = "Actions")]
     Controller {
@@ -138,10 +82,7 @@ const RARE: [&str; 2] = ["reap", "controller"];
 #[derive(Subcommand)]
 enum Action {
     /// Run a client's `run` as a job.
-    ///
-    /// `job` makes the job's tree in its working directory, which is `~/trees/<repository>/<id>`.
-    /// It then runs the command there. The controller's settings are those that the host file,
-    /// /etc/pumpkin/controller.toml, names.
+    #[command(after_help = docs(CONTROLLER_PAGE))]
     Job {
         /// The job's id, which its run takes.
         #[arg(value_name = "id", value_parser = run_tag)]
@@ -157,9 +98,7 @@ enum Action {
     #[command(hide = true)]
     Boot,
     /// Answer a client on the standard input and output.
-    ///
-    /// Each job that `serve` starts belongs to the member that the link acts for. `serve` refuses
-    /// to cancel another member's job unless the client asks for any member's.
+    #[command(after_help = docs(CONTROLLER_PAGE))]
     Serve {
         /// The member that the controller's forced command names for the link.
         #[arg(long, value_name = "member")]
@@ -229,14 +168,6 @@ pub(crate) struct Help {
 
 impl Help {
     pub(crate) fn render(&self) -> StyledStr {
-        // The help's data is fixed, so a debug build checks it each time it prints a help, and the
-        // tests, which build with debug assertions, run the check. A release build never parses
-        // its examples, nor panics on one, as clap's own check of a command is debug-only:
-        // https://github.com/clap-rs/clap/blob/13f2db5072d600c11d8d6298e4e9ba53ffc6c1ab/clap_builder/src/builder/command.rs#L4487-L4488
-        // As `parse` renders no help, the check can't recurse.
-        if cfg!(debug_assertions) {
-            notes::check();
-        }
         let Self {
             program,
             name,
@@ -246,7 +177,10 @@ impl Help {
         if let (Program::Pumpkin, None) = (program, name)
             && let Some(docs) = workspace::shipped_docs()
         {
-            text.push_str(&notes::docs(&docs.display().to_string()));
+            text.push_str(&format!(
+                "\nThis release's docs are in this directory:\n  {}\n",
+                docs.display()
+            ));
         }
         text
     }
@@ -260,8 +194,6 @@ enum Program {
 }
 
 impl Program {
-    const ALL: [Self; 2] = [Self::Pumpkin, Self::Admin];
-
     fn name(self) -> &'static str {
         match self {
             Self::Pumpkin => "pumpkin",
@@ -273,20 +205,6 @@ impl Program {
         match self {
             Self::Pumpkin => command(),
             Self::Admin => admin::command(),
-        }
-    }
-
-    fn notes(self) -> &'static [Notes] {
-        match self {
-            Self::Pumpkin => NOTES,
-            Self::Admin => ADMIN,
-        }
-    }
-
-    fn parse(self, args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusal> {
-        match self {
-            Self::Pumpkin => parse(args),
-            Self::Admin => admin::parse(args),
         }
     }
 }
@@ -339,8 +257,8 @@ pub(crate) struct Outcome(pub(crate) Printed);
 impl Args for Outcome {
     fn augment_args(command: clap::Command) -> clap::Command {
         let outcome = Arg::new(OUTCOME).long(OUTCOME).action(ArgAction::SetTrue);
-        let help = "Print the run's outcome.json on the standard output once it ends, even if it \
-                    failed to start";
+        let help = "Print the run's outcome.json on standard output once it ends, even if it never \
+                    started";
         command.arg(outcome.help(help))
     }
 
@@ -424,8 +342,8 @@ pub(crate) struct Run {
     pub(crate) entry: Entry,
     #[command(flatten)]
     pub(crate) args: TaskArgs,
-    /// The directory to record runs in, each in `<dir>/<id>` (default: `runs` in the
-    /// repository's `.pumpkin`).
+    /// Where to record the run, refused whenever a controller is configured (default: `runs` in
+    /// `$PUMPKIN_WORKSPACE`, or in the .pumpkin directory above this executable).
     #[arg(long, value_name = "dir", value_parser = utf8(RECORDED))]
     pub(crate) runs: Option<String>,
     #[arg(long, value_name = "file", value_parser = utf8(RECORDED), help = CONFIG_HELP)]
@@ -453,11 +371,9 @@ impl Run {
     }
 }
 
-const RUN_HELP: &str = "The run's id, a prefix of the id or of its last 8 digits that no other \
-                        run shares, or its record's path with a `/`";
+const RUN_HELP: &str = "A unique prefix of its id or random digits, or a record's path with a `/`";
 
-const RUNS_HELP: &str = "The directory to look the run up in (default: `runs` in the \
-                         repository's `.pumpkin`, if the configuration names no controller)";
+const RUNS_HELP: &str = "Where runs are (default: where `run` records them)";
 
 /// Its paths are UTF-8, as those of `ls`, `cancel` and `reap` are, so that a command that names
 /// them names the same files.
@@ -479,9 +395,7 @@ pub(crate) struct Wait {
 
 #[derive(Args)]
 pub(crate) struct View {
-    /// The directory of the runs to serve (default: `runs` in the repository's `.pumpkin`, if
-    /// the configuration names no controller).
-    #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT))]
+    #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT), help = RUNS_HELP)]
     pub(crate) runs: Option<String>,
     #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT), help = CONFIG_HELP)]
     #[arg(conflicts_with = "runs")]
@@ -496,9 +410,7 @@ pub(crate) struct View {
 
 #[derive(Args)]
 pub(crate) struct Ls {
-    /// The directory of the runs to list (default: `runs` in the repository's `.pumpkin`, if the
-    /// configuration names no controller).
-    #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT))]
+    #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT), help = RUNS_HELP)]
     pub(crate) runs: Option<String>,
     #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT), help = CONFIG_HELP)]
     #[arg(conflicts_with = "runs")]
@@ -506,15 +418,12 @@ pub(crate) struct Ls {
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
-    /// List every run, however long ago it ended. Without it or a prefix, `ls` lists the runs
-    /// that are live or ended within the last day. It shows the newest 5 that ended.
-    #[arg(long, conflicts_with = "prefixes")]
+    #[arg(long, conflicts_with = "prefixes", help = all_help())]
     pub(crate) all: bool,
-    /// Print the listing as JSON: each run's row, the newest first, with its whole result, as
-    /// `pumpkin wait --outcome` prints it.
-    #[arg(long)]
+    #[arg(long, help = json_help())]
     pub(crate) json: bool,
-    /// A prefix of the ids of the runs to list, such as a day's in UTC, as `20261110`.
+    /// A prefix of runs' ids, listing every run it matches; an id is its UTC time and random
+    /// digits, as 20261110-142233-9f3a2c1d.
     #[arg(value_name = "prefix", value_parser = utf8(", as every id is: name a prefix of an id"))]
     pub(crate) prefixes: Vec<String>,
 }
@@ -531,16 +440,14 @@ pub(crate) struct Cancel {
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
-    /// Match the run among every member's runs on the controller, not only this member's.
+    /// Match any member's runs on the controller, not only yours.
     #[arg(long)]
     pub(crate) any_member: bool,
 }
 
 #[derive(Args)]
 pub(crate) struct Reap {
-    /// The directory of the runs to reap (default: `runs` in the repository's `.pumpkin`, if the
-    /// configuration names no controller).
-    #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT))]
+    #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT), help = RUNS_HELP)]
     pub(crate) runs: Option<String>,
     #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT), help = CONFIG_HELP)]
     #[arg(conflicts_with = "runs")]
@@ -556,14 +463,14 @@ pub(crate) struct Check {
     pub(crate) entries: Vec<Entry>,
     #[command(flatten)]
     pub(crate) args: TaskArgs,
-    /// Check against this configuration (default: `$HOME/.config/pumpkin/pumpkin.toml` if present).
+    /// The configuration, if any, instead of the machine's.
     #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT))]
     pub(crate) config: Option<String>,
 }
 
 #[derive(Args)]
 pub(crate) struct Fmt {
-    /// A `.star` file or a directory to format (default: the working directory).
+    /// A `.star` file or directory, skipping `.`-names and symlinks below (default: `.`).
     #[arg(value_name = "path", value_parser = utf8(NAMED_NEXT))]
     pub(crate) paths: Vec<String>,
     /// Name each file that isn't formatted, change none, and fail if there is one.
@@ -571,13 +478,42 @@ pub(crate) struct Fmt {
     pub(crate) check: bool,
 }
 
-const ENTRY_HELP: &str = "A task's entry file, below the nearest directory that holds PUMPKIN.star";
+const ENTRY_HELP: &str = "A task's entry file";
 
-const CONFIG_HELP: &str = "The machine's configuration \
-                           (default: `$HOME/.config/pumpkin/pumpkin.toml`)";
+const CONFIG_HELP: &str = "The configuration to read instead of the machine's";
 
-const CONTROLLER_HELP: &str = "The controller of the configuration's `[controllers.<name>]` to \
-                               reach (default: its one controller)";
+fn all_help() -> String {
+    let (shown, within) = (progress::ENDED_SHOWN, duration(progress::LISTED_FOR));
+    format!("List every run, not just the live and the newest {shown} that ended within {within}")
+}
+
+fn json_help() -> String {
+    let ago = duration(progress::LISTED_FOR);
+    format!(
+        "Print the listing as JSON: `runs`, each run's row with its whole result, newest first; \
+         `older`, the ids of the runs that ended over {ago} ago, which aren't read; and \
+         `unlisted`, those that can't be read"
+    )
+}
+
+fn duration(span: Duration) -> String {
+    let seconds = span.as_secs();
+    let units = [("a day", "days", 86_400), ("an hour", "hours", 3_600)];
+    for (one, many, size) in units.into_iter().chain([("a minute", "minutes", 60)]) {
+        if seconds == size {
+            return one.to_owned();
+        }
+        if seconds > size && seconds.is_multiple_of(size) {
+            return format!("{} {many}", seconds / size);
+        }
+    }
+    match seconds {
+        1 => "a second".to_owned(),
+        seconds => format!("{seconds} seconds"),
+    }
+}
+
+const CONTROLLER_HELP: &str = "The configured controller to reach (default: the only one)";
 
 fn controller() -> impl TypedValueParser<Value = Controller> {
     utf8(", as every controller's name is: name one").try_map(Controller::try_from)
@@ -758,7 +694,7 @@ fn command_of(cli: &mut clap::Command, parsed: Parsed) -> Result<Command, clap::
             run: job_run(cli, command)?,
         }),
         Parsed::Driver(driver) => Command::Driver(driver),
-        Parsed::Help { command } => return help_of(cli, command.as_deref()),
+        Parsed::Help { command } => return help_of(cli, Program::Pumpkin, command.as_deref()),
     })
 }
 
@@ -774,10 +710,14 @@ fn job_run(cli: &mut clap::Command, command: Vec<OsString>) -> Result<Run, clap:
     })
 }
 
-fn help_of(cli: &mut clap::Command, name: Option<&str>) -> Result<Command, clap::Error> {
+fn help_of(
+    cli: &mut clap::Command,
+    program: Program,
+    name: Option<&str>,
+) -> Result<Command, clap::Error> {
     let Some(name) = name else {
         return Ok(Command::Help(Help {
-            program: Program::Pumpkin,
+            program,
             name: None,
             action: None,
         }));
@@ -788,15 +728,15 @@ fn help_of(cli: &mut clap::Command, name: Option<&str>) -> Result<Command, clap:
         .collect();
     if names.iter().any(|listed| listed.trim_matches('`') == name) {
         return Ok(Command::Help(Help {
-            program: Program::Pumpkin,
+            program,
             name: Some(name.to_owned()),
             action: None,
         }));
     }
-    let page = if name == "config" {
-        "configuration.md"
-    } else {
-        "running.md"
+    let page = match (program, name) {
+        (Program::Pumpkin, "config") => "configuration.md",
+        (Program::Pumpkin, _) => "running.md",
+        (Program::Admin, _) => "controller.md",
     };
     let problem = format!(
         "there is no help for `{name}`: name a command ({}), or read the docs at {}",
@@ -848,45 +788,27 @@ fn command() -> clap::Command {
             (command.get_name().to_owned(), about.unwrap_or_default())
         })
         .collect();
-    let rare: Vec<(&str, &str)> = (rare.iter())
-        .map(|(name, about)| (name.as_str(), about.as_str()))
+    let width = rare.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    let rows: Vec<String> = (rare.iter())
+        .map(|(name, about)| format!("  {LITERAL}{name:width$}{LITERAL:#}  {about}"))
         .collect();
-    let rare = section("Rarely needed", &rare, Layout::Columns);
-    noted(cli.after_help(rare), NOTES)
+    let rare = format!("{HEADER}Rarely needed:{HEADER:#}\n{}", rows.join("\n"));
+    cli.after_help(format!("{rare}\n\n{}", docs("running.md")))
 }
 
-/// `cli` with each of `notes` ending the help of the command that it names.
-fn noted(mut cli: clap::Command, notes: &[Notes]) -> clap::Command {
-    for notes in notes {
-        ended(&mut cli, notes.command, &notes.render());
-    }
-    cli
-}
+const CONTROLLER_PAGE: &str = "providers.md#the-controller";
 
-/// Ends the help of the subcommand of `command` that `path` names, which it has, with `text`,
-/// below what already ends it.
-fn ended(command: &mut clap::Command, path: &[&str], text: &str) {
-    match path {
-        [] => {
-            let above = command.get_after_help();
-            let above = above.map_or_else(String::new, |above| format!("{}\n\n", above.ansi()));
-            *command = mem::take(command).after_help(format!("{above}{text}"));
-        }
-        [name, rest @ ..] => {
-            if let Some(command) = command.find_subcommand_mut(name) {
-                ended(command, rest, text);
-            }
-        }
-    }
+fn docs(page: &str) -> String {
+    format!("{HEADER}Docs:{HEADER:#}\n  {}", workspace::docs(page))
 }
 
 fn help(cli: &mut clap::Command, name: Option<&str>, action: Option<&str>) -> StyledStr {
     cli.build();
     match name.and_then(|name| cli.find_subcommand_mut(name)) {
         Some(command) => match action.and_then(|action| command.find_subcommand_mut(action)) {
-            Some(action) => action.render_long_help(),
-            None => command.render_long_help(),
+            Some(action) => action.render_help(),
+            None => command.render_help(),
         },
-        None => cli.render_long_help(),
+        None => cli.render_help(),
     }
 }
