@@ -256,7 +256,9 @@ pub(crate) fn create_and_start(
             session = match release_lease(socket, namespace, session, &lease_id, deadline) {
                 Ok(session) => session,
                 Err(status) => {
-                    let error = format_status(&format!("creating task `{}`", config.id), &status);
+                    let releasing =
+                        format!("releasing lease `{lease_id}` of container `{}`", config.id);
+                    let error = format_status(&releasing, &status);
                     return Err(rollback(socket, namespace, &config.id, error));
                 }
             };
