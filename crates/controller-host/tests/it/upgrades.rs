@@ -42,16 +42,16 @@ fn settings_name_the_containerd_daemon_in_its_provider() {
 
 #[test]
 fn settings_envelope_and_drain() {
-    assert_eq!(envelope::OLDEST.to_string(), "2.0");
-    assert_eq!(envelope::NEWEST.to_string(), "2.0");
+    assert_eq!(envelope::EC2.oldest.to_string(), "2.0");
+    assert_eq!(envelope::EC2.newest.to_string(), "2.0");
 
     let parse = |text: &str| {
         let mut table: toml::Table = toml::from_str(text).unwrap();
-        envelope::take(&mut table, "settings")
+        envelope::take(&mut table, "settings", envelope::EC2)
     };
 
     let active = parse("envelope = \"2.0\"\n[deployment]\nname = \"a\"\n").unwrap();
-    assert_eq!(active.version.to_string(), "2.0");
+    assert_eq!(active.envelope.to_string(), "2.0");
     assert_eq!(active.drain, None);
 
     let bare_drain = parse("envelope = \"2.0\"\ndrain = {}\n[deployment]\nname = \"a\"\n").unwrap();
@@ -76,7 +76,11 @@ fn settings_envelope_and_drain() {
          [deployment]\nname = \"a\"\n",
     )
     .unwrap();
-    assert_eq!(future_minor.version.to_string(), "2.1");
+    assert!(matches!(
+        future_minor.envelope,
+        envelope::Envelope::Later { version, newest }
+            if version.to_string() == "2.1" && newest.to_string() == "2.0"
+    ));
     assert_eq!(
         future_minor
             .drain
@@ -109,6 +113,32 @@ fn settings_envelope_and_drain() {
     let reason_drain = with_reason.drain.unwrap();
     let with_reason_msg = envelope::drained("settings", &reason_drain);
     assert!(with_reason_msg.contains("settings hold `drain` (host upgrade):"));
+}
+
+#[test]
+fn each_deployment_versions_its_settings() {
+    let taken = |envelope: &str, envelopes| {
+        let text = format!("envelope = \"{envelope}\"\n[deployment]\nname = \"a\"\n");
+        let mut table: toml::Table = toml::from_str(&text).unwrap();
+        envelope::take(&mut table, "the settings", envelopes).map(|taken| taken.envelope)
+    };
+    assert_eq!(
+        taken("3.0", envelope::CONTAINERD).unwrap().to_string(),
+        "3.0"
+    );
+    assert_eq!(
+        taken("3.0", envelope::EC2).unwrap_err(),
+        "the settings are of deploy/aws's envelope 3.0, a major that this release, which takes \
+         2.x from 2.0, doesn't know: raise `.pumpkinversion`, or run the `pumpkin-admin`, of a \
+         release that takes 3.x"
+    );
+    assert_eq!(
+        taken("2.0", envelope::CONTAINERD).unwrap_err(),
+        "the settings are of deploy/containerd's envelope 2.0, older than this release takes, \
+         3.x from 3.0: the controller's admin upgrades the controller to this release, settings \
+         and all, as deploy/containerd's README says; until then, a member may keep a \
+         `.pumpkinversion` of a release that takes 2.x"
+    );
 }
 
 #[test]

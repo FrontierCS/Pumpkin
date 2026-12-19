@@ -1,13 +1,3 @@
-//! Controller jobs, and local volume pruning.
-//!
-//! `start` submits a job's unit, which runs `pumpkin controller job`, and `prepare` readies the
-//! job's tree and configuration before that command starts the run.
-//!
-//! Settings come from the host file (`crate::host::target`); everything else lives under the
-//! controller user's home (`store/`, `trees/<repo>/<id>/`, `jobs/<id>/`, and shared `.pumpkin/`).
-//! Client-sent secrets (`SENT_CONFIG`, `SENT_MODAL`, upstream keys) and live image holds (`HELD`)
-//! live under `$XDG_RUNTIME_DIR/pumpkin/<id>/`, which systemd removes when the job unit ends.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
@@ -43,7 +33,8 @@ mod volumes;
 
 pub(crate) use records::mark_copied;
 pub(crate) use settings::{
-    Deployment, Drain, Taken, deployment, drained, tables as settings_tables, take,
+    CONTAINERD, Deployment, Drain, EC2, Envelopes, Taken, deployment, drained,
+    tables as settings_tables, take,
 };
 pub(crate) use source::{Source, parameter_value};
 pub(crate) use start::start;
@@ -65,12 +56,12 @@ pub(crate) const SENT_CONFIG: &str = "config.toml";
 
 pub(crate) const SENT_MODAL: &str = "modal.toml";
 
-// Image digests and tags pinned in a job's tmpfs dir while it runs.
 const HELD: &str = "held";
 
 pub(crate) struct DrainStatus {
     pub(crate) named: String,
-    pub(crate) drain: Option<Drain>,
+    pub(crate) envelopes: Envelopes,
+    pub(crate) drain: Result<Option<Drain>, String>,
 }
 
 impl From<Drain> for HealthDrain {
@@ -81,43 +72,32 @@ impl From<Drain> for HealthDrain {
     }
 }
 
-// Bound best-effort drain checks so an unreachable SSM endpoint cannot stall `pumpkin ls`,
-// fail-fast job starts, or `pumpkin-admin active --wait`.
 const DRAIN_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Best-effort read of the controller's drain state, bounded by [`DRAIN_CHECK_TIMEOUT`]. Returns
-/// `None` when the host file is absent or the settings cannot be read within the bound.
 pub(crate) fn drain_status(call: &'static aws::iam::Call) -> Option<DrainStatus> {
     let target = crate::host::target_if_present().ok()??;
     let source = target.settings();
     let value = source.read_within(call, DRAIN_CHECK_TIMEOUT).ok()?;
     let named = format!("the controller's settings, {source},");
     let mut tables = settings::tables(&value, &named).ok()?;
-    let taken = settings::take(&mut tables, &named).ok()?;
+    let envelopes = target.envelopes();
+    let taken = settings::take(&mut tables, &named, envelopes);
     Some(DrainStatus {
         named,
-        drain: taken.drain,
+        envelopes,
+        drain: taken.map(|taken| taken.drain),
     })
 }
 
-/// The directory below the engine's volume where BuildKit stages a job's build contexts, if the
-/// controller whose user's home is `home` keeps its engine's data on a volume of its own that has
-/// one.
 pub fn staging_dir(home: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Volumes::discover(home)?.staging_dir().map(Path::to_owned))
 }
 
-/// What [`prepare`] readies for a job's run.
 pub struct Prepared {
-    /// The path of the job's configuration.
     pub config: String,
-    /// The client's name for the controller, which the run's commands to run next name.
     pub controller: config::controller::Name,
 }
 
-/// Prepares job `id` to run in the working directory, its tree.
-///
-/// The tree is that of the manifest whose SHA-256 is `tree`.
 pub fn prepare(id: &RunTag, tree: &Sha256Digest) -> Result<Prepared, String> {
     let home = workspace::home("run the job as the controller's user")?;
     let working = std::env::current_dir().context("finding the job's working directory failed")?;
@@ -126,10 +106,7 @@ pub fn prepare(id: &RunTag, tree: &Sha256Digest) -> Result<Prepared, String> {
     let sent = jobs.join(id.as_str());
     let dir = home.join(jobs::JOBS).join(id.as_str());
     fs::create_dir_all(&dir).context(dir.display())?;
-    // Record that the unit ran even if its start receipt could not be written.
     point(&dir.join(OWN), &dir.join(format!(".{OWN}")))?;
-    // Collect records first so `prune` removes job directories whose records were dropped. It
-    // needs no settings, so a job refused for them still runs it.
     if let Err(error) = records::collect(&home, &jobs) {
         say(format_args!("the prune of the records failed: {error}"));
     }
@@ -150,7 +127,6 @@ pub fn prepare(id: &RunTag, tree: &Sha256Digest) -> Result<Prepared, String> {
     Ok(Prepared { config, controller })
 }
 
-// Hard-links store blobs into `dir` after verifying it is `trees/<repo>/<id>` under `home`.
 fn materialize(home: &Path, id: &RunTag, tree: &Sha256Digest, dir: &Path) -> Result<(), String> {
     let store = home.join(STORE);
     let path = store.join(MANIFESTS).join(tree.hex());
@@ -194,7 +170,6 @@ fn materialize(home: &Path, id: &RunTag, tree: &Sha256Digest, dir: &Path) -> Res
     Ok(())
 }
 
-// Hard links share file mode, so executables link to an atomic 0555 `<sha256>.x` copy.
 fn executable(store: &Path, digest: &Sha256Digest) -> Result<PathBuf, String> {
     let copy = store.join(format!("{}.x", digest.hex()));
     if copy.try_exists().context(copy.display())? {
@@ -213,12 +188,10 @@ fn executable(store: &Path, digest: &Sha256Digest) -> Result<PathBuf, String> {
     Ok(copy)
 }
 
-// Collects digests and tags pinned by live jobs (tmpfs dir exists) and their started IRs.
 fn held(jobs: &Path, runs: &Path) -> Result<Held, String> {
     let mut held = Held::default();
     for id in jobs::ids(jobs)? {
         let job = jobs.join(&id);
-        // Gone, if the job has ended since it was listed.
         let named = job.join(HELD);
         match fs::read_to_string(&named) {
             Ok(named) => {
@@ -241,7 +214,6 @@ fn held(jobs: &Path, runs: &Path) -> Result<Held, String> {
     Ok(held)
 }
 
-// Locked exclusively by prunes and shared by `LocalHold` so held images are never evicted.
 fn open_jobs(jobs: &Path) -> Result<File, String> {
     File::open(jobs).context(jobs.display())
 }
@@ -252,7 +224,6 @@ fn lock_jobs(jobs: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-// Serializes image prunes separately from `open_jobs` so cancels and starts do not block.
 const PRUNING: &str = ".pruning";
 
 fn point(link: &Path, staged: &Path) -> Result<(), String> {
@@ -261,7 +232,6 @@ fn point(link: &Path, staged: &Path) -> Result<(), String> {
     fs::rename(staged, link).context(link.display())
 }
 
-// Combines controller settings with client-sent upstreams and Modal config; fails when draining.
 fn assemble(
     target: &crate::host::Target,
     sent: &Path,
@@ -270,14 +240,10 @@ fn assemble(
     let value = settings.read(&JOB.settings)?;
     let named = format!("the controller's settings, {settings},");
     let mut tables = settings::tables(&value, &named)?;
-    let Taken {
-        version: envelope,
-        drain,
-    } = settings::take(&mut tables, &named)?;
+    let Taken { envelope, drain } = settings::take(&mut tables, &named, target.envelopes())?;
     if let Some(drain) = drain {
         return Err(settings::drained(&named, &drain));
     }
-    // Only query IMDS when an EC2 provider is configured.
     let private = names_kind(&tables, "ec2")
         .then(|| target.local_ipv4())
         .transpose()?;
@@ -320,11 +286,10 @@ fn assemble(
     Ok((assembled, controller))
 }
 
-/// Renders a job's `pumpkin.toml` from controller settings, optional gateway/Modal, and upstreams.
 pub(crate) fn configuration(
     mut tables: toml::Table,
     named: &str,
-    envelope: settings::Version,
+    envelope: settings::Envelope,
     private: Option<Ipv4Addr>,
     modal: Option<&toml::Table>,
     upstreams: toml::Value,
@@ -351,8 +316,6 @@ fn written(error: &toml::ser::Error) -> String {
     format!("writing the job's configuration: {error}")
 }
 
-// Replaces controller Modal settings with the client's (keeping `images`), or drops Modal and its
-// unused registries when the client sent none.
 fn take_modal(
     tables: &mut toml::Table,
     sent: Option<&toml::Table>,
@@ -422,7 +385,6 @@ pub(crate) fn names_kind(tables: &toml::Table, kind: &str) -> bool {
     (providers.into_iter().flatten()).any(|(_, kinds)| kinds.get(kind).is_some())
 }
 
-/// Prunes expired trees, installs, store blobs, jobs, and (under disk pressure) local images.
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(Workspace::find()?.runs_utf8()?);
     let now = SystemTime::now();
@@ -440,7 +402,6 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     }
     store::collect(&home.join(STORE))?;
     let mut observed = Vec::new();
-    // Only an expired job's directory may go, so only those are read.
     let expired = |id: &String| retention::jobs::expired(link::started(id), now);
     let ids = jobs::ids(&home.join(jobs::JOBS))?;
     for id in ids.into_iter().filter(expired) {
@@ -469,8 +430,6 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     collect(&volumes, &client, jobs)
 }
 
-// Serializes prunes via `PRUNING`, locks `jobs`, re-checks disk pressure, and evicts unheld LRU
-// containerd images.
 fn collect(volumes: &Volumes, client: &containerd::Client, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(Workspace::find()?.runs_utf8()?);
     let last_used = last_used(volumes.home(), &runs)?;
@@ -506,7 +465,6 @@ fn jobs_named(jobs: &Path) -> String {
     format!("locking {} failed", jobs.display())
 }
 
-/// Holds a local controller job's tags and built image digests so local image pruning spares them.
 pub struct LocalHold {
     jobs: PathBuf,
     sent: PathBuf,
@@ -540,7 +498,6 @@ impl LocalHold {
         let jobs = open_jobs(&self.jobs)?;
         jobs.lock_shared().context(jobs_named(&self.jobs))?;
         let path = self.sent.join(HELD);
-        // As private as what the client sent beside it.
         let held = OpenOptions::new()
             .append(true)
             .create(true)
@@ -560,7 +517,6 @@ impl engine::Hold for LocalHold {
     }
 }
 
-// Maps each image to the newest job ID whose `ir.json` references it.
 fn last_used(home: &Path, runs: &Path) -> Result<BTreeMap<Image, String>, String> {
     let mut last_used = BTreeMap::new();
     for id in jobs::ids(&home.join(jobs::JOBS))? {

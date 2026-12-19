@@ -1,4 +1,4 @@
-envelope = "2.0"
+envelope = "3.0"
 
 [deployment]
 name = "lab"

@@ -118,7 +118,7 @@ Clippy bans hash maps with seeded order, so iteration order never changes a reco
 
 ### Interfaces
 
-Task authors rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON. `Record::open` refuses another `record_version`. A controller job accepts settings whose `envelope` has the job's major version and at least the oldest minor it supports. A task repository runs the release its `.pumpkinversion` pins.
+Task authors rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON. `Record::open` refuses another `record_version`. A controller job accepts settings whose `envelope` has the job's major version of its controller's deployment and at least the oldest minor it supports. A task repository runs the release its `.pumpkinversion` pins.
 
 ### Errors
 

@@ -281,7 +281,7 @@ settings, which deploy/aws writes, or the admin of a containerd controller. The
 job sets [gateway] itself. The client sends [upstreams] and the controller's
 modal.
 The settings name `envelope`, the version of the envelope that wrote them.
-deploy/aws's README says which versions a job takes. The admin sets
+Each deployment's README says which versions a job takes. The admin sets
 `drain = {}` (or `drain = { reason = \"...\" }`) for a cutover. Each job is then
 refused as it starts, and the jobs that run go on to their ends.
 

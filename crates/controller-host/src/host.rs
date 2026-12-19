@@ -1,8 +1,3 @@
-//! Controller host installation (`pumpkin-admin install`).
-//!
-//! Converges the controller user, host binaries, host file (`file`), systemd units, and
-//! `sshd` drop-ins as root, writing files only when changed and reloading only affected units.
-
 mod active;
 mod file;
 mod gateway_ports;
@@ -31,10 +26,8 @@ use voice::{Exit, say};
 
 const ADMIN: &str = "/usr/local/sbin/pumpkin-admin";
 
-// `/bin/sh -c` skips user startup files so jobs cannot hook forced SSH commands.
 const SHELL: &str = "/bin/sh";
 
-// Fixed UID (after Ubuntu's 1000) preserves home volume ownership across host replacements.
 const UID: u32 = 1001;
 
 const UNITS_DIR: &str = "/etc/systemd/system";
@@ -82,11 +75,8 @@ const SSHD: [(&str, &str); 2] = [
     ),
 ];
 
-// Exceeds systemd's default 90 s unit start timeout.
 const SYSTEM_TIMEOUT: Duration = Duration::from_mins(2);
 
-/// Converges host software for `target` as root; copies member keys first so invalid settings
-/// change nothing.
 pub fn install(target: &Target) -> Result<Exit, String> {
     if !rustix::process::geteuid().is_root() {
         return Err(
@@ -97,7 +87,7 @@ pub fn install(target: &Target) -> Result<Exit, String> {
     if target.checks_gateway_ports() {
         ports()?;
     }
-    members::copy(&target.settings())?;
+    members::copy(target)?;
     file::write(target)?;
     user()?;
     let exe = workspace::exe("expected the `pumpkin-admin` to install")?;
@@ -122,7 +112,6 @@ fn install_units(target: &Target) -> Result<(), String> {
         units.extend_from_slice(&RELEASE_UNITS);
         timers.push(RELEASE_TIMER);
     }
-    // A host may have this unit enabled, whose `pumpkin-admin boot-all` this build lacks.
     let unit = "pumpkin-boot.service";
     let path = Path::new(UNITS_DIR).join(unit);
     let mut changed = path.try_exists().context(path.display())?;
@@ -157,7 +146,6 @@ fn install_sshd() -> Result<(), String> {
     if written.is_empty() {
         return Ok(());
     }
-    // `ssh.service` validates config before reload; restore previous drop-ins if reload fails.
     if let Err(error) = systemctl(&["try-reload-or-restart", "ssh.service"]) {
         for (path, before) in &written {
             match before {
@@ -223,7 +211,6 @@ fn searchable(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Parsed `passwd(5)` entry for the controller's `USER`.
 pub(super) struct UserPasswd {
     pub(super) uid: u32,
     pub(super) gid: u32,
@@ -231,12 +218,10 @@ pub(super) struct UserPasswd {
     pub(super) shell: String,
 }
 
-/// Looks up `USER` in `passwd`, returning `None` if the user does not exist yet.
 pub(super) fn user_passwd() -> Result<Option<UserPasswd>, String> {
     let Some(entry) = getent("passwd", USER)? else {
         return Ok(None);
     };
-    // name:password:UID:GID:GECOS:home:shell, as passwd(5) says.
     let fields: Vec<&str> = entry.trim_end().split(':').collect();
     let parsed = match fields[..] {
         [_, _, uid, gid, _, home, shell] => (uid.parse::<u32>().ok())
@@ -287,7 +272,6 @@ fn user() -> Result<(), String> {
         ran("usermod", &[&format!("--shell={SHELL}"), USER])?;
         say(format_args!("made {SHELL} the shell of {USER}"));
     }
-    // `useradd` leaves an existing home mount point owned by root.
     if fs::metadata(&home).context(home.display())?.uid() != uid {
         chown(&home, Some(uid), Some(gid)).context(home.display())?;
         say(format_args!("gave {} to {USER}", home.display()));
@@ -323,7 +307,6 @@ fn ensure_engine_scratch(uid: u32, gid: u32) -> Result<(), String> {
 fn getent(database: &str, key: &str) -> Result<Option<String>, String> {
     match run(command("getent", &[database, key])) {
         Ok(output) => stdx::process::printed(output).map(Some),
-        // getent(1) exits 2 when absent.
         Err(Failure::Exited { output, .. }) if output.status.code() == Some(2) => Ok(None),
         Err(failure) => Err(failure.to_string()),
     }
@@ -334,7 +317,6 @@ fn units(units: &[&str], changed: bool, timers: &[&str]) -> Result<(), String> {
         systemctl(&["daemon-reload"])?;
     }
     let mut disabled = Vec::new();
-    // `is-enabled` exits 0 if any listed unit is enabled, so check one by one.
     for &unit in timers {
         match run(command("systemctl", &["is-enabled", "--quiet", unit])) {
             Ok(_) => {}

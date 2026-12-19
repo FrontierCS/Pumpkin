@@ -1,16 +1,3 @@
-//! `pumpkin controller serve`: the controller's end of a client's link
-//! ([`controller_protocol::link`]), on its standard input and output, which answers from the runs,
-//! the jobs and the machine there.
-//!
-//! It answers each request until its input ends or brings no request for `IDLE`. As it starts,
-//! and at each request, it marks its install as used, and the prune of installs reads that mark.
-//! So a `serve` that an open page keeps for days keeps its install. It refuses input
-//! that breaks the protocol, and exits 1.
-//!
-//! It acts for the member that `--member` names, as the controller's forced command gives it: each
-//! job it starts names that member, its listings name each job's, and it cancels another member's
-//! job only when asked to.
-
 mod body;
 mod copy;
 mod follow;
@@ -42,13 +29,10 @@ use voice::{Exit, next, say};
 
 pub(crate) use self::copy::open_file;
 
-/// How long to wait for a request before ending: a page that is open polls every few seconds, so
-/// a minute with none is a closed page or a lost connection, and ending closes its SSH connection.
 pub(crate) const IDLE: Duration = Duration::from_mins(1);
 
 const UPTIME: &str = "/proc/uptime";
 
-/// Answers a client's link on the standard input and output, as the module says, for `member`.
 pub fn serve(member: &Member) -> Result<Exit, String> {
     let home = workspace::home("run `serve` as the controller's user, whose home holds the runs")?;
     let mut marks = Marks::default();
@@ -69,7 +53,6 @@ fn requests(
     member: &Member,
     marks: &mut Marks,
 ) -> Result<Exit, String> {
-    // Kept for the link's life: it holds what it read of the live runs.
     let mut view = Answering::new(home);
     while arrives(input)? {
         let ask = match request_head(input) {
@@ -139,7 +122,6 @@ fn requests(
     Ok(Exit::Success)
 }
 
-/// The runs' jobs in `home`, each with its member, for a link that acts for `member`.
 fn jobs(home: &Path, member: &Member) -> Result<Jobs, String> {
     let dir = home.join(JOBS);
     let ids = jobs::ids(&dir)?;
@@ -203,7 +185,6 @@ fn receive_group(
     input: &mut impl io::Read,
 ) -> io::Result<Vec<u8>> {
     body::check_group(puts)?;
-    // A refusal can fill the return pipe while the client is still writing the group's bodies.
     let mut answers = Vec::new();
     let mut failed = false;
     for put in puts {
@@ -221,7 +202,6 @@ fn receive_group(
     Ok(answers)
 }
 
-// The client may leave at any frame, including while an answer is still streaming.
 fn delivered(written: io::Result<()>) -> Result<bool, String> {
     match written {
         Ok(()) => Ok(true),
@@ -230,7 +210,6 @@ fn delivered(written: io::Result<()>) -> Result<bool, String> {
     }
 }
 
-/// Whether `input` brings a request, or its end, within [`IDLE`].
 pub(crate) fn arrives(input: &BufReader<File>) -> Result<bool, String> {
     if !input.buffer().is_empty() {
         return Ok(true);
@@ -252,16 +231,12 @@ fn ready(fd: &impl AsFd, events: PollFlags, timeout: Duration) -> io::Result<boo
     }
 }
 
-/// Whether a mark of this `serve`'s install as used has failed.
 #[derive(Default)]
 struct Marks {
     failed: bool,
 }
 
 impl Marks {
-    /// Marks this `serve`'s install as used now, as [`mark_used`] does. Says the first failure
-    /// alone, and goes on.
-    // A long link asks every few seconds, and each line said lasts as long as the link.
     fn mark(&mut self) {
         if let Err(error) = mark_used()
             && !self.failed
@@ -272,8 +247,6 @@ impl Marks {
     }
 }
 
-/// Marks this `serve`'s install as used now. The install is the directory above the `bin/` that
-/// holds the executable.
 fn mark_used() -> Result<(), String> {
     let exe = workspace::exe("expected it to mark its install as used")?;
     let Some(install) = exe.parent().and_then(Path::parent) else {
@@ -283,7 +256,6 @@ fn mark_used() -> Result<(), String> {
     marked.context(install.display())
 }
 
-/// The whole seconds since the machine booted.
 pub(crate) fn up_seconds() -> Result<u64, String> {
     let uptime = fs::read_to_string(UPTIME).context(UPTIME)?;
     let seconds = uptime.split(['.', ' ']).next().unwrap_or_default();
@@ -300,7 +272,7 @@ fn health(home: &Path) -> Result<Health, String> {
     let up_seconds = up_seconds()?;
     let disks = crate::job::Volumes::discover(home)?.health_disks()?;
     let drain = crate::job::drain_status(&iam::JOB.settings)
-        .and_then(|status| status.drain)
+        .and_then(|status| status.drain.ok().flatten())
         .map(HealthDrain::from);
     Ok(Health {
         up_seconds,
@@ -309,9 +281,6 @@ fn health(home: &Path) -> Result<Health, String> {
     })
 }
 
-/// The listing of the runs below `home` that `request` asks for, as
-/// [`progress::listing::listed_in`] makes it, at this machine's time, with the jobs yet to start a
-/// run.
 fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
     let ListRequest {
         prefixes,
@@ -326,7 +295,6 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
         progress::listing::listed_in(&runs, false, prefixes, since, now, at)?;
     unstarted(home, prefixes, since, now, at, &mut listing)?;
     let jobs = home.join(JOBS);
-    // A run whose member can't be read is left out, as one whose record can't be read is.
     listing.runs.retain(|id, entry| {
         let Entry::Row(row) = entry else {
             return true;
@@ -349,9 +317,6 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
     Ok(Listed { listing, unlisted })
 }
 
-/// Adds to `listing` each job in `home`'s `JOBS` whose id starts with one of `prefixes`, or each
-/// with none, that `listing` doesn't hold as a run or as older: `building`, or `unstarted` once
-/// its unit has ended, but only named as older if its log is from before `since`.
 fn unstarted(
     home: &Path,
     prefixes: &[String],
@@ -362,8 +327,6 @@ fn unstarted(
 ) -> Result<(), String> {
     let jobs = home.join(JOBS);
     for id in jobs::ids(&jobs)? {
-        // A run whose directory is made, or whose record is written, after `listed_in` read the
-        // runs is not in `listing` yet, and its job is its row, so that no job drops out.
         if !progress::listing::picked(prefixes, &id) || listing.runs.contains_key(&id) {
             continue;
         }
@@ -384,7 +347,6 @@ fn exists(path: &Path) -> Result<bool, String> {
     path.try_exists().context(path.display())
 }
 
-/// Whether `log`, a job's, was written since `since`, or is missing.
 fn logged_since(log: &Path, since: Option<UnixTime>) -> Result<bool, String> {
     let Some(since) = since else {
         return Ok(true);

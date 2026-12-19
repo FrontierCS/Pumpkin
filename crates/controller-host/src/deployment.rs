@@ -39,19 +39,13 @@ use voice::{Exit, say};
 
 use crate::job::{self, Deployment, Source, Taken};
 
-/// How a job's messages name the settings, in a problem that names them already.
 const NAMED: &str = "they";
 
-/// The address that the check's configuration gives the gateway and Modal's `dials_from`, in
-/// place of the controller's, which only a job on it reads: the first of TEST-NET-1, which RFC
-/// 5737 keeps for documentation.
 const STAND_IN: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
 mod instance;
 mod simulation;
 
-/// Checks the deployment whose settings are SSM parameter `settings`, says each problem, and
-/// returns [`Exit::Failure`] if there is any, [`Exit::Success`] otherwise.
 pub fn check(settings: &ParameterArn) -> Result<Exit, String> {
     let cli = Cli::connect(settings.region().clone())?;
     let mut found = Found::default();
@@ -96,7 +90,6 @@ pub fn check(settings: &ParameterArn) -> Result<Exit, String> {
     if let Some(config) = &config {
         providers(config, &mut filling, &mut found.problems);
     }
-    // The roles that the providers' settings and templates name, as their reads fill them.
     let roles = [
         (Principal::Timer, &ec2::iam::TIMER_ROLE),
         (Principal::Sandbox, &ec2::iam::SANDBOX_ROLE),
@@ -121,9 +114,6 @@ pub fn check(settings: &ParameterArn) -> Result<Exit, String> {
     })
 }
 
-/// What IAM must allow the controller's role: Modal's ECR repository only if `config` names a
-/// Modal provider backed by ECR, and the ECR build cache repository only if an ECR registry
-/// declares `cache`.
 fn controller_allows(config: Option<&Config>) -> Vec<&'static Allow> {
     let providers = config
         .into_iter()
@@ -150,8 +140,6 @@ fn controller_allows(config: Option<&Config>) -> Vec<&'static Allow> {
     iam::controller(runs_modal, uses_cache)
 }
 
-/// Fills in `filling` the placeholders of the policies of the providers of `config`, each problem
-/// of a read in `problems`.
 fn providers(config: &Config, filling: &mut Filling, problems: &mut Vec<Problem>) {
     let Execution::Remote { providers, .. } = &config.execution else {
         return;
@@ -185,23 +173,18 @@ fn providers(config: &Config, filling: &mut Filling, problems: &mut Vec<Problem>
     }
 }
 
-/// What the checks found: the problems, and what they left unchecked, which fails nothing.
 #[derive(Default)]
 struct Found {
     problems: Vec<Problem>,
     unchecked: Vec<Problem>,
 }
 
-/// The settings, as a job reads them, but with a stand-in for what the controller and the client
-/// give a job, and their `[deployment]`, each if it parses.
 #[derive(Default)]
 struct Read {
     config: Option<Config>,
     deployment: Option<Deployment>,
 }
 
-/// The settings that are SSM parameter `settings`, as [`Read`] holds them, with each problem in
-/// `problems`.
 fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read {
     let resource = format!("settings {settings}");
     let mut problem = |wrong: String| problems.push(Problem::new(&resource, wrong));
@@ -217,17 +200,18 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
     else {
         return Read::default();
     };
-    let deployment = job::deployment(&mut tables.clone(), NAMED).map(|(_, deployment)| deployment);
-    // A drain is the admin's own, and each job that it refuses says so.
-    let taken = deployment.and_then(|deployment| Ok((deployment, job::take(&mut tables, NAMED)?)));
-    let (deployment, Taken { version, drain: _ }) = match taken {
+    let envelopes = job::EC2;
+    let deployment = job::deployment(&mut tables.clone(), NAMED, envelopes);
+    let deployment = deployment.map(|(_, deployment)| deployment);
+    let taken = deployment
+        .and_then(|deployment| Ok((deployment, job::take(&mut tables, NAMED, envelopes)?)));
+    let (deployment, Taken { envelope, drain: _ }) = match taken {
         Ok(taken) => taken,
         Err(error) => {
             problem(error);
             return Read::default();
         }
     };
-    // A Modal provider's job the client completes.
     let modal = job::names_kind(&tables, "modal").then(|| {
         toml::Table::from_iter([
             ("profile".to_owned(), "check".into()),
@@ -239,13 +223,12 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
     let configured = job::configuration(
         tables,
         NAMED,
-        version,
+        envelope,
         Some(STAND_IN),
         modal.as_ref(),
         upstreams,
     );
     let config = match configured {
-        // Its errors name the path, which is the settings' ARN here.
         Ok(text) => config::parse(Path::new(settings.as_str()), &text)
             .map_err(|error| problems.push(Problem::new("settings", error)))
             .ok(),
@@ -260,7 +243,6 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
     }
 }
 
-/// Checks that the members' list of controller `name`, SSM parameter `members`, parses.
 fn members(members: &ParameterArn, name: &Name, problems: &mut Vec<Problem>) {
     let resource = format!("members {members}");
     let list = Cli::connect(members.region().clone())
@@ -287,16 +269,11 @@ fn members(members: &ParameterArn, name: &Name, problems: &mut Vec<Problem>) {
     }
 }
 
-/// What the check of the controller found of its instance that the other checks read.
 struct Controller {
-    /// Its instance's ID.
     id: String,
-    /// The ARN of its role, if IAM describes it.
     role: Option<String>,
 }
 
-/// Checks controller `name`'s instance in `region`, as its tag finds it, as
-/// [`Described::problems`] decides. Returns what the other checks read of it, if there is one.
 fn controller(cli: &Cli, region: &Region, name: &Name, found: &mut Found) -> Option<Controller> {
     let instance = match tagged(cli, region, name) {
         Ok(instance) => instance,
@@ -306,7 +283,6 @@ fn controller(cli: &Cli, region: &Region, name: &Name, found: &mut Found) -> Opt
         }
     };
     let profile = (instance.iam_instance_profile.as_ref()).map(|ProfileNamed { arn }| {
-        // Of an ARN, the name follows the path.
         let name = arn.rsplit_once('/').map_or(arn.as_str(), |(_, name)| name);
         cli.instance_profile(&CHECK.profile, name)
     });
@@ -319,7 +295,6 @@ fn controller(cli: &Cli, region: &Region, name: &Name, found: &mut Found) -> Opt
     Some(Controller { id, role })
 }
 
-/// The one live instance in `region` that carries controller `name`'s tag.
 fn tagged(cli: &Cli, region: &Region, name: &Name) -> Result<Instance, Problem> {
     let resource = format!("controller `{name}`");
     let filter = controller_instances::tagged(name.as_str());
