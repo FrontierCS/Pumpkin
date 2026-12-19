@@ -1,15 +1,18 @@
 use std::fmt;
 
+use controller_protocol::link::HealthDrain;
 use serde::{Deserialize, Serialize};
 
+use super::Deployment;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Version {
-    pub(crate) major: u32,
-    pub(crate) minor: u32,
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
 }
 
 impl Version {
-    pub(crate) const fn later(self, than: Self) -> bool {
+    pub const fn later(self, than: Self) -> bool {
         self.major > than.major || (self.major == than.major && self.minor > than.minor)
     }
 }
@@ -21,27 +24,27 @@ impl fmt::Display for Version {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Envelopes {
-    pub(crate) deployment: &'static str,
-    pub(crate) oldest: Version,
-    pub(crate) newest: Version,
-    pub(crate) update: &'static str,
+pub struct Envelopes {
+    pub deployment: &'static str,
+    pub oldest: Version,
+    pub newest: Version,
+    pub update: &'static str,
 }
 
 impl Envelopes {
-    const fn one_major(self) -> bool {
+    pub const fn one_major(self) -> bool {
         self.oldest.major == self.newest.major && !self.oldest.later(self.newest)
     }
 }
 
-pub(crate) const EC2: Envelopes = Envelopes {
+pub const EC2: Envelopes = Envelopes {
     deployment: "deploy/aws",
     oldest: Version { major: 2, minor: 0 },
     newest: Version { major: 2, minor: 0 },
     update: "the controller's admin applies this release's deploy/aws, which writes them",
 };
 
-pub(crate) const CONTAINERD: Envelopes = Envelopes {
+pub const CONTAINERD: Envelopes = Envelopes {
     deployment: "deploy/containerd",
     oldest: Version { major: 3, minor: 0 },
     newest: Version { major: 3, minor: 0 },
@@ -51,16 +54,16 @@ pub(crate) const CONTAINERD: Envelopes = Envelopes {
 
 const _: () = assert!(EC2.one_major() && CONTAINERD.one_major());
 
-pub(crate) const DEPLOYMENT: &str = "deployment";
+const DEPLOYMENT: &str = "deployment";
 
 const MAX_DRAIN_REASON_CHARS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String")]
-pub(crate) struct DrainReason(String);
+pub struct DrainReason(String);
 
 impl DrainReason {
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -91,13 +94,21 @@ impl TryFrom<String> for DrainReason {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Drain {
+pub struct Drain {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) reason: Option<DrainReason>,
+    pub reason: Option<DrainReason>,
+}
+
+impl From<Drain> for HealthDrain {
+    fn from(drain: Drain) -> Self {
+        Self {
+            reason: drain.reason.map(|reason| reason.as_str().to_owned()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Envelope {
+pub enum Envelope {
     Known(Version),
     Later { version: Version, newest: Version },
 }
@@ -111,12 +122,12 @@ impl fmt::Display for Envelope {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Taken {
-    pub(crate) envelope: Envelope,
-    pub(crate) drain: Option<Drain>,
+pub struct Taken {
+    pub envelope: Envelope,
+    pub drain: Option<Drain>,
 }
 
-pub(crate) fn take(
+pub fn take(
     settings: &mut toml::Table,
     named: &str,
     envelopes: Envelopes,
@@ -137,14 +148,34 @@ pub(crate) fn take(
     Ok(Taken { envelope, drain })
 }
 
-pub(crate) fn no_deployment(named: &str, envelopes: Envelopes) -> String {
+pub fn deployment(
+    settings: &mut toml::Table,
+    named: &str,
+    envelopes: Envelopes,
+) -> Result<(Envelope, Deployment), String> {
+    let envelope = envelope(settings, named, envelopes)?;
+    let Some(deployment) = settings.remove(DEPLOYMENT) else {
+        return Err(no_deployment(named, envelopes));
+    };
+    let deployment = deployment.try_into().map_err(|error: toml::de::Error| {
+        let error = error.to_string();
+        format!(
+            "{named} hold a `[deployment]` that is refused: {}: {}",
+            error.trim_end(),
+            envelopes.update
+        )
+    })?;
+    Ok((envelope, deployment))
+}
+
+fn no_deployment(named: &str, envelopes: Envelopes) -> String {
     format!("{named} hold no `[deployment]`: {}", envelopes.update)
 }
 
 // A drain takes no new job and leaves those that run to end. Buildkite's agent stops gracefully
 // this way:
 // https://github.com/buildkite/agent/blob/13f7c6aba3164116caab64a84332676403d724a4/agent/agent_worker.go#L424-L428
-pub(crate) fn drained(named: &str, drain: &Drain) -> String {
+pub fn drained(named: &str, drain: &Drain) -> String {
     let why = drain
         .reason
         .as_ref()
@@ -156,7 +187,7 @@ pub(crate) fn drained(named: &str, drain: &Drain) -> String {
     )
 }
 
-pub(crate) fn envelope(
+fn envelope(
     settings: &mut toml::Table,
     named: &str,
     envelopes: Envelopes,

@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use aws::ParameterArn;
+use host::Source;
+use host::settings::{CONTAINERD, EC2, Envelopes};
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
-
-use crate::job::{CONTAINERD, EC2, Envelopes, Source};
 
 const DIR: &str = "/etc/pumpkin";
 
@@ -165,7 +165,7 @@ pub(crate) fn target_if_present() -> Result<Option<Target>, String> {
 
 pub(super) fn write(target: &Target) -> Result<bool, String> {
     let path = Path::new(FILE);
-    super::searchable(Path::new(DIR))?;
+    host::searchable(Path::new(DIR))?;
     let file = match target {
         Target::Ec2 { settings } => HostFile {
             target: Some(Kind::Ec2),

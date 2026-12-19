@@ -18,6 +18,7 @@ controller-protocol = { path = "../controller-protocol" }
 ec2 = { path = "../../providers/ec2" }
 embedded = { path = "../embedded" }
 engine = { path = "../engine" }
+host = { path = "../host" }
 iam = { path = "../iam" }
 install = { path = "../install" }
 jobs = { path = "../jobs" }

@@ -4,15 +4,10 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use host::{ReleasePin, settings};
 use test_support::TestDir;
 
 const OWN: &str = "pumpkin";
-
-#[path = "../../src/job/settings/envelope.rs"]
-mod envelope;
-
-#[path = "../../src/host/release/pin.rs"]
-mod pin;
 
 #[path = "../../src/host/release/layout.rs"]
 mod layout;
@@ -42,12 +37,12 @@ fn settings_name_the_containerd_daemon_in_its_provider() {
 
 #[test]
 fn settings_envelope_and_drain() {
-    assert_eq!(envelope::EC2.oldest.to_string(), "2.0");
-    assert_eq!(envelope::EC2.newest.to_string(), "2.0");
+    assert_eq!(settings::EC2.oldest.to_string(), "2.0");
+    assert_eq!(settings::EC2.newest.to_string(), "2.0");
 
     let parse = |text: &str| {
         let mut table: toml::Table = toml::from_str(text).unwrap();
-        envelope::take(&mut table, "settings", envelope::EC2)
+        settings::take(&mut table, "settings", settings::EC2)
     };
 
     let active = parse("envelope = \"2.0\"\n[deployment]\nname = \"a\"\n").unwrap();
@@ -55,7 +50,7 @@ fn settings_envelope_and_drain() {
     assert_eq!(active.drain, None);
 
     let bare_drain = parse("envelope = \"2.0\"\ndrain = {}\n[deployment]\nname = \"a\"\n").unwrap();
-    assert_eq!(bare_drain.drain, Some(envelope::Drain { reason: None }));
+    assert_eq!(bare_drain.drain, Some(settings::Drain { reason: None }));
 
     let with_reason = parse(
         "envelope = \"2.0\"\ndrain = { reason = \"  host upgrade  \" }\n\
@@ -67,7 +62,7 @@ fn settings_envelope_and_drain() {
             .drain
             .as_ref()
             .and_then(|d| d.reason.as_ref())
-            .map(envelope::DrainReason::as_str),
+            .map(settings::DrainReason::as_str),
         Some("host upgrade")
     );
 
@@ -78,7 +73,7 @@ fn settings_envelope_and_drain() {
     .unwrap();
     assert!(matches!(
         future_minor.envelope,
-        envelope::Envelope::Later { version, newest }
+        settings::Envelope::Later { version, newest }
             if version.to_string() == "2.1" && newest.to_string() == "2.0"
     ));
     assert_eq!(
@@ -86,7 +81,7 @@ fn settings_envelope_and_drain() {
             .drain
             .as_ref()
             .and_then(|d| d.reason.as_ref())
-            .map(envelope::DrainReason::as_str),
+            .map(settings::DrainReason::as_str),
         Some("planned maintenance")
     );
 
@@ -107,11 +102,11 @@ fn settings_envelope_and_drain() {
         assert!(parse(bad).is_err(), "expected `{bad}` to be rejected");
     }
 
-    let without_reason = envelope::drained("settings", &envelope::Drain::default());
+    let without_reason = settings::drained("settings", &settings::Drain::default());
     assert!(without_reason.contains("settings hold `drain`:"));
     assert!(without_reason.contains("removed `drain`"));
     let reason_drain = with_reason.drain.unwrap();
-    let with_reason_msg = envelope::drained("settings", &reason_drain);
+    let with_reason_msg = settings::drained("settings", &reason_drain);
     assert!(with_reason_msg.contains("settings hold `drain` (host upgrade):"));
 }
 
@@ -120,20 +115,20 @@ fn each_deployment_versions_its_settings() {
     let taken = |envelope: &str, envelopes| {
         let text = format!("envelope = \"{envelope}\"\n[deployment]\nname = \"a\"\n");
         let mut table: toml::Table = toml::from_str(&text).unwrap();
-        envelope::take(&mut table, "the settings", envelopes).map(|taken| taken.envelope)
+        settings::take(&mut table, "the settings", envelopes).map(|taken| taken.envelope)
     };
     assert_eq!(
-        taken("3.0", envelope::CONTAINERD).unwrap().to_string(),
+        taken("3.0", settings::CONTAINERD).unwrap().to_string(),
         "3.0"
     );
     assert_eq!(
-        taken("3.0", envelope::EC2).unwrap_err(),
+        taken("3.0", settings::EC2).unwrap_err(),
         "the settings are of deploy/aws's envelope 3.0, a major that this release, which takes \
          2.x from 2.0, doesn't know: raise `.pumpkinversion`, or run the `pumpkin-admin`, of a \
          release that takes 3.x"
     );
     assert_eq!(
-        taken("2.0", envelope::CONTAINERD).unwrap_err(),
+        taken("2.0", settings::CONTAINERD).unwrap_err(),
         "the settings are of deploy/containerd's envelope 2.0, older than this release takes, \
          3.x from 3.0: the controller's admin upgrades the controller to this release, settings \
          and all, as deploy/containerd's README says; until then, a member may keep a \
@@ -144,18 +139,15 @@ fn each_deployment_versions_its_settings() {
 #[test]
 fn release_pin_parsing() {
     let line = format!("v0.5.0-rc.1 {VALID_COMMIT} {VALID_SHA}");
-    let pin = pin::ReleasePin::parse(&line).unwrap();
+    let pin = ReleasePin::try_from(line.clone()).unwrap();
     assert_eq!(pin.tag(), "v0.5.0-rc.1");
     assert_eq!(pin.commit(), VALID_COMMIT);
     assert_eq!(pin.sha256().hex(), VALID_SHA);
     assert_eq!(pin.to_string(), line);
-    assert_eq!(
-        pin::ReleasePin::parse_file(&format!("{line}\n")).unwrap(),
-        pin
-    );
+    assert_eq!(ReleasePin::parse_file(&format!("{line}\n")).unwrap(), pin);
 
     let table: toml::Table = toml::from_str(&format!("release = \"{line}\"\n")).unwrap();
-    let deserialized: pin::ReleasePin = table["release"].clone().try_into().unwrap();
+    let deserialized: ReleasePin = table["release"].clone().try_into().unwrap();
     assert_eq!(deserialized, pin);
 
     for bad in [
@@ -170,7 +162,7 @@ fn release_pin_parsing() {
         &format!("v0.5.0 {VALID_COMMIT} short"),
     ] {
         assert!(
-            pin::ReleasePin::parse(bad).is_err(),
+            ReleasePin::try_from(bad.to_owned()).is_err(),
             "expected `{bad}` to be rejected"
         );
     }

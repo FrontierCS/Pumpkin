@@ -1,6 +1,3 @@
-//! Filesystem operations for versioned releases: atomic symlink convergence, active-release
-//! discovery, and keep-N pruning.
-
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -9,11 +6,9 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Component, Path};
 use std::time::SystemTime;
 
+use host::valid_tag;
 use stdx::Context as _;
 
-use super::pin::valid_tag;
-
-/// Most-recently-used release directories kept alongside protected active releases.
 pub(crate) const KEEP_RELEASES: usize = 3;
 
 pub(crate) const STAGE_PREFIX: &str = ".stage.";
