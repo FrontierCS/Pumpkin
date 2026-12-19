@@ -1,5 +1,3 @@
-//! Lists active controller jobs (`pumpkin-admin active [--wait]`).
-
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::os::unix::process::CommandExt as _;
@@ -110,7 +108,10 @@ fn wait_until_empty(passwd: &UserPasswd) -> Result<Exit, String> {
         if previous.is_none()
             && matches!(
                 crate::job::drain_status(&iam::HOST.settings),
-                Some(DrainStatus { drain: None, .. })
+                Some(DrainStatus {
+                    drain: Ok(None),
+                    ..
+                })
             )
         {
             say(

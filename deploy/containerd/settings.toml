@@ -1,4 +1,4 @@
-envelope = "2.0"
+envelope = "3.0"
 
 [deployment]
 name = "lab"
@@ -7,8 +7,6 @@ members = "/etc/pumpkin/conf/members"
 [buildkit]
 host = "unix:///run/buildkit/buildkitd.sock"
 
-[containerd]
+[providers.local.containerd]
 socket = "/run/containerd/containerd.sock"
 namespace = "pumpkin"
-
-[providers.local.containerd]

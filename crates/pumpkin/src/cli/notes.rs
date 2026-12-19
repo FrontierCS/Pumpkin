@@ -1,8 +1,3 @@
-//! What ends each command's help, below its options. [`NOTES`] lists the examples, the exit
-//! statuses and a line or two more of each of `pumpkin`'s commands, and [`ADMIN`] those of
-//! `pumpkin-admin`'s. [`section`] lays out each list as clap lays out its own, in clap's styles.
-//! The module also holds the topics that `pumpkin help` prints.
-
 use std::ffi::OsString;
 use std::iter;
 
@@ -13,31 +8,20 @@ use voice::Exit;
 
 use super::{HEADER, LITERAL, Program};
 
-/// What ends the help of the command that `command` names, the words after the program's name,
-/// or of the program itself, if there are none.
 pub(super) struct Notes {
     pub(super) command: &'static [&'static str],
     examples: &'static [Example],
     statuses: &'static [Status],
-    /// The paragraphs that end the help, as [`paragraphs`] reads them, or nothing.
     more: &'static str,
 }
 
-/// A command line that the help shows as a person types it in a shell. The program parses the
-/// part that it gets.
 pub(super) struct Example {
-    /// What the shell runs before the program, such as `cd <dir> && `, or nothing.
     before: &'static str,
-    /// The program's name and its arguments. A space or a line break comes between two arguments,
-    /// and the help breaks the line at a line break. The line holds no syntax of the shell but a
-    /// glob, which is checked as written.
     line: &'static str,
-    /// What the shell does with the program's output, such as ` > outcome.json`, or nothing.
     after: &'static str,
     about: &'static str,
 }
 
-// An example that is the program's command line alone.
 const ALONE: Example = Example {
     before: "",
     line: "",
@@ -45,18 +29,13 @@ const ALONE: Example = Example {
     about: "",
 };
 
-// The characters of the shell's syntax that `line` holds none of, so that shell text can't slip
-// into the part that the check parses.
 const SHELL: [char; 9] = ['>', '<', '|', '&', ';', '$', '`', '\'', '"'];
 
-/// An exit status of a command, with what it means for that command.
 pub(super) struct Status {
     exit: Exit,
     about: &'static str,
 }
 
-// The statuses that both programs share, which each program's own help lists. A command's help
-// lists the others.
 const SUCCESS: Status = Status {
     exit: Exit::Success,
     about: "Success.",
@@ -414,7 +393,6 @@ pub(super) const ADMIN: &[Notes] = &[
 ];
 
 impl Notes {
-    /// The text that ends the command's help, its sections apart by a blank line.
     pub(super) fn render(&self) -> String {
         let Self {
             command: _,
@@ -448,7 +426,6 @@ impl Notes {
     }
 }
 
-/// The section of `statuses`, or nothing without one.
 fn statuses_section(statuses: &[Status]) -> String {
     let codes: Vec<String> = (statuses.iter())
         .map(|Status { exit, about: _ }| exit.code().to_string())
@@ -459,8 +436,6 @@ fn statuses_section(statuses: &[Status]) -> String {
     section("Exit status", &rows, Layout::Columns)
 }
 
-/// Asserts that each program's `parse` takes each of its examples' lines, and that a help lists
-/// each exit status.
 pub(super) fn check() {
     for program in Program::ALL {
         for notes in program.notes() {
@@ -487,7 +462,6 @@ pub(super) fn check() {
     }
 }
 
-/// Why `example`, of the entry `notes` of `program`, can't be shown, or nothing if it can.
 fn refused(program: Program, notes: &Notes, example: &Example) -> Option<String> {
     let Example {
         before,
@@ -519,10 +493,6 @@ fn refused(program: Program, notes: &Notes, example: &Example) -> Option<String>
     }
 }
 
-/// How a section lays out its rows. `Columns` lays them out as clap lays out its commands. Each
-/// row's text is in a column after the longest literal. `NextLine` lays them out as clap's long
-/// help lays out its arguments. Each row's text is on the line below its literal, and a blank line
-/// comes between two rows.
 #[derive(Clone, Copy)]
 pub(super) enum Layout {
     Columns,
@@ -558,8 +528,6 @@ pub(super) fn section(heading: &str, rows: &[(&str, &str)], layout: Layout) -> S
                         format!("{LITERAL}{line}{LITERAL:#}")
                     })
                     .collect();
-                // A line that goes on below ends in ` \`, as in a shell, and the next is indented
-                // further.
                 let literal = lines.join(&format!(" \\\n{TAB}{TAB}"));
                 let indent = format!("{TAB}{NEXT_LINE_INDENT}");
                 let about = wrapped(about, WIDTH - indent.len()).join(&format!("\n{indent}"));
@@ -574,20 +542,13 @@ pub(super) fn section(heading: &str, rows: &[(&str, &str)], layout: Layout) -> S
     format!("{HEADER}{heading}:{HEADER:#}\n{}", rows.join(between))
 }
 
-/// The row of `literal` at `indent`, as [`Layout::Columns`] lays it out. `about` starts a tab past
-/// the end of a literal `longest` columns wide.
 fn aligned(indent: &str, literal: &str, longest: usize, about: &str) -> String {
-    // The padding is unstyled, as in clap's list.
     let pad = " ".repeat(longest - width(literal));
     let column = " ".repeat(indent.len() + longest + TAB.len());
     let about = wrapped(about, WIDTH - column.len()).join(&format!("\n{column}"));
     format!("{indent}{LITERAL}{literal}{LITERAL:#}{pad}{TAB}{about}")
 }
 
-/// The paragraphs of `text`, apart by a blank line. Blank lines separate them in `text`. A
-/// paragraph whose every line starts with four spaces is literal, such as code. It keeps its lines,
-/// and each starts with a tab in place of the four spaces. Any other paragraph is wrapped to 80
-/// columns, but for a word that is longer.
 fn paragraphs(text: &str) -> String {
     // As ripgrep lays out a flag's long help:
     // https://github.com/BurntSushi/ripgrep/blob/91f5d22ef48bde459d90a8c7dbeab416e97d0f2b/crates/core/flags/doc/help.rs#L186-L207
@@ -620,7 +581,6 @@ fn assert_fits(line: &str, room: usize) {
     );
 }
 
-/// The words of `text` in lines of at most `width` columns, each longer word on a line of its own.
 fn wrapped(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
@@ -639,7 +599,6 @@ fn width(text: &str) -> usize {
     text.chars().count()
 }
 
-/// A part of a topic: the paragraphs of `text`, then the `rows` that its last paragraph introduces.
 pub(super) struct Part {
     text: &'static str,
     rows: &'static [Row],
@@ -651,9 +610,6 @@ struct Row {
     keys: &'static [(&'static str, &'static str)],
 }
 
-/// The text of the topic that `parts` make. Each row is laid out as a row of [`Layout::Columns`],
-/// and its keys a tab further in. Each row's text starts a tab past the end of the topic's longest
-/// literal, counted from where the row's own literal starts.
 pub(super) fn topic(parts: &[Part]) -> String {
     let literals = (parts.iter().flat_map(|part| part.rows)).flat_map(|row| {
         let keys = row.keys.iter().map(|(key, _)| key);

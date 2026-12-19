@@ -1,5 +1,3 @@
-//! Tracking and removing unknown TOML keys during configuration parsing.
-
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -8,26 +6,25 @@ use stdx::Context;
 
 use super::Tables;
 
-// A step from a value into one it holds. It goes by a table's key, by an array's index, or into the
-// value of an enum's variant. An enum's variant is its table's one key.
 pub(super) enum Step {
     Key(String),
     Index(usize),
     Variant,
 }
 
-/// Fails if `unknown` names any key, naming `path` and each key. `unknown` holds the keys that no
-/// table of the configuration `text` takes.
 pub(super) fn known(path: &Path, text: &str, unknown: &[Vec<Step>]) -> Result<(), String> {
     if unknown.is_empty() {
         return Ok(());
     }
     let document = toml::from_str(text).map_err(|error| error.to_string().trim_end().to_owned());
     let mut document = document.context(path.display())?;
-    if let toml::Value::Table(tables) = &document
-        && let Some(single) = tables.get("controller")
-    {
-        return Err(format!("{}: {}", path.display(), single_controller(single)));
+    if let toml::Value::Table(tables) = &document {
+        if let Some(single) = tables.get("controller") {
+            return Err(format!("{}: {}", path.display(), single_controller(single)));
+        }
+        if let Some(moved) = containerd_moved(tables) {
+            return Err(format!("{}: {moved}", path.display()));
+        }
     }
     let names = removed(&mut document, unknown);
     let them = if names.len() == 1 { "it" } else { "them" };
@@ -39,15 +36,12 @@ pub(super) fn known(path: &Path, text: &str, unknown: &[Vec<Step>]) -> Result<()
     ))
 }
 
-/// Removes from `tables` each key that no table of a configuration takes, and returns their names.
-///
-/// The names are as `removed` gives them. Fails if `tables` isn't a configuration once they are
-/// gone. The error says where as `toml` does: by the keys that lead there, without an enum's
-/// variant, such as a provider's kind.
 pub fn remove_unknown(tables: &mut toml::Table) -> Result<Vec<String>, String> {
-    // `toml` puts the keys on a line of their own, and ends with a newline.
     let shown = |error: toml::de::Error| error.to_string().trim_end().replace('\n', " ");
     let (_, unknown) = self::tables(tables.clone()).map_err(shown)?;
+    if let Some(moved) = containerd_moved(tables) {
+        return Err(moved);
+    }
     let mut document = toml::Value::Table(std::mem::take(tables));
     let names = removed(&mut document, &unknown);
     let toml::Value::Table(document) = document else {
@@ -57,7 +51,6 @@ pub fn remove_unknown(tables: &mut toml::Table) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The edit that a configuration with `[controller]`, the table `single`, needs.
 fn single_controller(single: &toml::Value) -> String {
     let name = single.get("name").and_then(toml::Value::as_str);
     let name = name.filter(|name| super::controller::Name::try_from((*name).to_owned()).is_ok());
@@ -69,8 +62,23 @@ fn single_controller(single: &toml::Value) -> String {
     )
 }
 
-/// The tables of the configuration that `deserializer` reads, and each key in it that no table
-/// takes, as the steps that lead to it from the top.
+fn containerd_moved(tables: &toml::Table) -> Option<String> {
+    tables.get("containerd")?;
+    let providers = tables.get("providers").and_then(toml::Value::as_table);
+    let local = (providers.into_iter().flatten())
+        .filter(|(_, kinds)| kinds.get("containerd").is_some())
+        .map(|(name, _)| name.as_str());
+    let name = match local.collect::<Vec<&str>>().as_slice() {
+        [name] => (*name).to_owned(),
+        _ => "<name>".to_owned(),
+    };
+    Some(format!(
+        "the containerd daemon's `socket` and `namespace` belong in \
+         `[providers.{name}.containerd]`, not `[containerd]`: move them there, and remove \
+         `[containerd]`"
+    ))
+}
+
 pub(super) fn tables<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<(Tables, Vec<Vec<Step>>), D::Error> {
@@ -106,9 +114,6 @@ pub(super) fn tables<'de, D: Deserializer<'de>>(
     Ok((tables, unknown))
 }
 
-/// Removes from `document` each key that `unknown` leads to, as [`tables`] found them there.
-/// Returns their names, each set as code. A name joins the keys from the top by `.`, with an
-/// array's index in `[]`.
 fn removed(document: &mut toml::Value, unknown: &[Vec<Step>]) -> Vec<String> {
     let mut names = Vec::new();
     for steps in unknown {

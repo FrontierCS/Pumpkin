@@ -1,5 +1,3 @@
-//! `reap`: what it removes of the runs that have ended, or are lost, and what it leaves.
-
 use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
@@ -9,35 +7,26 @@ use expect_test::expect;
 use serde_json::{Value, json};
 
 use super::{
-    BUILDKIT, EC2, LOCAL, Scratch, Step, check, containerd_table, ec2_report, invocation,
-    lock_driver, modal_report, poll, ran, report, returned, write_containerd_record, write_record,
+    BUILDKIT, EC2, Scratch, Step, check, containerd_table, ec2_report, invocation, lock_driver,
+    modal_report, poll, ran, report, returned, write_containerd_record, write_record,
 };
 
-/// A lost run, whose turn the test holds as the first reap begins.
 const TURN: &str = "20261108-115900-0a000000";
 
-/// A lost run, which left its socket directory.
 const LOST: &str = "20261108-120000-0a000001";
 
-/// A lost run, which left nothing else.
 const BARE: &str = "20261108-120100-0a000002";
 
-/// A run that finished, and left nothing.
 const FINISHED: &str = "20261108-120200-0a000003";
 
-/// A run whose `outcome.json` is not JSON.
 const DAMAGED: &str = "20261108-120210-0a00000e";
 
-/// A live run, whose lock the test holds.
 const LIVE: &str = "20261108-120300-0a000004";
 
-/// A record that holds no `driver.pid`.
 const UNLOCKED: &str = "20261108-120400-0a000005";
 
-/// A failed run whose containerd provider cannot be reached.
 const UNREACHED: &str = "20261108-120500-0a000006";
 
-/// A lost record whose name is no run tag.
 const BAD_NAME: &str = "20261108-lost name";
 
 #[test]
@@ -165,7 +154,6 @@ fn reaps() {
     );
 }
 
-/// A provider `aws` of kind Modal.
 const MODAL: &str = r#"[registries.files]
 address = "registry.example"
 [providers.aws.modal]
@@ -175,23 +163,16 @@ images = {registry = "files", repository = "pumpkin/roles"}
 classes = { box = {cpu_millis = 1000, memory_bytes = 1073741824, startup_seconds = 10} }
 "#;
 
-/// A finished run on `aws`, whose credentials now reach another AWS account.
 const MOVED: &str = "20261108-120600-0a000007";
 
-/// A finished run on `aws`, whose profile now reaches another Modal workspace.
 const RENAMED: &str = "20261108-120700-0a000008";
 
-/// A finished run on `aws`, whose Modal environment was replaced by one of the same name.
 const REPLACED: &str = "20261108-121000-0a00000b";
 
-/// A finished run on `aws`, whose instance timers are in another EC2 scheduler group.
 const REGROUPED: &str = "20261108-121300-0a00000f";
 
-/// A finished run on `aws`, which the configuration now names as the local containerd.
 const LOCALIZED: &str = "20261108-121400-0a000010";
 
-/// Writes a finished run `id` on provider `aws`, which ran with the configuration `config` in the
-/// scratch directory, reported `report`, and left the sandbox `sandbox`.
 fn write_cloud_record(scratch: &Scratch, id: &str, config: &str, report: &Value, sandbox: &str) {
     write_record(scratch, id, true, Some(returned(1.0)));
     let record =
@@ -216,16 +197,13 @@ fn a_provider_name_alone_cannot_authorize_cleanup() {
     let scratch = Scratch::new();
     scratch.write("ec2.toml", &format!("{BUILDKIT}\n{EC2}"));
     scratch.write("modal.toml", &format!("{BUILDKIT}\n{MODAL}"));
-    let socket = Path::new("/run/containerd/containerd.sock");
-    let local = containerd_table(socket, "pumpkin");
     scratch.write(
         "local.toml",
-        &format!("{BUILDKIT}\n{local}\n[providers.aws.containerd]\n"),
+        &format!("{BUILDKIT}\n[providers.aws.containerd]\n"),
     );
     stand_in_cloud_tools(&scratch);
     let aws = ec2_report("us-west-1", "123456789012", "pumpkin");
     let modal = modal_report("original", "main", "en-main");
-    // An older build's report, which names no runtime.
     let ambiguous = json!({"profile":"sim","account":"123456789012"});
     let cases = [
         (TURN, "ec2.toml", modal.clone()),
@@ -289,7 +267,6 @@ fn a_provider_name_alone_cannot_authorize_cleanup() {
     }
 }
 
-/// A finished run on `aws`, whose credentials reach the AWS account that it ran in.
 const MATCHED: &str = "20261108-121500-0a000011";
 
 #[test]
@@ -323,7 +300,6 @@ fn ec2_cleanup_goes_on_in_the_recorded_account() {
     .assert_eq(&calls);
 }
 
-/// A finished run on `aws`, in a Modal environment that the profile no longer defaults to.
 const PINNED: &str = "20261108-121200-0a00000d";
 
 #[test]
@@ -355,11 +331,6 @@ fn modal_cleanup_stays_in_the_recorded_environment() {
     .assert_eq(&calls);
 }
 
-/// Puts stand-ins for `aws` and Modal's helper in `bin`. The credentials reach AWS account
-/// 999999999999, where EC2 describes no instance. The profile reaches Modal workspace `team`.
-/// There the profile defaults to environment `main`, `work` keeps its ID, and every other name
-/// leads to a replacement. Each stand-in appends what it was asked to `bin/<name>.calls`: `aws`
-/// its arguments, and the helper the environment it was given and its request.
 fn stand_in_cloud_tools(scratch: &Scratch) {
     let aws = r#"#!/bin/sh
 printf '%s\n' "$*" >>"$0.calls"
@@ -389,37 +360,30 @@ case "$request" in
 esac
 "#;
     scratch.write_executable("bin/uv", uv.as_bytes());
-    // `pumpkin` looks for the helper beside itself, and `uv` stands in for running it.
     for helper in ["pumpkin-modal.py", "pumpkin-modal.py.lock"] {
         scratch.write(&format!(".pumpkin/bin/{helper}"), "");
     }
 }
 
-/// A lost run on `aws`, which left a sandbox there, and which `cancel` is asked to reap.
 const CANCELLED: &str = "20261108-120800-0a000009";
 
-/// A lost run on `aws`, whose configuration is gone.
 const UNCONFIGURED: &str = "20261108-120900-0a00000a";
 
-/// A lost run on `aws`, which the configuration that ran it no longer names.
 const UNNAMED: &str = "20261108-121100-0a00000c";
 
 #[test]
 fn reaps_providers() {
     let scratch = Scratch::new();
-    // No `aws` is on the `PATH`, so the provider `aws` can't be reached.
     let path = scratch.0.join("nowhere");
     let config = scratch.0.join("pumpkin.toml");
     scratch.write("pumpkin.toml", &format!("{BUILDKIT}\n{EC2}"));
     scratch.write(
         "bare.toml",
         &format!(
-            "{BUILDKIT}\n{}\n{LOCAL}",
+            "{BUILDKIT}\n{}",
             containerd_table(Path::new("/run/containerd/containerd.sock"), "pumpkin")
         ),
     );
-    // Each run's record, which names the configuration that ran it, and what its provider
-    // reported.
     let records = [
         (CANCELLED, config),
         (UNCONFIGURED, scratch.0.join("gone.toml")),
@@ -476,8 +440,6 @@ fn reaps_providers() {
     );
 }
 
-/// For each lock that process `pid` holds or waits for on the file `path`, as `/proc/locks` lists
-/// it, whether it waits.
 fn locks(pid: u32, path: &Path) -> Vec<bool> {
     let inode = format!(":{}", fs::metadata(path).unwrap().ino());
     let locks = fs::read_to_string("/proc/locks").unwrap();

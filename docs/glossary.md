@@ -68,7 +68,7 @@ The Starlark file of a [task](#task) that `pumpkin check` and `pumpkin run` take
 
 ### Envelope
 
-What a deployment makes for its [controller](#controller)'s jobs: their settings and, on AWS, what EC2 [sandboxes](#sandbox) need. The settings give its version, `envelope = "M.m"` ([versions](../deploy/aws/README.md#versions)).
+What a deployment makes for its [controller](#controller)'s jobs: their settings and, on AWS, what EC2 [sandboxes](#sandbox) need. The settings give its version, `envelope = "M.m"` ([versions on AWS](../deploy/aws/README.md#versions), [on containerd](../deploy/containerd/README.md#versions)).
 
 ### Event
 

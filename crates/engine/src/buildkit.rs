@@ -1,5 +1,3 @@
-//! Standalone BuildKit daemon backend for exporting images to local containerd or OCI registries.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
@@ -29,7 +27,6 @@ pub use inflight::{PendingBuild, TryStarted};
 
 const SANDBOXD_FORM: &str = "pumpkin-sandboxd/2";
 
-/// The local that the Dockerfile frontend reads the build context from.
 const CONTEXT_LOCAL: &str = "context";
 
 /// [RFC 2606](https://www.rfc-editor.org/rfc/rfc2606.html#section-2) non-routable domain prefix for
@@ -44,12 +41,10 @@ const WORKER_EXECUTOR_LABEL: &str = "org.mobyproject.buildkit.worker.executor";
 const WORKER_CONTAINERD_NAMESPACE_LABEL: &str =
     "org.mobyproject.buildkit.worker.containerd.namespace";
 
-/// Canonical containerd image name for a local build of `repository` and input `digest`.
 pub fn local_image_name(repository: &str, digest: &Tag) -> String {
     format!("{LOCAL_REGISTRY}/{repository}:{digest}")
 }
 
-/// A validated BuildKit daemon address: `unix://<absolute-path>` or `tcp://<host>:<port>`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum BuildKitHost {
@@ -109,21 +104,17 @@ impl TryFrom<String> for BuildKitHost {
     }
 }
 
-/// Configuration of a standalone BuildKit daemon (`[buildkit]`).
-// Without `deny_unknown_fields`, so a controller's settings may add keys in a later minor.
 #[derive(Clone, Debug, Deserialize)]
 pub struct BuildKitConfig {
     pub host: BuildKitHost,
 }
 
-/// An OCI registry and repository to export a built image to.
 #[derive(Clone, Debug)]
 pub struct RegistryTarget {
     pub registry: Registry,
     pub repository: RepositoryName,
 }
 
-/// One or more deduplicated OCI registry targets sharing one transport scheme.
 #[derive(Clone, Debug)]
 pub struct RegistryTargets {
     primary: RegistryTarget,
@@ -187,7 +178,6 @@ impl RegistryTargets {
     }
 }
 
-/// A standalone `buildkitd` daemon reached through `buildctl`.
 #[derive(Debug)]
 pub struct BuildKit {
     host: BuildKitHost,
@@ -207,7 +197,6 @@ pub(crate) struct LaunchSpec<'a> {
 }
 
 impl BuildKit {
-    /// Connects to the BuildKit daemon named by `config` and verifies that it is reachable.
     pub fn connect(config: BuildKitConfig, dir: &Path) -> Result<Self, String> {
         let host = config.host;
         let host_uri = host.to_string();
@@ -244,7 +233,6 @@ impl BuildKit {
         })
     }
 
-    /// Verifies that the daemon has a `[worker.containerd]` worker writing into `namespace`.
     pub fn check_containerd_worker(&self, namespace: &str) -> Result<(), String> {
         if self.containerd_namespaces.iter().any(|ns| ns == namespace) {
             return Ok(());
@@ -259,13 +247,12 @@ impl BuildKit {
         Err(format!(
             "the BuildKit daemon at `{}` uses containerd namespace(s) {} instead of \
              `{namespace}`: set `[worker.containerd] namespace = \"{namespace}\"` in \
-             `buildkitd.toml` or match `[containerd] namespace`",
+             `buildkitd.toml`, or name one of them in the containerd provider's `namespace`",
             self.host,
             self.containerd_namespaces.join(", ")
         ))
     }
 
-    /// Stages build contexts in `dir`, keeping them off the builder's own directory.
     #[must_use]
     pub fn with_staging_dir(mut self, dir: PathBuf) -> Self {
         self.staging = if dir == self.dir {
@@ -337,8 +324,6 @@ impl BuildKit {
         }]});
         fs::write(&policy, rules.to_string()).context(policy.display())?;
 
-        // Inherit the environment so credential helpers see cloud/SSL/proxy vars, while pointing
-        // `buildctl` explicitly at `host` and isolating registry auth to `docker_cfg`.
         let mut command = process::command("buildctl", Environment::Inherited);
         command
             .env("DOCKER_CONFIG", docker_cfg)
@@ -373,8 +358,6 @@ impl BuildKit {
         stdx::process::spawn_group(&mut command, Stdio::null(), file.into(), errors.into())
     }
 
-    /// Ensures an image holding `binaries` for [`Platform::sandboxd`] is present in `target`,
-    /// building and exporting it if absent.
     pub fn publish_sandboxd(
         &self,
         binaries: &[(&str, &Path)],
@@ -701,7 +684,6 @@ fn write_docker_config(
     Ok(())
 }
 
-/// Computes the deterministic OCI tag for a `sandboxd` image holding `binaries`.
 pub fn sandboxd_tag(binaries: &[(&str, &Path)]) -> Result<Tag, String> {
     let mut hasher = Sha256::new();
     hasher.update(SANDBOXD_FORM.as_bytes());

@@ -48,7 +48,7 @@ For a local run to survive logout, `containerd` and the driver must keep running
 
 ## Following and listing runs
 
-`wait`, `ls`, `cancel`, `view`, and `reap` take no `--config`. If the default configuration names a controller and `--runs` names no runs directory, they act on that controller, and start it if it is a stopped EC2 one. So for a local run, pass `--runs .pumpkin/runs`, as the commands below do. The commands `pumpkin` prints after a local run already include it. [Following controller runs](providers.md#following-controller-runs) covers a controller's runs.
+If the configuration, the default one or the one that `--config` names, names a controller and `--runs` names no runs directory, `wait`, `ls`, `cancel`, `view`, and `reap` act on that controller, and start it if it is a stopped EC2 one. So for a local run, pass `--runs .pumpkin/runs`, as the commands below do. The commands `pumpkin` prints after a local run already include it. [Following controller runs](providers.md#following-controller-runs) covers a controller's runs.
 
 - `pumpkin wait --runs .pumpkin/runs RUN_ID` follows a run until it ends and prints its summary. To start and follow a run in one command, use `pumpkin run task.star --wait`.
 - `pumpkin ls --runs .pumpkin/runs` lists live runs and recently ended ones, newest first.

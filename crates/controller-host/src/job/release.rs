@@ -10,17 +10,21 @@ use std::path::Path;
 
 use stdx::whole;
 
+use super::Envelopes;
+
 const RELEASE: &str = "release";
 
 const ENVELOPE: &str = "envelope";
 
-/// Names this build, and the envelopes that it takes, in the job's directory `job`.
-pub(super) fn write(job: &Path) -> Result<(), String> {
+pub(super) fn write(job: &Path, envelopes: Option<Envelopes>) -> Result<(), String> {
     // GitHub's runner likewise names its version to the service on each poll. That tells when an
     // older one may be retired:
     // https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L299-L305
     let release = format!("{}\n", runtime::BUILD);
     whole::replace(&job.join(RELEASE), release.as_bytes(), 0o644)?;
-    let envelope = format!("^{}\n", super::settings::OLDEST);
+    let Some(envelopes) = envelopes else {
+        return Ok(());
+    };
+    let envelope = format!("^{}\n", envelopes.oldest);
     whole::replace(&job.join(ENVELOPE), envelope.as_bytes(), 0o644)
 }

@@ -11,7 +11,7 @@ Pumpkin runs agents on a [task](glossary.md#task), each in its own sandbox. A fi
 A run takes five steps.
 
 1. Pumpkin evaluates the task's Starlark to its images and a workflow IR, which declares roles, grants, model routes, the work deadline, and the final call.
-2. One driver process runs the workflow, on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images into local containerd (`[containerd]`) or an OCI registry (`ec2`, `modal`), and providers create a sandbox per role instance.
+2. One driver process runs the workflow, on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images into local containerd (`containerd`) or an OCI registry (`ec2`, `modal`), and providers create a sandbox per role instance.
 3. In each container, `sandboxd` meets the driver's gateway by dialing it or by being dialed. It holds a session that carries files, commands, ops, and model requests.
 4. The decision core turns each event into actions, which the runtime carries out and records. The model route forwards the model requests it admits.
 5. Once all agents' work has ended, the final call runs on its own target and returns the result. The runtime deletes the sandboxes and writes the outcome.
@@ -118,7 +118,7 @@ Clippy bans hash maps with seeded order, so iteration order never changes a reco
 
 ### Interfaces
 
-Task authors rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON. `Record::open` refuses another `record_version`. A controller job accepts settings whose `envelope` has the job's major version and at least the oldest minor it supports. A task repository runs the release its `.pumpkinversion` pins.
+Task authors rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON. `Record::open` refuses another `record_version`. A controller job accepts settings whose `envelope` has the job's major version of its controller's deployment and at least the oldest minor it supports. A task repository runs the release its `.pumpkinversion` pins.
 
 ### Errors
 

@@ -16,25 +16,18 @@ use aws::ParameterArn;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
 
-use crate::job::Source;
+use crate::job::{CONTAINERD, EC2, Envelopes, Source};
 
 const DIR: &str = "/etc/pumpkin";
 
 const FILE: &str = "/etc/pumpkin/controller.toml";
 
-/// What the controller runs on, and where its settings are.
 pub enum Target {
-    /// An EC2 instance that `deploy/aws` made, whose settings are an SSM parameter. It stops once
-    /// idle.
     Ec2 { settings: ParameterArn },
-    /// A container that `deploy/containerd` made, whose settings are a file of its own. It never
-    /// stops, as nothing would start it again.
     Containerd { settings: PathBuf },
 }
 
 impl Target {
-    /// The target on `kind`, with its settings at `settings`: an SSM parameter's ARN on EC2, an
-    /// absolute path on containerd. Fails if `settings` is not one.
     pub fn new(kind: Kind, settings: String) -> Result<Self, String> {
         match kind {
             Kind::Ec2 => ParameterArn::try_from(settings).map(|settings| Self::Ec2 { settings }),
@@ -48,7 +41,13 @@ impl Target {
         }
     }
 
-    /// Where the controller's settings are.
+    pub(crate) const fn envelopes(&self) -> Envelopes {
+        match self {
+            Self::Ec2 { .. } => EC2,
+            Self::Containerd { .. } => CONTAINERD,
+        }
+    }
+
     pub(crate) fn settings(&self) -> Source {
         match self {
             Self::Ec2 { settings } => Source::Parameter(settings.clone()),
@@ -56,7 +55,6 @@ impl Target {
         }
     }
 
-    /// Whether the controller syncs its release in place from its settings.
     pub(super) const fn syncs_release(&self) -> bool {
         match self {
             Self::Ec2 { .. } => true,
@@ -64,7 +62,6 @@ impl Target {
         }
     }
 
-    /// CLI arguments that re-invoke `pumpkin-admin` to converge this target.
     pub(super) fn install_args(&self) -> [OsString; 4] {
         let (kind, settings) = match self {
             Self::Ec2 { settings } => ("ec2", OsString::from(settings.as_str())),
@@ -78,7 +75,6 @@ impl Target {
         ]
     }
 
-    /// Whether the controller stops once idle.
     pub(super) const fn idles(&self) -> bool {
         match self {
             Self::Ec2 { .. } => true,
@@ -86,8 +82,6 @@ impl Target {
         }
     }
 
-    /// Whether installation checks that the host's ephemeral ports match `deploy/aws`'s gateway
-    /// security group.
     pub(super) const fn checks_gateway_ports(&self) -> bool {
         match self {
             Self::Ec2 { .. } => true,
@@ -95,7 +89,6 @@ impl Target {
         }
     }
 
-    /// This controller's private IPv4 address, from EC2's instance metadata service.
     pub(crate) fn local_ipv4(&self) -> Result<Ipv4Addr, String> {
         match self {
             Self::Ec2 { .. } => aws::imds::Imds::ec2().local_ipv4(),
@@ -103,7 +96,6 @@ impl Target {
         }
     }
 
-    /// This controller's public IPv4 address, from EC2's instance metadata service.
     pub(crate) fn public_ipv4(&self) -> Result<Ipv4Addr, String> {
         match self {
             Self::Ec2 { .. } => aws::imds::Imds::ec2().public_ipv4(),
@@ -119,7 +111,6 @@ fn no_imds(what: &str) -> String {
     )
 }
 
-/// What a controller runs on, as `pumpkin-admin install` and the host file name it.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -128,10 +119,8 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Each, in the order that `pumpkin-admin install --help` lists them.
     pub const ALL: &[Self] = &[Self::Ec2, Self::Containerd];
 
-    /// Its name, as `pumpkin-admin install` and the host file name it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Ec2 => "ec2",
@@ -139,7 +128,6 @@ impl Kind {
         }
     }
 
-    /// What it is, as `pumpkin-admin install --help` says.
     pub fn about(self) -> &'static str {
         match self {
             Self::Ec2 => {
@@ -153,16 +141,12 @@ impl Kind {
     }
 }
 
-// Without `deny_unknown_fields`, so that a later release may add a key that this one ignores.
 #[derive(Deserialize, Serialize)]
 struct HostFile {
-    /// A file that names no target is EC2's.
     target: Option<Kind>,
-    /// An SSM parameter's ARN on EC2, a path on containerd.
     settings: String,
 }
 
-/// The controller's target, as the host file names it.
 pub(crate) fn target() -> Result<Target, String> {
     target_if_present()?.ok_or_else(|| {
         format!(
@@ -172,7 +156,6 @@ pub(crate) fn target() -> Result<Target, String> {
     })
 }
 
-/// Reads the controller's target if the host file exists, returning `None` when it is absent.
 pub(crate) fn target_if_present() -> Result<Option<Target>, String> {
     let path = Path::new(FILE);
     let again = "the controller's admin writes it again with `sudo pumpkin-admin install`";
@@ -189,10 +172,8 @@ pub(crate) fn target_if_present() -> Result<Option<Target>, String> {
         .map_err(refused)
 }
 
-/// Writes the host file to name `target`, as [`super::wrote`] does. Returns true if it wrote.
 pub(super) fn write(target: &Target) -> Result<bool, String> {
     let path = Path::new(FILE);
-    // Searchable by the controller's user, whose jobs read it.
     super::searchable(Path::new(DIR))?;
     let file = match target {
         Target::Ec2 { settings } => HostFile {

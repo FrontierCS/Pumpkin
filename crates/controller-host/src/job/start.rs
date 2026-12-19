@@ -1,5 +1,3 @@
-//! Starts a job of the build that the start names, once for the id the client chose.
-
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink};
@@ -15,16 +13,14 @@ use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
-use super::{OWN, SENT_CONFIG, SENT_MODAL, TREES};
+use super::{DrainStatus, Envelopes, OWN, SENT_CONFIG, SENT_MODAL, TREES};
 
 mod preflight;
 
 use preflight::STARTED;
 
-// The bound on asking systemd to start a job.
 const START_TIMEOUT: Duration = Duration::from_mins(10);
 
-/// Starts the job of `start`, with the credentials in `body`, as `member`'s.
 pub(crate) fn start(
     home: &Path,
     start: JobStart,
@@ -39,11 +35,23 @@ pub(crate) fn start(
     if preflight::check(&dir, &start.repo, keys_match)? == preflight::Decision::AlreadyStarted {
         return Ok(StartAnswer::AlreadyStarted);
     }
-    if let Some(status) = super::drain_status(&iam::JOB.settings)
-        && let Some(drain) = status.drain
-    {
-        return Err(super::drained(&status.named, &drain));
-    }
+    let envelopes = match super::drain_status(&iam::JOB.settings) {
+        None => None,
+        Some(DrainStatus {
+            drain: Ok(None),
+            envelopes,
+            ..
+        }) => Some(envelopes),
+        Some(DrainStatus {
+            drain: Ok(Some(drain)),
+            named,
+            ..
+        }) => return Err(super::drained(&named, &drain)),
+        Some(DrainStatus {
+            drain: Err(refused),
+            ..
+        }) => return Err(refused),
+    };
     let jobs = jobs::tmpfs()?;
     DirBuilder::new()
         .recursive(true)
@@ -52,7 +60,6 @@ pub(crate) fn start(
         .context(jobs.display())?;
     let _locked = super::lock_jobs(&jobs)?;
     if dir.try_exists().context(dir.display())? {
-        // The job itself makes OWN, including one whose start wasn't recorded.
         if preflight::already_started(&dir) {
             return Ok(StartAnswer::AlreadyStarted);
         }
@@ -64,7 +71,7 @@ pub(crate) fn start(
     }
     super::store::required(&home.join(super::STORE), &start.tree)?;
     let pumpkin = installed(home, &start.install)?;
-    let job = new_job(&home.join(JOBS), id, member)?;
+    let job = new_job(&home.join(JOBS), id, member, envelopes)?;
     let sent = new_job_dir(&jobs, id, 0o700)?;
     let tree = new_job_dir(&home.join(TREES).join(&start.repo), id, 0o755)?;
     let workspace = home.join(workspace::DIR);
@@ -86,20 +93,20 @@ pub(crate) fn start(
     Ok(answer)
 }
 
-/// Makes the job's directory, `id` in `jobs`, which names `member` and this build as soon as it is
-/// there. It is made under a name that no listing reads, then renamed, so that no listing finds the
-/// job without its member. It is removed on a failure before the unit takes it.
-// The caller holds the jobs' lock, under which it found no `id` in `jobs`.
-fn new_job(jobs: &Path, id: &str, member: &Member) -> Result<Made, String> {
+fn new_job(
+    jobs: &Path,
+    id: &str,
+    member: &Member,
+    envelopes: Option<Envelopes>,
+) -> Result<Made, String> {
     fs::create_dir_all(jobs).context(jobs.display())?;
-    // A listing reads only names that start with a digit, as each id does.
     let staged = tempfile::Builder::new()
         .prefix(".")
         .permissions(fs::Permissions::from_mode(0o755))
         .tempdir_in(jobs)
         .context(jobs.display())?;
     jobs::write_member(staged.path(), member)?;
-    super::release::write(staged.path())?;
+    super::release::write(staged.path(), envelopes)?;
     let dir = jobs.join(id);
     fs::rename(staged.path(), &dir).context(dir.display())?;
     drop(staged.keep());
@@ -109,7 +116,6 @@ fn new_job(jobs: &Path, id: &str, member: &Member) -> Result<Made, String> {
     })
 }
 
-/// A directory that the start made, which it removes when dropped, unless it is kept.
 struct Made {
     path: PathBuf,
     kept: bool,
@@ -129,13 +135,11 @@ impl Made {
 impl Drop for Made {
     fn drop(&mut self) {
         if !self.kept {
-            // A failure here leaves a directory that a start of the same id reports as reserved.
             let _ = fs::remove_dir_all(&self.path);
         }
     }
 }
 
-// Each directory is made anew, and removed on a failure before the unit takes it.
 fn new_job_dir(parent: &Path, id: &str, mode: u32) -> Result<tempfile::TempDir, String> {
     fs::create_dir_all(parent).context(parent.display())?;
     tempfile::Builder::new()
@@ -193,11 +197,9 @@ fn launch(
     let how = Run::new(Bound::Within(START_TIMEOUT), Echo::Silent);
     let (problem, exited) = match &stdx::process::run(&mut unit, how) {
         Ok(_) => return Ok(StartAnswer::Started { unrecorded: None }),
-        // Refused, as nothing started.
         Err(failure @ (Failure::Unstarted { .. } | Failure::Unended { started: false, .. })) => {
             return Err(failure.to_string());
         }
-        // Without its advice, as `after_launch` says what to do.
         Err(failure @ Failure::Exited { output, .. }) => {
             (failure.unadvised(), output.status.code().is_some())
         }
@@ -225,7 +227,6 @@ fn after_launch(
         let state = stdx::process::run(&mut show, how);
         state.is_ok_and(|state| state.stdout == b"not-found\n")
     };
-    // A short unit may have run ExecStopPost while systemctl was looking it up.
     match sent.try_exists() {
         Ok(false) => Ok(StartAnswer::Started { unrecorded: None }),
         Ok(true) if absent => Err(format!(
@@ -270,13 +271,9 @@ fn write_sent(start: &JobStart, sent: &Path, body: &[u8]) -> Result<(), String> 
     Ok(())
 }
 
-/// The `pumpkin` of build `install`'s install in the workspace in `home`. Fails if the install is
-/// missing. Marks the install as used now, and the prune of installs reads that mark.
 fn installed(home: &Path, install: &Sha256Digest) -> Result<PathBuf, String> {
     let root = home.join(link::install(install));
     let pumpkin = root.join("bin").join(install::File::Pumpkin.name());
-    // The lock of the jobs' directory is held, so no prune of installs removes the install before
-    // the mark below.
     if !pumpkin.try_exists().context(pumpkin.display())? {
         return Err(format!(
             "{} is missing, as a prune removes an install that none used for {KEPT_DAYS} days: \

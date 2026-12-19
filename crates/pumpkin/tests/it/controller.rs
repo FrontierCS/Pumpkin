@@ -69,8 +69,6 @@ fn check(scratch: &Scratch, text: &str, shown: &[(&str, &str)], expect: &Expect)
     for (value, name) in shown {
         text = text.replace(value, name);
     }
-    // The uptime and the disk that the controller's health reports vary, as does the size of the
-    // fixture's files, which an upload shows in KiB, unlike a test's own file or a remainder.
     let lines = text.lines().map(|line| match line.split_once("`: up ") {
         Some((before, after)) => {
             let rest = after.split_once(',').map_or("", |(_, rest)| rest);
@@ -94,8 +92,6 @@ fn check(scratch: &Scratch, text: &str, shown: &[(&str, &str)], expect: &Expect)
     expect.assert_eq(&lines.collect::<Vec<String>>().join("\n"));
 }
 
-// What a command on the controller wrote to its standard error, which `serve` writes only as it
-// fails; the copy is removed.
 fn said_there(scratch: &Scratch) -> String {
     let path = scratch.0.join("bin/stderr");
     let said = fs::read_to_string(&path).unwrap_or_default();
@@ -108,8 +104,6 @@ fn quiet(scratch: &Scratch) {
     assert!(said.is_empty(), "the controller's standard error: {said}");
 }
 
-// Refused before the job reads its settings: outside a user's systemd unit, a file below the
-// controller's `.pumpkin`, which a job's `.pumpkin` links to, and a tree not the job's own.
 #[test]
 fn job_refusals() {
     let scratch = Scratch::new();
@@ -196,16 +190,6 @@ const SHARED: &str = "repo/.pumpkin/controller/alice.us-west-1";
 
 const KEY: &str = "sk-client-stand-in";
 
-// Runs the controller command in the test's home, with cuts before the requested byte on either
-// stream, which end it with 255, as OpenSSH's own errors do. Each before-N action runs just
-// before the Nth connection. A client home with a
-// `.member` is a key that the admin lists under that member, so the command runs as the
-// controller's forced command runs it. A `refused` file refuses every key, as `sshd` refuses a key
-// that is unlisted. As OpenSSH does, it makes its standard error non-blocking, and leaves it so. It
-// copies the command's standard error to its own, as `sshd` and `ssh` do, and to `stderr` beside.
-// A `link-pid` file gets the pid of the command, which `serve` runs as.
-// After a cut of its output, the command that runs on holds none of the `ssh`'s standard error,
-// as nothing outlives an OpenSSH that holds its.
 const SSH: &str = r#"#!/bin/sh
 dir=${0%/*}
 printf '%s\n' "$@" >> "$dir/argv"
@@ -287,8 +271,6 @@ fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
     scratch.write("client/.config/pumpkin/pumpkin.toml", &config);
     scratch.write("client/.config/pumpkin/gateway-key", KEY);
     scratch.write("client/.member", "alice\n");
-    // Not git's own variables, such as the `GIT_DIR` that `git rebase --exec` exports, which
-    // would point `git init` at another repository.
     let git = stdx::process::command("git", Environment::Only(&["HOME", "PATH"]))
         .args(["init", "--quiet", "repo"])
         .current_dir(&scratch.0)
@@ -307,7 +289,6 @@ fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
     ]
 }
 
-/// A client of [`set_up_client`] whose workspace has found the controller and holds its install.
 fn connected_client(scratch: &Scratch) -> [(String, String); 2] {
     let client = set_up_client(scratch);
     connect(scratch, &client);
@@ -319,7 +300,6 @@ fn on_client(scratch: &Scratch, environment: &[(String, String); 2], args: &[&st
     on_repo(scratch, "repo", environment, args)
 }
 
-// The client's command in its repository `repo`, below the scratch directory.
 fn on_repo(
     scratch: &Scratch,
     repo: &str,
@@ -336,9 +316,6 @@ fn on_repo(
     command
 }
 
-// A teammate of the client's, `name`, whose key the admin lists under that name: a home of
-// their own, `client-<name>`, with the client's configuration, and a copy of the client's
-// repository, `repo-<name>`, that has found the same controller.
 fn set_up_member(scratch: &Scratch, name: &str) -> [(String, String); 2] {
     let home = format!("client-{name}");
     let config = fs::read_to_string(scratch.0.join("client/.config/pumpkin/pumpkin.toml"));
@@ -407,8 +384,6 @@ fn started_job(scratch: &Scratch) -> ([(String, String); 2], String, String) {
     (client, id, ran)
 }
 
-// As a previous command that found the controller left the address, with no AWS call on the
-// next warm connection.
 fn connect(scratch: &Scratch, client: &[(String, String); 2]) {
     let dir = scratch.0.join(SHARED);
     if dir.join("found").exists() {
@@ -420,7 +395,6 @@ fn connect(scratch: &Scratch, client: &[(String, String); 2]) {
     found_at(&dir);
 }
 
-// The location of the controller, in the workspace's directory `dir` of it.
 fn found_at(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     let found = json!({ "instance": INSTANCE, "address": "255.255.255.255" });
@@ -434,7 +408,6 @@ fn start(scratch: &Scratch, client: &[(String, String); 2]) -> (String, String) 
     start_in(scratch, "repo", client)
 }
 
-// As `start`, from the repository `repo`, whose workspace has found the controller.
 fn start_in(scratch: &Scratch, repo: &str, client: &[(String, String); 2]) -> (String, String) {
     served(scratch);
     let mut run = on_repo(scratch, repo, client, &["run", "stand-in/task.star"]);
@@ -456,7 +429,6 @@ fn start_in(scratch: &Scratch, repo: &str, client: &[(String, String); 2]) -> (S
     (id, ran)
 }
 
-// What every client's `run` says of a job it started, which `keys_on_standard_input` shows.
 const STARTED: [&str; 6] = [
     "pumpkin: run <id> goes to controller `alice`",
     "pumpkin: run <id> is a job on controller `alice`, which builds it, then runs it",
@@ -466,7 +438,6 @@ const STARTED: [&str; 6] = [
     "  <id>",
 ];
 
-// A client's `run`, as `start` describes it, without the lines of `STARTED`.
 fn sent(ran: &str) -> String {
     let lines = ran.lines().filter(|line| !STARTED.contains(line));
     lines.collect::<Vec<_>>().join("\n")
@@ -638,7 +609,6 @@ fn retry_start() {
     let home = scratch.0.join("home");
     let id = id_ago(0, "0123abcd");
     let ask = |body: &[u8]| ask_start(&scratch, &key, &client[1].1, &id, body);
-    // The store exists, as another tree's upload makes it.
     fs::create_dir_all(home.join("store")).unwrap();
     let absent = ask(b"no tree yet");
     assert_eq!(absent["type"], "refused");
@@ -710,14 +680,11 @@ fn start_after_a_cut() {
     assert_eq!(fs::read_to_string(sent).unwrap(), KEY);
 }
 
-// No file of the client's that another user may read, but a public key.
 #[test]
 fn modes_of_what_the_client_keeps() {
-    // The public key's mode is the umask's: this test's, whatever the machine's.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     let scratch = Scratch::new();
     let (_, id, _) = started_job(&scratch);
-    // The test's own, which `connect` wrote.
     fs::remove_file(scratch.0.join(SHARED).join("found")).unwrap();
     let lines = [
         format!(
@@ -764,8 +731,6 @@ fn target_refusals() {
         fs::read_to_string(&config).unwrap()
     );
     scratch.write("both.toml", &both);
-    // A class with a key that Modal's settings lack, a typo of `usd_per_hour`, so that it is
-    // refused before anything is sent.
     let misnamed = SENT_MODAL.replace("[modal]", "[controllers.alice.modal]");
     let misnamed = format!(
         "{}\n{}",
@@ -776,8 +741,6 @@ fn target_refusals() {
         )
     );
     scratch.write("misnamed.toml", &misnamed);
-    // Both or neither of `region` and `address`, an address that `ssh` would take as an option,
-    // and an address with the choice of an EC2 controller's.
     let named = fs::read_to_string(&config).unwrap();
     let region = "region = \"us-west-1\"";
     let finds = [
@@ -802,8 +765,6 @@ fn target_refusals() {
     for (file, find) in &finds {
         scratch.write(file, &named.replace(region, find));
     }
-    // The single `[controller]` of earlier configurations, and two controllers, of which a command
-    // names neither, or one that isn't there.
     let single = named.replace("[controllers.alice]", "[controller]\nname = \"alice\"");
     let single = format!(
         "{single}\n{}",
@@ -858,14 +819,11 @@ fn target_refusals() {
     );
     let invoked = invocation(&runs);
     lines.push(report(invoked, &runs.output().unwrap(), &scratch.0, false));
-    // The task's root above the repository that holds it, which alone is sent.
     let (marker, above) = (
         scratch.0.join("repo/PUMPKIN.star"),
         scratch.0.join("PUMPKIN.star"),
     );
     fs::rename(&marker, &above).unwrap();
-    // The files the task loads where its labels now find them, so that the root is what is
-    // refused.
     for loaded in ["lib/train.star", "stand-in/final.star"] {
         let text = fs::read_to_string(scratch.0.join("repo").join(loaded)).unwrap();
         scratch.write(loaded, &text);
@@ -1087,7 +1045,6 @@ fn send_refused_partial() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
     scratch.write("repo/stand-in/notes", "noted\n");
-    // A full-length partial with the wrong digest must be discarded.
     let hex = sha256(b"noted\n");
     scratch.write(&format!("home/store/incoming/{hex}.part"), "Noted\n");
     let (_, refused) = start(&scratch, &client);
@@ -1123,7 +1080,6 @@ fn send_carries_on() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
     fs::write(scratch.0.join("repo/stand-in/big.bin"), vec![42; 3 << 20]).unwrap();
-    // End the link in the second frame of the large file, after the first MiB is durable.
     scratch.write("bin/cut-in", &(1536 << 10).to_string());
     let (_, ran) = start(&scratch, &client);
     let holders = holders(&scratch, &[]);
@@ -1171,7 +1127,6 @@ fn cut_during_group_answers() {
             + frame_bytes(&serde_json::Value::Null, body)
     };
     let hello = frame_bytes(&json!({"type":"serving"}), &[]);
-    // Cut inside the tree query, then inside the second Stored on the next connection.
     let tree = missing(&serde_json::to_vec(&blobs).unwrap());
     let stored = frame_bytes(&json!({"type":"stored"}), &[]);
     scratch.write("bin/cut-out", &(hello + 1));
@@ -1223,7 +1178,6 @@ fn group_drains_after_a_discarded_partial() {
     fs::create_dir(partial).unwrap();
     schema::frame::write(&mut input, &(), rest).unwrap();
     schema::frame::write(&mut input, &(), bodies[2]).unwrap();
-    // Retrying the group reaches the directory in place of its partial, which the store refuses.
     schema::frame::write(&mut input, &puts, &[]).unwrap();
     for body in bodies {
         schema::frame::write(&mut input, &(), body).unwrap();
@@ -1280,8 +1234,6 @@ fn racing_upload(first_finishes: bool) {
     let partial = scratch.0.join(format!("home/store/incoming/{digest}.part"));
     poll(|| (fs::metadata(&partial).ok()?.len() == prefix.len() as u64).then_some(()));
 
-    // This frame exceeds the pipe's capacity. Its writer can finish only if the second
-    // serve reads the body while the first still holds the partial.
     let mut second = serve_process(&scratch);
     let mut racing = second.stdin.take().unwrap();
     schema::frame::write(&mut racing, &put, &[]).unwrap();
@@ -1383,7 +1335,6 @@ fn send_refusals() {
         lines.extend([refused, send_calls(&scratch)]);
         fs::remove_file(path).unwrap();
     }
-    // A budget whose model the client's configuration gives no price.
     let mut budgeted = workflow(&image('0'), &["true"]);
     let route = json!([{ "api": "responses", "models": ["model-a"], "budget": { "microusd": 1 } }]);
     budgeted["roles"][0]["runtime"]["agent"]["egress"] = json!({ "model": route });
@@ -1441,7 +1392,6 @@ fn send_changed_file() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
     scratch.write("repo/stand-in/notes", "noted\n");
-    // Shortened once it is hashed, as the first call to the controller begins.
     let notes = scratch.0.join("repo/stand-in/notes");
     scratch.write(
         "bin/before-1",
@@ -1589,7 +1539,6 @@ fn reap_by_writer() {
     for (id, record) in [(&other, future), (&old, json!({"record_version":"old"}))] {
         scratch.write(&format!("{made}/{id}/record.json"), &record);
     }
-    // Its provider can't be reached, as the configuration that ran it is gone.
     let unreached = id_ago(0, "0e000004");
     let gone = scratch.0.join("gone.toml");
     let recorded = super::ec2_report("us-west-1", "123456789012", "pumpkin");
@@ -1648,7 +1597,6 @@ fn reap_after_a_cut() {
         &format!("{record}/provider.json"),
         &json!({"providers": {}}),
     );
-    // One byte of the reply proves the first sweep finished.
     let cut = frame_bytes(&json!({ "type": "serving" }), &[]) + 1;
     scratch.write("bin/cut-out", &cut);
     let mut reap = on_client(&scratch, &client, &["reap"]);
@@ -1675,8 +1623,6 @@ fn frame_bytes(message: &serde_json::Value, body: &[u8]) -> usize {
     frame.len()
 }
 
-// Status precedes Follow on the same link. The job is the only one in this controller home, and
-// is alice's.
 fn named_bytes(id: &str) -> usize {
     let jobs = json!({ "member": "alice", "jobs": [{ "id": id, "owner": { "type": "member", "member": "alice" } }] });
     let body = serde_json::to_vec(&jobs).unwrap();
@@ -1795,7 +1741,6 @@ fn follow_repeats_no_milestone() {
     let started = "   0:01 solver started on aws/judge";
     let cut = hello + named_bytes(&id) + said_bytes(&first) + said_bytes(started) + 3;
     let root = scratch.0.display();
-    // Cut in the next milestone. The run ends before the next link opens.
     scratch.write(
         "bin/before-1",
         &format!("echo {cut} > '{root}/bin/cut-out'"),
@@ -1848,7 +1793,6 @@ fn follow_cut_often() {
     let hello = frame_bytes(&json!({ "type": "serving" }), &[]);
     let logged = frame_bytes(&json!({ "type": "logged" }), b"line 01\n");
     let _ = calls(&scratch);
-    // A new line on each connection advances the byte offset and starts the pauses over.
     for index in 1..=9 {
         let before = if index == 1 { named_bytes(&id) } else { 0 };
         scratch.write(
@@ -1916,7 +1860,6 @@ fn follow_cut_before_a_line() {
     let mut shown = Vec::new();
     for line in stderr.lines() {
         let line = line.unwrap();
-        // The third attempt is said before its pause, which the test doesn't wait out.
         let third = line.ends_with("attempt 3 of 7");
         shown.push(line);
         if third {
@@ -1978,7 +1921,6 @@ fn follow_copies_another_writers_record() {
     );
 }
 
-// As the first `ls` installs it, but as links to the client's files, which write nothing.
 fn served(scratch: &Scratch) -> String {
     let key = key();
     let dir = scratch.0.join(format!("home/.pumpkin/{key}/bin"));
@@ -1992,15 +1934,12 @@ fn served(scratch: &Scratch) -> String {
     key
 }
 
-// What `install` lays out of a build: its `pumpkin` and the formatter.
 const BUILT: [&str; 2] = ["pumpkin", "buildifier"];
 
 fn client_bin(scratch: &Scratch) -> PathBuf {
     scratch.0.join(format!("repo/.pumpkin/{PINNED}/bin"))
 }
 
-// The SHA-256 and length of each file that `install` links, in name order: of the files it links
-// from, the same in each install, so that the large `pumpkin` is hashed once per test process.
 fn built() -> &'static [(&'static str, String, u64); 2] {
     static BUILT_SHA256: LazyLock<[(&str, String, u64); 2]> = LazyLock::new(|| {
         let hashed = |name, path: &Path| {
@@ -2015,7 +1954,6 @@ fn built() -> &'static [(&'static str, String, u64); 2] {
     &BUILT_SHA256
 }
 
-// The manifest of what `install` lays out, as the client sends it for its install.
 fn install_manifest() -> String {
     let mut text = "pumpkin-tree/1\n".to_owned();
     for (name, hex, size_bytes) in built() {
@@ -2028,7 +1966,6 @@ fn key() -> String {
     sha256(install_manifest().as_bytes())
 }
 
-// Whether each file of the install in `bin` is the client's file of its name.
 fn files_of(scratch: &Scratch, bin: &Path) -> String {
     let lines = BUILT.map(|name| {
         let client = fs::read(client_bin(scratch).join(name)).unwrap();
@@ -2042,7 +1979,6 @@ fn files_of(scratch: &Scratch, bin: &Path) -> String {
     format!("its files:\n{}", lines.join("\n"))
 }
 
-/// Moves the records that `write_record` wrote to `to`, below the scratch directory.
 fn move_runs(scratch: &Scratch, to: &str) {
     for entry in fs::read_dir(scratch.0.join("runs")).unwrap() {
         let entry = entry.unwrap();
@@ -2077,7 +2013,6 @@ fn ls_answered_there() {
     let there = scratch.0.join("home/.pumpkin/runs");
     days_ago(&there.join(format!("{old}/outcome.json")), 2);
     let driver = lock_driver(&there.join(live));
-    // The jobs: one of a run that has a record, and one of each state yet to start a run.
     let building = "20261107-130100-2c9b0005";
     let unstarted = ["20261107-130200-2c9b0006", "20261106-130300-2c9b0007"];
     for id in [ended, building].iter().chain(&unstarted) {
@@ -2089,7 +2024,6 @@ fn ls_answered_there() {
         &scratch.0.join(format!("home/jobs/{}/log", unstarted[1])),
         2,
     );
-    // The copies here: of a run that the controller lacks, and of one that it lists otherwise.
     let lacked = "20261107-110000-0d0c0008";
     write_record(&scratch, lacked, true, Some(returned(3.0)));
     write_record(&scratch, ended, true, Some(failed));
@@ -2128,8 +2062,6 @@ fn ls_answered_there() {
     );
 }
 
-// Its `ssh` makes its own standard error non-blocking. A stream left so fails the writes of each
-// process that shares it, as under `2>&1`.
 #[test]
 fn ls_leaves_its_streams_blocking() {
     let scratch = Scratch::new();
@@ -2147,7 +2079,6 @@ fn ls_leaves_its_streams_blocking() {
         .stderr(writer.try_clone().unwrap());
     let status = ls.status().unwrap();
     let flags = fcntl_getfl(&writer).unwrap();
-    // The command holds copies of the pipe's write end, which would keep the pipe from its end.
     drop((ls, writer));
     let mut printed = String::new();
     reader.read_to_string(&mut printed).unwrap();
@@ -2172,7 +2103,6 @@ fn ls_leaves_its_streams_blocking() {
 fn ls_installs_its_serve_there() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
-    // The executable's local name can differ from its name in the install.
     let bin = client_bin(&scratch);
     let renamed = bin.with_file_name("renamed");
     fs::rename(bin.join("pumpkin"), &renamed).unwrap();
@@ -2191,15 +2121,12 @@ fn ls_installs_its_serve_there() {
     let mut steps = Vec::new();
     for first in [true, false] {
         let ls = ls_ran(&scratch, &client, &[]);
-        // Only what it installs is at issue, not what it lists. An `ls` that printed nothing is
-        // shown whole.
         let said = ls
             .split_once("\nprinted:")
             .map_or(ls.as_str(), |(said, _)| said);
         steps.push(said.to_owned());
         steps.push(calls(&scratch));
         if first {
-            // Set it past what the prune of installs keeps, so that the next `serve`'s mark shows.
             days_ago(&install, 15);
         }
     }
@@ -2268,7 +2195,6 @@ fn repair_while_waiting(error: &str, expected: &Expect) {
     while !said.contains("waiting for another command") {
         assert!(stderr.read_line(&mut said).unwrap() > 0, "{said}");
     }
-    // A second replacement can reuse the first inode once all readers have closed it.
     for _ in 0..2 {
         fs::copy(dir.join("found"), dir.join("found.new")).unwrap();
         fs::rename(dir.join("found.new"), dir.join("found")).unwrap();
@@ -2340,7 +2266,6 @@ fn wait_names_its_run_there() {
     let client = set_up_client(&scratch);
     connect(&scratch, &client);
     let hex = served(&scratch);
-    // Two runs' jobs, whose runs never started, with a prefix in common.
     for id in ["20261107-120000-1b8a0001", "20261107-130000-2c9b0002"] {
         scratch.write(&format!("home/jobs/{id}/log"), "");
         scratch.write(&format!("home/jobs/{id}/member"), "alice\n");
@@ -2378,7 +2303,6 @@ fn wait_names_its_run_there() {
     );
 }
 
-// What `cmd` of a client said, as `$ pumpkin <args>` shows it.
 fn ran_by(scratch: &Scratch, mut cmd: Command, args: &[&str]) -> String {
     let output = cmd.output().unwrap();
     report(
@@ -2396,11 +2320,10 @@ fn members_attributed() {
     let bob = set_up_member(&scratch, "bob");
     let member = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/member"))).unwrap();
     let release = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/release"))).unwrap();
-    let envelope = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/envelope"))).unwrap();
+    let envelope = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/envelope"))).ok();
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     let argv: Vec<&str> = argv.lines().collect();
     let unit = argv.iter().rposition(|line| *line == "--user").unwrap();
-    // Ended before its run started, so that its row's time is no clock's.
     fs::remove_dir_all(scratch.0.join(format!("run/pumpkin/{id}"))).unwrap();
     let ls = ran_by(
         &scratch,
@@ -2430,7 +2353,7 @@ fn members_attributed() {
         &expect![[r#"
             the job's member: "alice\n"
             the job's release is the build's: true
-            the envelopes it takes: "^2.0\n"
+            the envelopes it takes: None
             systemd-run --user --quiet --expand-environment=no --unit=pumpkin-job-<id> --working-directory=<scratch>/home/trees/repo/<id> --property=ExitType=cgroup --property=ExecStopPost=/usr/bin/rm --recursive --force <scratch>/bin/../run/pumpkin/<id> --property=StandardOutput=append:<scratch>/home/jobs/<id>/out --property=StandardError=append:<scratch>/home/jobs/<id>/log -- <scratch>/home/.pumpkin/<install>/bin/pumpkin controller job <id> --tree <tree> -- run -- stand-in/task.star
             $ pumpkin ls
             exit status: Some(0)
@@ -2473,7 +2396,6 @@ fn members_share_uploads() {
     );
 }
 
-// Records each stop of a unit, as `systemctl` gets it.
 const SYSTEMCTL_NOTED: &str = "#!/bin/sh\necho \"$*\" >> \"${0%/*}/units\"\n";
 
 #[test]
@@ -2513,7 +2435,6 @@ fn cancel_full_id_refused() {
     scratch.write_executable("bin/systemctl", SYSTEMCTL_NOTED.as_bytes());
     let args = ["cancel", &id];
     let by_bob = ran_by(&scratch, on_repo(&scratch, "repo-bob", &bob, &args), &args);
-    // As a build of Bob's that skips its own check asks it.
     let cancel = json!({ "type": "cancel", "id": id, "any_member": false, "modal_bytes": null });
     let mut asked = Vec::new();
     schema::frame::write(&mut asked, &cancel, &[]).unwrap();
@@ -2535,8 +2456,6 @@ fn cancel_full_id_refused() {
     );
 }
 
-// Jobs yet to start a run, each with the member that `member` names, and its tmpfs directory, so
-// that a cancel stops its unit.
 fn waiting_jobs(scratch: &Scratch, jobs: &[(&str, &str)]) {
     for (id, member) in jobs {
         scratch.write(&format!("home/jobs/{id}/log"), "");
@@ -2576,7 +2495,6 @@ fn cancel_prefers_own_run() {
     );
 }
 
-// A run whose member can't be read is left out, with what of its log can't be read.
 #[test]
 fn ls_says_unread_lines_of_a_run_unlisted() {
     let scratch = Scratch::new();
@@ -2615,7 +2533,6 @@ fn member_unread() {
     scratch.write_executable("bin/systemctl", SYSTEMCTL_NOTED.as_bytes());
     let (unread, other) = (id_ago(0, "0c000001"), id_ago(0, "0c000002"));
     waiting_jobs(&scratch, &[(&unread, "Bad!\n"), (&other, "bob\n")]);
-    // Ended before its run started, so that its row's time is no clock's.
     fs::remove_dir_all(scratch.0.join(format!("run/pumpkin/{other}"))).unwrap();
     let mut lines = vec![ran_by(
         &scratch,
@@ -2679,9 +2596,7 @@ fn serve_refuses_member() {
         on_repo(&scratch, "repo-bob", &bad, &["ls"]),
         &["ls"],
     );
-    // What follows is the repair's, which finds no controller, as no `aws` answers.
     let (ls, _) = ls.split_once("; SSH at its last private address").unwrap();
-    // Each line that `serve` wrote is quoted whole.
     let there = said_there(&scratch);
     assert!(
         there
@@ -2733,7 +2648,6 @@ fn serve_process(scratch: &Scratch) -> Child {
     serve_for(scratch, &["--member", "alice"])
 }
 
-// `controller serve` with `args`, such as the `--member` that a forced command gives.
 fn serve_for(scratch: &Scratch, args: &[&str]) -> Child {
     let mut serve = scratch.program(PUMPKIN, &[&["controller", "serve"], args].concat());
     serve.env("HOME", scratch.0.join("home"));
@@ -2745,12 +2659,10 @@ fn serve_for(scratch: &Scratch, args: &[&str]) -> Child {
     serve.spawn().unwrap()
 }
 
-/// What `controller serve --member alice` does with `input` on its standard input.
 fn serve_fed(scratch: &Scratch, input: &[u8]) -> String {
     serve_fed_for(scratch, &["--member", "alice"], input)
 }
 
-/// As [`serve_fed`], of `controller serve` with `args`.
 fn serve_fed_for(scratch: &Scratch, args: &[&str], input: &[u8]) -> String {
     let mut child = serve_for(scratch, args);
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), input).unwrap();
@@ -2904,7 +2816,6 @@ fn record_copy_preserves_files_and_locks_across_a_read_error() {
     let copied = scratch.0.join(format!("home/jobs/{id}/copied-revision"));
     let mut wait = on_client(&scratch, &client, &["wait", &id]);
 
-    // Left by copies of the run: one killed, one under way, and two of no copy's name.
     let left = |suffix: &str| runs.join(format!(".{id}.{suffix}"));
     for suffix in ["a1B2c3", "locked", "a1B2c3d", "a1-2c3"] {
         fs::create_dir_all(left(suffix).join("sent")).unwrap();
@@ -2936,13 +2847,11 @@ fn record_copy_preserves_files_and_locks_across_a_read_error() {
 
     let executable = File::open(copy.join(marked)).unwrap();
     let before = executable.metadata().unwrap();
-    // Without its set-id and sticky bits.
     assert_eq!(before.mode() & 0o7777, 0o755);
     let log = copy.join("log.jsonl");
     let prior = File::open(&log).unwrap();
     let outcome = fs::metadata(copy.join("outcome.json")).unwrap().ino();
     assert_eq!(fs::read(&log).unwrap(), b"1\n");
-    // The same size, but an older time, as a file written anew in place.
     fs::write(record.join("log.jsonl"), b"2\n").unwrap();
     let source = File::open(record.join("log.jsonl")).unwrap();
     source.set_modified(SystemTime::UNIX_EPOCH).unwrap();
@@ -2960,7 +2869,6 @@ fn record_copy_preserves_files_and_locks_across_a_read_error() {
         fs::metadata(log).unwrap().ino(),
         prior.metadata().unwrap().ino()
     );
-    // Sent again, as a reap may have changed it.
     assert_ne!(
         fs::metadata(copy.join("outcome.json")).unwrap().ino(),
         outcome
@@ -2969,8 +2877,6 @@ fn record_copy_preserves_files_and_locks_across_a_read_error() {
     assert_eq!(fs::read_dir(&runs).unwrap().count(), 4);
 }
 
-/// What `copying` did, run while another command that copies the run holds `copy`, which it
-/// lets go once `copying` says that it waits.
 fn after_another_copy(copying: &mut Command, copy: &Path) -> Output {
     let held = File::open(copy).unwrap();
     held.lock().unwrap();
@@ -3021,7 +2927,6 @@ fn a_copy_is_noted_only_while_the_record_holds_what_it_sent() {
     let noted = fs::read(&marker).unwrap();
     let modified = fs::metadata(&marker).unwrap().modified().unwrap();
 
-    // A reap's receipt lands before the copy's acknowledgment arrives.
     let receipt = json!({"provider":"simulated","id":"box","reaped":"removed"});
     fs::write(record.join("reaps.jsonl"), format!("{receipt}\n")).unwrap();
     let delayed = json!({"type":"copied", "id":id, "revision":revision});
@@ -3039,7 +2944,6 @@ fn a_copy_is_noted_only_while_the_record_holds_what_it_sent() {
     let refreshed: serde_json::Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
     assert_ne!(refreshed, revision);
 
-    // A retry of the first acknowledgment leaves the newer copy's note alone.
     let noted = fs::read(&marker).unwrap();
     let refusal = serve_fed(&scratch, &schema::frame::encode(&delayed, &[]).unwrap());
     assert!(refusal.contains("changed during the copy"), "{refusal}");
@@ -3170,7 +3074,6 @@ fn viewed(scratch: &Scratch) -> ([(String, String); 2], File, [&'static str; 2])
         .append(true)
         .open(dir.join("log.jsonl"))
         .unwrap();
-    // More than a read of the log holds.
     for index in 0..3000 {
         let padding = format!("{index:0>85}");
         std::io::Write::write_all(
@@ -3193,7 +3096,6 @@ fn viewed(scratch: &Scratch) -> ([(String, String); 2], File, [&'static str; 2])
     (client, driver, [ended, live])
 }
 
-// The length of the ended run's log, which `viewed` pads, in the form that `check` takes to mask.
 fn log_bytes(scratch: &Scratch, ended: &str) -> String {
     let log = scratch
         .0
@@ -3218,7 +3120,6 @@ fn views_the_controllers_runs_over_a_reopened_connection() {
     let scratch = Scratch::new();
     let (client, driver, [ended, live]) = viewed(&scratch);
     served(&scratch);
-    // The ended run's job is a member's; no job started the live one.
     scratch.write(&format!("home/jobs/{ended}/member"), "alice\n");
     scratch.write("bin/cut-out", "1000");
     let served = Served::of(on_client(&scratch, &client, &["view"]));
@@ -3270,7 +3171,6 @@ fn view_answers_502_once_the_reopened_connection_is_cut_too_then_recovers() {
     let calls = fs::read_to_string(scratch.0.join("bin/scripts")).unwrap_or_default();
     let cut_out = scratch.0.join("bin/cut-out");
     scratch.write("bin/cut-out", "1000");
-    // So that the connection opened anew is cut too.
     let again = format!("echo 1000 > {}\n", cut_out.display());
     scratch.write(&format!("bin/before-{}", calls.lines().count() + 2), &again);
     let served = Served::of(on_client(&scratch, &client, &["view"]));
@@ -3305,8 +3205,6 @@ fn view_answers_502_for_a_reply_it_cant_read() {
     let mut hello = Vec::new();
     schema::frame::write(&mut hello, &json!({ "type": "serving" }), &[]).unwrap();
     fs::write(scratch.0.join("hello"), hello).unwrap();
-    // Unlinked first, as it is a link to this build. It says its hello, takes the request's
-    // length, which is all that the link needs of it, and sends the reply.
     let exe = format!("home/.pumpkin/{hex}/bin/pumpkin");
     fs::remove_file(scratch.0.join(&exe)).unwrap();
     let script = format!(
@@ -3328,8 +3226,6 @@ fn view_answers_502_for_a_reply_it_cant_read() {
     schema::frame::write(&mut body_past, &answer, &[]).unwrap();
     let mut other = Vec::new();
     schema::frame::write(&mut other, &json!({ "type": "reap" }), &[]).unwrap();
-    // A status or a type that would end its header and start another, as one that replaces the
-    // view's content security policy would.
     let status = viewed_reply("200 OK\r\nX-Injected: 1", json_type);
     let content_type = viewed_reply("200 OK", &format!("{json_type}\r\nX-Injected: 1"));
     let mut steps = Vec::new();
@@ -3365,7 +3261,6 @@ fn view_answers_502_for_a_reply_it_cant_read() {
     );
 }
 
-/// The frames of a view's reply of `status` and `content_type`, whose body is `{}`.
 fn viewed_reply(status: &str, content_type: &str) -> Vec<u8> {
     let answer = json!({
         "type": "viewed", "status": status, "content_type": content_type, "deflated": false,
@@ -3384,8 +3279,6 @@ fn view_asks_ec2_once_no_link_opens() {
     let hex = served(&scratch);
     scratch.write("bin/cut-out", "1000");
     let served = Served::of(on_client(&scratch, &client, &["view"]));
-    // A `serve` that ends before its hello, so that no link opens; then EC2 is asked, which the
-    // stand-in `aws` refuses.
     let exe = scratch.0.join(format!("home/.pumpkin/{hex}/bin/pumpkin"));
     let aside = scratch.0.join("aside");
     fs::rename(&exe, &aside).unwrap();
@@ -3423,7 +3316,6 @@ fn view_reopens_between_requests() {
     let first = got(&page, &path, &["state"]);
     let pid = fs::read_to_string(scratch.0.join("bin/link-pid")).unwrap();
     let pid = pid.trim().parse::<i32>().unwrap();
-    // A previously answered connection ends between requests, as when serve's idle time ends.
     rustix::process::kill_process(
         rustix::process::Pid::from_raw(pid).unwrap(),
         rustix::process::Signal::TERM,
@@ -3481,7 +3373,6 @@ fn ls_reports_separate_engine_volume() {
     let reply_path = scratch.0.join("reply.bin");
     fs::write(&reply_path, &reply).unwrap();
     let serve_rel = format!("home/.pumpkin/{hex}/bin/pumpkin");
-    // Unlink first: `served` hard-links the real test binary.
     fs::remove_file(scratch.0.join(&serve_rel)).unwrap();
     scratch.write_executable(
         &serve_rel,

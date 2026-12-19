@@ -63,10 +63,14 @@ Removing a line from `conf/members` revokes new connections within a minute. If 
 ## Upgrade
 
 1. Set `drain = {}` (or `drain = { reason = "upgrading host" }`) at the top level of `conf/settings.toml` (immediately after `envelope`). New jobs are refused while active ones finish; check progress with `./pumpkin ls --controller lab`.
-2. Once idle, check out the new tag, update `PUMPKIN_RELEASE` in `.env`, and rebuild without cache so Ubuntu security updates are pulled in: `nerdctl compose build --no-cache && nerdctl compose up --detach`. If replacement interrupted a job, run `./pumpkin reap --controller lab` with the build that started it.
+2. Once idle, check out the new tag and update `PUMPKIN_RELEASE` in `.env`. If the tag's `settings.toml` has another `envelope` major than `conf/settings.toml`, rewrite `conf/settings.toml` in its form, keeping your values. For 3.0, move `[containerd]`'s keys into `[providers.local.containerd]`. Then rebuild without cache so Ubuntu security updates are pulled in: `nerdctl compose build --no-cache && nerdctl compose up --detach`. If replacement interrupted a job, run `./pumpkin reap --controller lab` with the build that started it.
 3. After `./pumpkin ls --controller lab` reaches the new controller, remove `drain`.
 
 To pick up Ubuntu security updates between releases, repeat these steps on the current tag.
+
+### Versions
+
+The settings carry an `envelope` version, `M.m`. The [example settings](settings.toml) are of `3.0`. A job accepts settings of its own major version. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^3.0` for 3.0 or any later 3.x.
 
 ## Volumes and backups
 

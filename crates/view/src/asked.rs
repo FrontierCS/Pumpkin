@@ -1,16 +1,11 @@
-//! What a request of the view asks for ([`Asked`]), read from its path and query, and whether
-//! its method and origin admit it.
-
 use provider::RunTag;
 use voice::next;
 
 use super::http::{self, Method, Request, Response, Status};
 use super::trace;
 
-/// The path at which the page starts a stopped controller, by `POST`.
 pub(super) const START: &str = "/api/controller/start";
 
-/// What a request of the runs' data, or of the controller's start, asks for.
 pub(super) enum Asked {
     Runs {
         before: Option<String>,
@@ -34,7 +29,6 @@ pub(super) enum Asked {
     Cancelling {
         id: RunTag,
     },
-    /// The controller's start.
     Start,
     Trace {
         id: RunTag,
@@ -107,7 +101,6 @@ pub(super) fn allowed(
     at: &next::At,
 ) -> Result<(), Response> {
     let refused = |status, message: String| Err(Response::refused(status, &message));
-    // What changes something, and what else does it.
     let (what, instead) = match asked {
         Asked::Cancel { id } => (
             format!("the cancel of run {}", id.as_str()),
@@ -122,7 +115,7 @@ pub(super) fn allowed(
                 "start it from the page that `pumpkin view` serves, or run a command that reaches \
                  it, which starts it: {}",
                 match at {
-                    next::At::Controller(_) => next::of_runs("ls", at),
+                    next::At::Controller { .. } => next::of_runs("ls", at),
                     next::At::Runs(_) => "pumpkin ls".to_owned(),
                 }
             ),
@@ -148,9 +141,6 @@ pub(super) fn allowed(
     };
     match request.method {
         Method::Post => {
-            // Only the view's own page may send it: a page of another site can make the browser
-            // send a `POST` here, but the browser names that site in `Origin`, which the page
-            // can't change.
             let page = http::HOSTS.map(|host| format!("http://{host}:{port}"));
             let from = match &request.origin {
                 Some(origin) if page.contains(origin) => return Ok(()),

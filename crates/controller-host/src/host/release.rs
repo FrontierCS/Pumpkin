@@ -1,9 +1,3 @@
-//! In-place release synchronization for EC2 controllers (`pumpkin-admin release`).
-//!
-//! On a pin change, `release` stages the target under `/opt/pumpkin/releases/<tag>/`, then hands
-//! off to the new binary's `pumpkin-admin install` so it validates settings before flipping
-//! `/opt/pumpkin/current`.
-
 mod layout;
 mod pin;
 
@@ -37,8 +31,6 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_mins(2);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const INSTALL_TIMEOUT: Duration = Duration::from_mins(2);
 
-/// Returns `true` when `exe` lives under `/opt/pumpkin/releases/<tag>/bin/` and the release
-/// symlinks were converged; returns `false` for a standalone binary.
 pub(super) fn try_install_links(exe: &Path) -> Result<bool, String> {
     let root = Path::new(RELEASES_DIR);
     let Some(tag) = layout::release_tag_of(exe, root) else {
@@ -74,8 +66,6 @@ fn converge_link(link: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Records the converged release pin after `install` finishes binaries, units, and `sshd`, so a
-/// partial `handoff_install` retries on the next sync instead of taking the fast path.
 pub(super) fn mark_converged(exe: &Path) -> Result<(), String> {
     let root = Path::new(RELEASES_DIR);
     let Some(tag) = layout::release_tag_of(exe, root) else {
@@ -116,7 +106,7 @@ pub fn release() -> Result<Exit, String> {
     let value = source.read(&HOST.settings)?;
     let named = format!("the controller's settings, {source},");
     let mut tables = crate::job::settings_tables(&value, &named)?;
-    let (_, deployment) = crate::job::deployment(&mut tables, &named)?;
+    let (_, deployment) = crate::job::deployment(&mut tables, &named, target.envelopes())?;
     let Some(pin) = deployment.release else {
         return Ok(Exit::Success);
     };

@@ -1,10 +1,3 @@
-//! The page's cancel of a run: `pumpkin cancel` of it, run as a child of the server, which
-//! answers at once and reaps the child as the page next asks what it says, so that the page shows
-//! the command's own words.
-//!
-//! A child, as a cancel waits until the run has ended and its sandboxes are deleted, minutes on a
-//! provider whose sandboxes are instances, while the view answers one request at a time.
-
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read as _;
@@ -20,10 +13,8 @@ use workspace::Workspace;
 
 use super::http::{Response, Status};
 
-/// The most bytes of a cancel's output that the page reads: a cancel says a few lines.
 const SAID_MAX_BYTES: u64 = 64 * 1024;
 
-/// The cancels started so far, the latest of each run.
 #[derive(Default)]
 pub(super) struct Cancels {
     by_run: BTreeMap<String, Cancel>,
@@ -35,8 +26,6 @@ struct Cancel {
     said: Said,
 }
 
-/// A cancel's output: the file the process writes, in a directory of its own, until the process
-/// has ended and the output is read for the last time.
 enum Said {
     Saying(TempDir),
     Said(String),
@@ -45,9 +34,6 @@ enum Said {
 const SAID: &str = "said";
 
 impl Cancels {
-    /// Starts `pumpkin cancel` of run `id`, where `at` says, and answers with what it has said.
-    ///
-    /// Refuses with `409` if a cancel of the run is still going.
     pub(super) fn start(&mut self, id: &RunTag, at: &next::At) -> Response {
         let under_way = match self.by_run.get_mut(id.as_str()) {
             Some(cancel) => cancel.reaped().map(|ended| ended.is_none()),
@@ -73,8 +59,6 @@ impl Cancels {
         }
     }
 
-    /// What the latest cancel of run `id` has said, whether it ended and its exit code; refused if
-    /// none was started.
     pub(super) fn said(&mut self, id: &RunTag) -> Response {
         let Some(cancel) = self.by_run.get_mut(id.as_str()) else {
             return Response::refused(
@@ -107,9 +91,7 @@ impl Cancels {
         let exe = workspace::exe("expected it to run `pumpkin cancel`")?;
         let mut command = stdx::process::command(exe, Environment::Inherited);
         command.arg("cancel");
-        // Named always, as without `--runs` a machine whose runs go to a controller cancels the
-        // run there, and without `--controller` one with several controllers refuses.
-        command.args(at.flag());
+        command.args(at.flags());
         command.arg(id.as_str());
         let child = stdx::process::spawn(&mut command, Stdio::null(), said.into(), also.into())?;
         let cancel = Cancel {
@@ -117,7 +99,6 @@ impl Cancels {
             ended: None,
             said: Said::Saying(scratch),
         };
-        // The last, if any, has ended, and was reaped.
         self.by_run.insert(id.as_str().to_owned(), cancel);
         Ok(())
     }
