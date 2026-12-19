@@ -29,6 +29,8 @@ const UNREACHED: &str = "20261108-120500-0a000006";
 
 const BAD_NAME: &str = "20261108-lost name";
 
+const OTHER_FORM: &str = "20261108-120220-0a000011";
+
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -58,6 +60,12 @@ fn reaps() {
         Some(failed),
     );
     write_record(&scratch, BAD_NAME, true, None);
+    let other =
+        json!({ "version": "9.9.9", "commit": { "hash": "0f3a2b1c9d8e", "date": "2026-11-08" } });
+    scratch.write(
+        &format!("runs/{OTHER_FORM}/record.json"),
+        &json!({ "record_version": "pumpkin.record/v9", "pumpkin": other, "args": [] }),
+    );
     scratch.write("runs/notes/todo", "");
     scratch.write(&format!("runs/{LOST}/sockets/agent-0/s"), "");
     let reap = |runs: &str| {
@@ -124,6 +132,7 @@ fn reaps() {
             pumpkin: <scratch>/runs/20261108-120400-0a000005/driver.pid isn't there: expected the record of a run to have it
             pumpkin: run 20261108-120500-0a000006's sandboxes on provider `local`, if it left any, can't be removed, as it can't be reached: connecting to containerd at /nonexistent/containerd.sock failed: No such file or directory (os error 2): check that containerd is running and that this user can access its socket; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120500-0a000006, to stop reaping it
             pumpkin: run 20261108-lost name can't be reaped: the record <scratch>/runs/20261108-lost name is named by no run tag (the run tag `20261108-lost name` holds ` `: use only ASCII letters, digits, `_`, `.` and `-`): expected a record that `pumpkin run` made
+            pumpkin: to reap runs made by pumpkin 9.9.9 (0f3a2b1c9 2026-11-08), use that build: 20261108-120220-0a000011
             pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
             pumpkin: 3 runs can't be reaped, as said above: fix what each says, and reap again
             pumpkin: to reap again: pumpkin reap --runs <scratch>/runs
@@ -145,10 +154,12 @@ fn reaps() {
             $ PATH= pumpkin reap --runs runs
             exit status: Some(3)
             pumpkin: run 20261108-120500-0a000006's sandboxes on provider `local`, if it left any, can't be removed, as it can't be reached: connecting to containerd at /nonexistent/containerd.sock failed: No such file or directory (os error 2): check that containerd is running and that this user can access its socket; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120500-0a000006, to stop reaping it
+            pumpkin: to reap runs made by pumpkin 9.9.9 (0f3a2b1c9 2026-11-08), use that build: 20261108-120220-0a000011
             pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
             pumpkin: to reap again once it can be reached: pumpkin reap --runs <scratch>/runs
             $ PATH= pumpkin reap --runs runs
             exit status: Some(0)
+            pumpkin: to reap runs made by pumpkin 9.9.9 (0f3a2b1c9 2026-11-08), use that build: 20261108-120220-0a000011
             $ PATH= pumpkin reap --runs nowhere
             exit status: Some(1)
             pumpkin: nowhere: No such file or directory (os error 2): expected the directory that runs are recorded in, as `--runs` names it

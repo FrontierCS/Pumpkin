@@ -7,7 +7,7 @@ use containerd_provider::Containerd;
 use ec2::Ec2;
 use modal::Modal;
 use provider::{SandboxId, Sweep, Unusable};
-use runtime::{Reaped, Record, Writer};
+use runtime::{ReadError, Reaped, Record, Writer};
 use rustix::process::{Pid, Signal};
 use schema::ir::Name;
 use schema::words::counted;
@@ -62,7 +62,8 @@ impl Scope<'_> {
                 if !path.try_exists().context(path.display())? {
                     return Ok(None);
                 }
-                if controller {
+                let opened = Record::open(&dir);
+                if controller || matches!(opened, Err(ReadError::Form(_))) {
                     let other = |build| {
                         Ok(Some(Reaping::Other {
                             id: id.clone(),
@@ -75,7 +76,7 @@ impl Scope<'_> {
                         Writer::Older => return other(None),
                     }
                 }
-                let record = Record::open(&dir)?;
+                let record = opened?;
                 if record.driver()?.is_some() {
                     return Ok(None);
                 }
