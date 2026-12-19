@@ -1,6 +1,3 @@
-//! A release ships a launcher, its one-line pin and the static archive named by the pin.
-//! Publication checks all three against the tag before attaching them to a draft.
-
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -11,7 +8,7 @@ use stdx::Context as _;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 
 use crate::repo::{Repo, STEP_TIMEOUT};
-use crate::{Result, build, ran, read, root, step, tools};
+use crate::{Result, build, embedded, ran, read, root, step, tools};
 
 struct Release<'a> {
     tag: &'a str,
@@ -65,7 +62,6 @@ pub(super) fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
     }
 
     fs::create_dir_all(&output).context(format_args!("making {} failed", output.display()))?;
-    // Stage on the output filesystem so each checked artifact can replace its predecessor.
     let staging = tempfile::Builder::new()
         .prefix(".build.")
         .tempdir_in(&output);
@@ -122,18 +118,6 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
     let license = root().join("dist/buildifier-LICENSE");
     fs::copy(&license, dist.join("buildifier-LICENSE"))
         .context(format_args!("copying {} failed", license.display()))?;
-    // Strip the Go debug sections shipped in Buildifier's upstream release.
-    let buildifier = format!("dist/bin/{}", install::File::Buildifier.name());
-    let libdir = tools::rustc(&["--print", "target-libdir"])?;
-    let tools_dir = Path::new(&libdir)
-        .parent()
-        .ok_or("rustc reported no tool directory")?;
-    let mut strip = program(tools_dir.join("bin/rust-objcopy"), dir);
-    ran(
-        strip.args(["--strip-debug", &buildifier]),
-        step(STEP_TIMEOUT),
-    )?;
-
     create_archive(&dist, &dir.join(archive))?;
     let unpacked = dir.join("unpacked");
     fs::create_dir(&unpacked).context(format_args!("making {} failed", unpacked.display()))?;
@@ -170,7 +154,6 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
 }
 
 fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
-    // build() sets the installed files' modes. Give the other members fixed modes as well.
     for (name, mode) in [
         ("bin", 0o755),
         ("buildifier-LICENSE", 0o644),
@@ -192,7 +175,6 @@ fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
             "--gname=",
         ])
         .args(["--xz", "--options=xz:threads=1", "--no-recursion", "bin"]);
-    // Name order keeps the archive compact and puts pumpkin before its admin hard link.
     let mut files = install::File::ALL;
     files.sort_unstable_by_key(|file| file.name());
     for file in files {
@@ -209,7 +191,7 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
     let pumpkin = install::File::Pumpkin.name();
     for file in install::File::ALL {
         let name = file.name();
-        if file.is_link() {
+        if file == install::File::PumpkinAdmin {
             let inode = |name: &str| {
                 let path = dir.join("bin").join(name);
                 fs::metadata(&path)
@@ -221,33 +203,27 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
             }
             continue;
         }
-        if !file.is_executable() {
-            let path = dir.join("bin").join(name);
-            if fs::metadata(&path).context(path.display())?.len() == 0 {
-                return Err(format!("archived bin/{name} is empty").into());
-            }
-            continue;
-        }
-        let mut described = program("file", dir);
-        described
-            .args(["--brief", &format!("bin/{name}")])
-            .env("LC_ALL", "C");
-        let elf = read(&mut described, STEP_TIMEOUT)?;
-        if !(elf.starts_with("ELF 64-bit")
-            && elf.contains("x86-64")
-            && ["statically linked", "static-pie linked", "static linked"]
-                .iter()
-                .any(|kind| elf.contains(kind)))
-        {
-            return Err(format!("bin/{name} is {elf}: expected a static x86-64 ELF").into());
-        }
+        static_elf(&Path::new("bin").join(name), dir)?;
     }
     let bin = dir.join("bin");
-    let mut buildifier = program(bin.join(install::File::Buildifier.name()), dir);
-    ran(buildifier.arg("--version"), step(STEP_TIMEOUT))?;
+    let cache = dir.join("cache");
+    write(&dir.join("formatted.star"), "X = 1\n")?;
+    let mut formatted = program(bin.join(pumpkin), dir);
+    formatted
+        .args(["fmt", "--check", "formatted.star"])
+        .env("XDG_CACHE_HOME", &cache);
+    ran(&mut formatted, step(STEP_TIMEOUT))?;
+    let extracting = cache.join("pumpkin/install");
+    let entries = fs::read_dir(&extracting).context(extracting.display())?;
+    let mut dirs = entries.filter_map(|entry| Some(entry.ok()?.path()));
+    let Some(extracted) = dirs.find(|path| path.is_dir()) else {
+        return Err(format!("archived bin/{pumpkin} extracted nothing").into());
+    };
+    for name in embedded::executables() {
+        static_elf(&extracted.join(name), dir)?;
+    }
     let mut archived = program(bin.join(pumpkin), dir);
     let version = read(archived.arg("--version"), STEP_TIMEOUT)?;
-    // The admin hard link must dispatch by its invocation name.
     let admin = install::File::PumpkinAdmin.name();
     let admin_version = read(program(bin.join(admin), dir).arg("--version"), STEP_TIMEOUT)?;
     if admin_version.strip_prefix(admin) != version.strip_prefix(pumpkin) {
@@ -262,6 +238,21 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
         );
     }
     println!("{version}");
+    Ok(())
+}
+
+fn static_elf(path: &Path, dir: &Path) -> Result<()> {
+    let mut described = program("file", dir);
+    described.arg("--brief").arg(path).env("LC_ALL", "C");
+    let elf = read(&mut described, STEP_TIMEOUT)?;
+    if !(elf.starts_with("ELF 64-bit")
+        && elf.contains("x86-64")
+        && ["statically linked", "static-pie linked", "static linked"]
+            .iter()
+            .any(|kind| elf.contains(kind)))
+    {
+        return Err(format!("{} is {elf}: expected a static x86-64 ELF", path.display()).into());
+    }
     Ok(())
 }
 

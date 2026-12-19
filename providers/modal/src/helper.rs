@@ -3,6 +3,7 @@ use std::process::{Command, Output};
 use std::time::Duration;
 use std::{fmt, fs};
 
+use embedded::Embedded;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use stdx::process::{self, Bound, Echo, Failure, Run};
@@ -30,19 +31,9 @@ pub(crate) const EXPECTED: &str = "expected Modal to answer by then";
 pub(crate) const IMPORT_TIMEOUT: Duration = Duration::from_secs(3600);
 
 pub(crate) fn installed() -> Result<PathBuf, String> {
-    let pumpkin = workspace::exe("expected Modal's helper beside it")?;
-    let helper = pumpkin.with_file_name(install::File::ModalHelper.name());
-    let lock = pumpkin.with_file_name(install::File::ModalLock.name());
-    for file in [&helper, &lock] {
-        if !file.is_file() {
-            return Err(format!(
-                "{} doesn't exist: expected Modal's helper and its lock beside `pumpkin`, as \
-                 `cargo xtask build` puts them",
-                file.display()
-            ));
-        }
-    }
-    Ok(helper)
+    embedded::path(Embedded::ModalHelper).map_err(|error| {
+        format!("Modal is reached through a helper that `pumpkin` embeds: {error}")
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]

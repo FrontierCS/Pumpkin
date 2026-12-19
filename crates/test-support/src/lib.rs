@@ -1,5 +1,3 @@
-//! What the tests of more than one of Pumpkin's crates share.
-
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -34,16 +32,10 @@ pub mod workflows;
 
 pub use test_dir::TestDir;
 
-/// A complete workflow, in the IR's JSON.
-///
-/// Its roles are an agent with a model route, the target of its job function `train`, and the
-/// target of its final call, in that order. Their images' digests, commands, files, standard
-/// input and environment are placeholders, and so are the bodies' files.
 pub fn workflow() -> Value {
     serde_json::from_str(include_str!("workflow.json")).unwrap()
 }
 
-/// [`workflow`] with its agent's model route removed, so that a run of it needs no upstream.
 pub fn unrouted() -> Value {
     let mut ir = workflow();
     ir["roles"][0]["runtime"]["agent"]
@@ -53,10 +45,8 @@ pub fn unrouted() -> Value {
     ir
 }
 
-/// How long a test waits for what only a test that hangs never sees, so no outcome rests on it.
 pub const HUNG: Duration = Duration::from_secs(60);
 
-/// A request's deadline, [`HUNG`] from now, as a time on [`Machine`].
 pub fn hung() -> Duration {
     Machine.now() + HUNG
 }
@@ -67,7 +57,6 @@ pub struct SessionOptions {
     pub models: bool,
 }
 
-/// Connects `meeting` and opens its session on [`Machine`] with no cancellation.
 pub fn open(
     meeting: Pending,
     by: Duration,
@@ -93,7 +82,6 @@ pub fn open(
     Ok((session, arrivals))
 }
 
-/// Returns a connected gateway [`Carried`] and peer [`UnixStream`].
 pub fn carried_pair() -> (Carried, UnixStream) {
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -115,8 +103,6 @@ pub fn carried_pair() -> (Carried, UnixStream) {
     (carried, peer)
 }
 
-/// The files and empty directories below `dir`, by their paths from it, sorted, each executable
-/// file marked `*`.
 pub fn files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .unwrap()
@@ -142,20 +128,14 @@ pub fn files(dir: &Path) -> Vec<String> {
     lines
 }
 
-/// A shell function, `ctl`, that runs `sandboxctl` with its arguments. It prints the command line
-/// and its exit status, then what it printed, indented.
 pub const CTL: &str = r#"
     ctl() { out=$(sandboxctl "$@" 2>&1); echo "\$ sandboxctl $*: exit $?"; [ -z "$out" ] || echo "  $out"; }"#;
 
-/// A small public image, pinned by the digest of its index, that the tests' images build on.
 pub const BUSYBOX: &str =
     "busybox@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e";
 
-/// The `linux/amd64` single-platform OCI manifest inside [`BUSYBOX`], fully qualified for `ctr`
-/// and `containerd::Client`.
 pub const BUSYBOX_IMAGE: &str = "docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4";
 
-/// Containerd Unix socket path used by live tests (`PUMPKIN_CONTAINERD_SOCKET` or default).
 pub fn containerd_socket() -> PathBuf {
     std::env::var_os("PUMPKIN_CONTAINERD_SOCKET")
         .filter(|value| !value.is_empty())
@@ -165,7 +145,6 @@ pub fn containerd_socket() -> PathBuf {
         )
 }
 
-/// Containerd namespace used by live tests (`PUMPKIN_CONTAINERD_NAMESPACE` or `"pumpkin"`).
 pub fn containerd_namespace() -> String {
     std::env::var("PUMPKIN_CONTAINERD_NAMESPACE")
         .ok()
@@ -173,7 +152,6 @@ pub fn containerd_namespace() -> String {
         .unwrap_or_else(|| "pumpkin".to_owned())
 }
 
-/// BuildKit daemon address used by live tests (`PUMPKIN_BUILDKIT_HOST` or default Unix socket).
 pub fn buildkit_host() -> String {
     std::env::var("PUMPKIN_BUILDKIT_HOST")
         .ok()
@@ -181,7 +159,6 @@ pub fn buildkit_host() -> String {
         .unwrap_or_else(|| "unix:///run/buildkit/buildkitd.sock".to_owned())
 }
 
-/// `ctr`, pinned to [`containerd_socket`] and [`containerd_namespace`].
 pub fn ctr() -> Command {
     let mut cmd = stdx::process::command("ctr", Environment::Only(&["HOME", "PATH"]));
     cmd.arg("--address")
@@ -191,26 +168,17 @@ pub fn ctr() -> Command {
     cmd
 }
 
-/// The static `sandboxd` that `PUMPKIN_SANDBOXD` names, by its canonical path.
 pub fn sandboxd() -> PathBuf {
-    let Some(sandboxd) = std::env::var_os("PUMPKIN_SANDBOXD") else {
+    let built = Path::new(env!("PUMPKIN_EMBEDDED")).join("sandboxd");
+    built.canonicalize().unwrap_or_else(|error| {
         panic!(
-            "`PUMPKIN_SANDBOXD` is unset: run the ignored tests with `cargo xtask live \
-             containerd`, which builds sandboxd and sets it"
-        );
-    };
-    PathBuf::from(sandboxd).canonicalize().unwrap()
+            "{} can't be found ({error}): run the ignored tests with `cargo xtask live \
+             containerd`, which builds it",
+            built.display()
+        )
+    })
 }
 
-/// The standard outputs that `record`, a run's record, holds, each after a line naming whose it is.
-///
-/// The agent's command's, then each call's commands', in the order of the jobs' numbers and then
-/// of the commands'; not a lease's commands', whose log entries hold their ends. An output that
-/// can't be read as UTF-8 is left out, and ends its call's list.
-///
-/// # Panics
-///
-/// Panics if a job's directory isn't named by its number.
 pub fn standard_outputs(record: &Path) -> Vec<String> {
     let mut lines = Vec::new();
     let mut shown = |whose: String, stdout: PathBuf| {
@@ -229,8 +197,6 @@ pub fn standard_outputs(record: &Path) -> Vec<String> {
             Sandbox::Agent => {
                 shown(whose, dir.join(agent));
             }
-            // A call's body runs each of its commands with its output in `log/<c>`, its `c`th,
-            // under the names the agent's command's has in `log`.
             Sandbox::Job => {
                 let name = agent.file_name().unwrap();
                 let commands = dir.join(log_dir().as_str());
@@ -247,7 +213,6 @@ pub fn standard_outputs(record: &Path) -> Vec<String> {
     lines
 }
 
-/// The kind of sandbox that a directory of a run's record is of.
 #[derive(Clone, Copy)]
 enum Sandbox {
     Agent,
@@ -255,14 +220,6 @@ enum Sandbox {
     Lease,
 }
 
-/// What `record`, a run's record, keeps of each sandbox, the agent's, each call's, each lease's.
-///
-/// Its `sandbox.json`, on one line, after whose it is.
-///
-/// # Panics
-///
-/// Panics if a job's directory isn't named by its number, or a `sandbox.json` can't be read as
-/// JSON.
 pub fn sandboxes(record: &Path) -> Vec<String> {
     let mut lines = Vec::new();
     for (whose, dir, _) in sandbox_dirs(record) {
@@ -279,8 +236,6 @@ pub fn sandboxes(record: &Path) -> Vec<String> {
     lines
 }
 
-/// Who each sandbox's directory in `record`, a run's record, is of, and the directory, below
-/// `record`: the agent's, then each job's, then each lease's, each in the order of their numbers.
 fn sandbox_dirs(record: &Path) -> impl Iterator<Item = (String, String, Sandbox)> {
     let numbered = |kind: &'static str, whose: &'static str, sandbox: Sandbox| {
         let entries = fs::read_dir(record.join(kind)).into_iter().flatten();

@@ -48,8 +48,9 @@ xflags::xflags! {
             /// Start a local controller, run examples/smoke and check its members.
             cmd controller {}
         }
-        /// Build static sandboxd and ec2-boot binaries and print the path of sandboxd.
-        cmd sandboxd {}
+        /// Build the executables that `pumpkin` embeds, and print the directory of them that its
+        /// build script reads. `build`, `test` and `ci` build them first.
+        cmd embed {}
         /// Build and install Pumpkin under <root>/bin on Linux x86-64.
         cmd build {
             /// Defaults to this checkout's .pumpkin directory.

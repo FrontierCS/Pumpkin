@@ -11,8 +11,8 @@ doctest = false
 
 [dependencies]
 containerd = { path = "../containerd" }
+embedded = { path = "../embedded" }
 engine = { path = "../engine" }
-install = { path = "../install" }
 lang = { path = "../lang" }
 placement = { path = "../placement" }
 recipe = { path = "../recipe" }
@@ -20,7 +20,6 @@ runtime = { path = "../runtime" }
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }
 voice = { path = "../voice" }
-workspace = { path = "../workspace" }
 rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true

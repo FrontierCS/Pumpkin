@@ -1,5 +1,3 @@
-//! Placement with no engine or provider executable on PATH.
-
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -11,7 +9,7 @@ use super::{A100, BUILDKIT, EC2, HELLO, Scratch, machine, write_example, write_h
 fn offline(scratch: &Scratch, action: &str, entry: &str, config: &str) -> Command {
     let mut command = scratch.pumpkin(&[action, entry, "--config", config]);
     if action == "run" {
-        command.args(["--sandboxd", "sandboxd", "--runs", "runs"]);
+        command.args(["--runs", "runs"]);
     }
     command.env("PATH", scratch.0.join("empty"));
     command
@@ -95,9 +93,7 @@ const CPU: &str =
 fn private_gateway() {
     let scratch = Scratch::new();
     write_hello(&scratch, "test=placement");
-    scratch.write_sandboxd("sandboxd");
     scratch.write("ec2.toml", &format!("{BUILDKIT}\n{EC2}"));
-    // Modal's smaller class takes every role. The unused EC2 provider needs no gateway.
     let both = format!("{BUILDKIT}\n{EC2}\n{A100}\n{CPU}");
     scratch.write("both.toml", &both);
     accepted(offline(&scratch, "check", HELLO, "both.toml"));
@@ -108,7 +104,6 @@ fn private_gateway() {
             "{stderr}"
         );
     }
-    // Only EC2 can give the first role less than 0.125 CPU.
     let task = fs::read_to_string(scratch.0.join(HELLO)).unwrap();
     scratch.write(
         HELLO,
@@ -161,7 +156,6 @@ fn modal_resource_limits() {
         assert!(!stderr.contains("add a class"), "{stderr}");
         assert!(!stderr.contains("lower the role"), "{stderr}");
     }
-    // Modal publishes no range for a role with a GPU.
     let gpu = json!({"count": 1, "model": "H100"});
     let needs = json!({"cpu_millis": 124, "memory_bytes": 128 << 20, "gpu": gpu});
     let stderr = refused(check(needs));
@@ -177,7 +171,6 @@ fn modal_resource_limits() {
     ] {
         accepted(check(needs));
     }
-    // A smaller class still suggests a request within the range.
     scratch.write("modal.toml", &format!("{BUILDKIT}\n{A100}\n{CPU}"));
     let needs = json!({"cpu_millis": 1000, "memory_bytes": 400_u64 << 30});
     let stderr = refused(check(needs));

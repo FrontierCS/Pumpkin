@@ -1,5 +1,3 @@
-//! Live checks against local containerd/BuildKit and a local containerd controller.
-
 mod controller;
 
 use std::fs;
@@ -8,20 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-use stdx::Context as _;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run, Stream};
 
 pub(crate) use self::controller::controller;
 use crate::repo::{Repo, STEP_TIMEOUT};
-use crate::{
-    BUILD_TIMEOUT, Placed, Result, install_file, root, sandboxd, star, step, subcommand,
-    target_dir, tools, wait,
-};
+use crate::{BUILD_TIMEOUT, Result, embedded, root, step, subcommand, target_dir, tools, wait};
 
-/// Allows a stopped controller to start (up to ten minutes), plus reconnects and uploads.
 const PUMPKIN_TIMEOUT: Duration = Duration::from_hours(1);
 
-/// Keep in sync with the probes in `examples/smoke`.
 const CHECKS_PER_SANDBOX: usize = 6;
 
 pub(crate) fn containerd() -> Result<()> {
@@ -37,21 +29,8 @@ pub(crate) fn containerd() -> Result<()> {
     }
 }
 
-/// Builds the command shared by live containerd checks and snapshot updates.
 pub(crate) fn containerd_tests() -> Result<Command> {
-    star::link()?;
-    let built = sandboxd()?;
-    // Roles run under their own UIDs, so they need execute permission regardless of the umask.
-    let install = root().join("bin/live");
-    fs::create_dir_all(&install).context(format_args!("making {} failed", install.display()))?;
-    let sandboxd = install::File::Sandboxd.name();
-    let sandboxd = install_file(&install, sandboxd, Placed::Copy(&built, 0o755))?;
-    let boot = install::File::Ec2Boot.name();
-    install_file(
-        &install,
-        boot,
-        Placed::Copy(&built.with_file_name(boot), 0o755),
-    )?;
+    embedded::build()?;
     let test = [
         "nextest",
         "run",
@@ -62,12 +41,9 @@ pub(crate) fn containerd_tests() -> Result<Command> {
         "--run-ignored",
         "only",
     ];
-    let mut test = subcommand(tools::NEXTEST, &test)?;
-    test.env("PUMPKIN_SANDBOXD", sandboxd);
-    Ok(test)
+    subcommand(tools::NEXTEST, &test)
 }
 
-/// Returns the smoke run ID once it holds all its leases, so a lost-run check kills an active job.
 fn holding(pumpkin: &dyn Fn(&[&str]) -> Command) -> Result<String> {
     let args = [
         "run",
@@ -119,13 +95,11 @@ fn kill_job(home: &Path, host: &str, port: Option<u16>, alias: &str, id: &str) -
     let kill = format!("systemctl --user kill --signal=KILL pumpkin-job-{id}");
     let mut ssh = ssh(home, port, alias);
     ssh.arg(format!("pumpkin@{host}")).arg(&kill);
-    // Capture output to keep SSH from leaving inherited streams nonblocking if it is killed.
     let how = Run::new(Bound::Within(STEP_TIMEOUT), Echo::Line).named("ssh");
     process::run(&mut ssh, how).map_err(|failure| failure.to_string())?;
     Ok(())
 }
 
-/// Prepares SSH with Pumpkin's pinned keys. The caller supplies the destination and command.
 fn ssh(home: &Path, port: Option<u16>, alias: &str) -> Command {
     let kept = home.join(".config/pumpkin/ssh");
     let known_hosts = format!("UserKnownHostsFile={}", kept.join("known_hosts").display());
@@ -150,7 +124,6 @@ fn ssh(home: &Path, port: Option<u16>, alias: &str) -> Command {
     ssh
 }
 
-/// Rejects tracked changes because the live run is reported and reproduced by commit.
 fn head_commit() -> Result<String> {
     let repo = Repo { root: root() };
     let commit = repo.git(["rev-parse", "HEAD"])?;
@@ -165,7 +138,6 @@ fn head_commit() -> Result<String> {
     Ok(commit)
 }
 
-/// Preserves `.git` and `.pumpkin` between runs while supplying fresh examples and a local build.
 fn task_repository(dir: &str) -> Result<PathBuf> {
     let repo = target_dir()?.join(dir);
     let made =
@@ -174,7 +146,6 @@ fn task_repository(dir: &str) -> Result<PathBuf> {
     if !repo.join(".git").exists() {
         Repo { root: &repo }.git(["init", "--quiet"])?;
     }
-    // Clear the previous copy in case an example was removed.
     let read = |error: std::io::Error| format!("reading {} failed: {error}", repo.display());
     for entry in fs::read_dir(&repo).map_err(read)? {
         let entry = entry.map_err(read)?;
@@ -266,10 +237,8 @@ fn started(pumpkin: &mut Command) -> Result<(Child, ChildStderr)> {
     Ok((child, stderr))
 }
 
-/// Checks controller job identity, result validity and sandbox deletion.
 fn checked(record: &Path, result: impl FnOnce(&[serde_json::Value]) -> Vec<String>) -> Vec<String> {
     let mut failed = Vec::new();
-    // Check sandbox records even when the outcome is unreadable.
     let outcome = read(&record.join("outcome.json")).unwrap_or_else(|error| {
         failed.push(error);
         serde_json::Value::Null

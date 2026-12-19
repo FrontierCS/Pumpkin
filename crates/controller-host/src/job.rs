@@ -334,6 +334,9 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     if let Err(error) = installs::collect(home, jobs) {
         say(format_args!("pruning the installs failed: {error}"));
     }
+    if let Err(error) = embedded::prune() {
+        say(format_args!("pruning the extracted files failed: {error}"));
+    }
     store::collect(&home.join(STORE))?;
     let mut observed = Vec::new();
     let expired = |id: &String| retention::jobs::expired(link::started(id), now);

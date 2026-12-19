@@ -1,22 +1,13 @@
-//! The formatter of `.star` files, `buildifier` beside `pumpkin`: `pumpkin fmt` formats files with
-//! it, and `pumpkin check` lints a task's files with it.
-//!
-//! The formatter is buildifier, Bazel's formatter of Starlark, and this module alone knows it:
-//! each file's text goes to it on its standard input, and what it gives back is read here, so
-//! that none of its flags or forms is `pumpkin`'s interface, and another formatter could take its
-//! place.
-
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 use std::{fs, io};
 
+use embedded::Embedded;
 use lang::Finding;
 use serde::Deserialize;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
-// No configuration file, so that every `.star` file is written alike, wherever it is; and each
-// text is read as a generic Starlark file, not one of Bazel's, whatever its name.
 const ALWAYS: [&str; 2] = ["--config=off", "--type=default"];
 
 // The formatter answers at once, so this bound ends only one that hangs. It is TigerBeetle's
@@ -24,9 +15,6 @@ const ALWAYS: [&str; 2] = ["--config=off", "--type=default"];
 // https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L462-L469
 const FORMAT_TIMEOUT: Duration = Duration::from_mins(10);
 
-/// The lints that a file can raise, by the formatter's name for each, with the message that
-/// says what is wrong and what to do. The formatter's other lints are of Bazel's own files, or
-/// of what the language refuses before any lint.
 const LINTS: [(&str, &str); 19] = [
     (
         "load",
@@ -120,7 +108,6 @@ struct Report {
 
 #[derive(Deserialize)]
 struct Linted {
-    /// Whether the formatter reads the file as Starlark.
     valid: bool,
     warnings: Vec<Warning>,
 }
@@ -139,9 +126,6 @@ struct Position {
 }
 
 impl Position {
-    /// The byte offset in `text` of this position, whose line and column count from 1, a column in
-    /// characters; a column one past a line's last character is the line's end. None if `text` has
-    /// no such place.
     fn offset(&self, text: &str) -> Option<usize> {
         let start = match self.line.checked_sub(1)? {
             0 => 0,
@@ -157,29 +141,16 @@ impl Position {
 pub struct Formatter(PathBuf);
 
 impl Formatter {
-    /// The formatter installed beside this `pumpkin`.
-    pub fn beside() -> Result<Self, String> {
-        let pumpkin = workspace::exe("expected the formatter beside it")?;
-        let formatter = pumpkin.with_file_name(install::File::Buildifier.name());
-        if !formatter.is_file() {
-            return Err(format!(
-                "{} doesn't exist: expected the formatter of `.star` files beside `pumpkin`, as \
-                 `cargo xtask build` puts it",
-                formatter.display()
-            ));
-        }
-        Ok(Self(formatter))
+    pub fn embedded() -> Result<Self, String> {
+        embedded::path(Embedded::Buildifier).map(Self)
     }
 
-    /// `text` formatted; or, if the formatter reads it as no Starlark, the line and column where
-    /// it says so, if it says. The outer error is a failure of the formatter.
     fn format(&self, text: &str) -> Result<Result<String, Option<(usize, usize)>>, String> {
         match self.run(&["--mode=fix"], text) {
             Ok(output) => String::from_utf8(output.stdout)
                 .map(Ok)
                 .map_err(|_| "the formatter wrote a text that isn't UTF-8".to_owned()),
             Err(Failure::Exited { output, .. }) if output.status.code() == Some(1) => {
-                // Its first line is `<stdin>:<line>:<column>: <message>`.
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let place = stderr.strip_prefix("<stdin>:").and_then(|rest| {
                     let mut numbers = rest.splitn(3, ':').map(str::parse::<usize>);
@@ -191,9 +162,6 @@ impl Formatter {
         }
     }
 
-    /// The lints that `text` raises, in the order of the text. It fails if the formatter doesn't
-    /// report on `text` as it is to: it doesn't read it as Starlark, or reports a lint that
-    /// [`LINTS`] lacks or a place that `text` lacks.
     pub(crate) fn lint(&self, text: &str) -> Result<Vec<Finding>, String> {
         let args = ["--mode=check", "--lint=warn", "--format=json"];
         let output = self
@@ -238,10 +206,7 @@ impl Formatter {
         Ok(findings)
     }
 
-    // `run` takes a command that stops reading its input as no failure. The formatter reads all
-    // of its text before it exits, so one that exits with 0 read all of it.
     fn run(&self, args: &[&str], text: &str) -> Result<Output, Failure> {
-        // No variable of this process's environment, which could steer the formatter.
         let mut command = stdx::process::command(&self.0, Environment::Only(&[]));
         command.args(ALWAYS).args(args);
         let how = Run::new(Bound::Within(FORMAT_TIMEOUT), Echo::Silent).input(text.as_bytes());
@@ -249,7 +214,6 @@ impl Formatter {
     }
 }
 
-/// Whether `file` was already formatted; if not, rewrites it, unless `check`.
 pub fn formatted(formatter: &Formatter, file: &Path, check: bool) -> Result<bool, String> {
     let shown = file.display();
     let text =
@@ -304,11 +268,9 @@ fn below(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir).map_err(read)? {
         let entry = entry.map_err(read)?;
-        // The kind of the entry itself: a symbolic link is neither of these.
         let kind = entry.file_type().map_err(read)?;
         entries.push((entry.file_name(), kind));
     }
-    // So that the files, and their problems, come in an order of their own, not the directory's.
     entries.sort_by(|(one, _), (other, _)| one.cmp(other));
     for (name, kind) in entries {
         if name.as_encoded_bytes().starts_with(b".") {

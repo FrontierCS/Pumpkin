@@ -1,5 +1,3 @@
-//! CI starts each dependent check as soon as its prerequisite succeeds.
-
 use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -10,7 +8,9 @@ use stdx::process::{self, Bound, Echo, Failure, Run, Runs, Stream};
 
 use crate::repo::{Repo, STEP_TIMEOUT};
 use crate::terraform::{EXAMPLE, MODULE, Terraform};
-use crate::{BUILD_TIMEOUT, Result, cargo, doc_examples, fmt, root, star, tests_pumpkin, tools};
+use crate::{
+    BUILD_TIMEOUT, Result, cargo, doc_examples, fmt, root, star, target_dir, tests_pumpkin, tools,
+};
 
 pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
     let started = Instant::now();
@@ -18,20 +18,21 @@ pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
     let mut report = Report::default();
     report.record(doc_examples::check(repo));
 
-    // Discover tracked files and fetch pinned tools before any children need supervision.
     let rustfmt = report.record(fmt::rustfmt(true));
     let prettier = report.record(fmt::prettier(repo, true)).flatten();
     let tsc = report.record(typescript(repo));
     let page = report.record(page_tests(repo));
     let terraform = report.record(Terraform::prepare());
-    let star = report.record(star::link().and_then(|link| Ok((link, star::files(repo)?))));
+    let star = report.record(star::files(repo));
     let mut nextest = report.record(tools::fetched(tools::NEXTEST));
 
     let mut runs = Runs::default();
-    Check::Clippy.start(&mut runs, clippy());
     if let Some(tf) = &terraform {
         Check::TerraformFmt(tf).start(&mut runs, tf.fmt());
     }
+    Check::Embed.start(&mut runs, cargo(&["xtask", "embed"]));
+    Check::Clippy.start(&mut runs, clippy());
+    let mut waiting = 2;
     for (check, command) in [
         (Check::Rustfmt, rustfmt),
         (Check::Prettier, prettier),
@@ -44,9 +45,6 @@ pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
     }
 
     while let Some(((check, command), result)) = runs.next().or_else(|| {
-        // The tests never started, as a check they wait on failed. Among them is the repository
-        // lint, which needs only xtask's tests built. Run it alone once every other check has
-        // ended, so it never waits on cargo's build lock, and this run reports its problems too.
         Check::Lint.start(&mut runs, lint(&nextest.take()?));
         runs.next()
     }) {
@@ -62,20 +60,18 @@ pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
             Check::TerraformInit(tf, directory) => {
                 Check::TerraformValidate(directory).start(&mut runs, tf.validate(directory));
             }
+            Check::Embed | Check::Rustdoc => {
+                waiting -= 1;
+                if waiting == 0 {
+                    build_tests(&mut runs, star.as_ref());
+                }
+            }
             Check::Clippy => Check::Rustdoc.start(&mut runs, rustdoc()),
-            Check::Rustdoc => {
-                if let Some((buildifier, files)) = &star {
-                    eprintln!("Building tests…");
-                    Check::BuildTests(buildifier, files).start(&mut runs, test_build());
-                }
-            }
-            Check::BuildTests(buildifier, files) => {
-                match report.record(starlark(repo, buildifier, files, output)) {
-                    Some(Some(command)) => Check::Starlark.start(&mut runs, command),
-                    Some(None) => start_tests(&mut runs, nextest.take()),
-                    None => {}
-                }
-            }
+            Check::BuildTests(files) => match report.record(starlark(repo, files, output)) {
+                Some(Some(command)) => Check::Starlark.start(&mut runs, command),
+                Some(None) => start_tests(&mut runs, nextest.take()),
+                None => {}
+            },
             Check::Starlark => start_tests(&mut runs, nextest.take()),
             Check::Rustfmt
             | Check::Prettier
@@ -99,8 +95,6 @@ fn nextest(program: &Path, selection: &[&str]) -> Command {
         .args(["nextest", "run", "--locked", "--cargo-quiet"])
         .args(selection)
         .args(["--status-level", "slow", "--final-status-level", "flaky"])
-        // A try that fails prints its output at once, so a test that then passes on a retry still
-        // says why it failed.
         .args(["--failure-output", "immediate-final"])
         .env_remove("UPDATE_EXPECT");
     nextest
@@ -145,8 +139,6 @@ fn typescript(repo: &Repo<'_>) -> Result<Command> {
     Ok(tsc)
 }
 
-/// The page script's tests that need no browser, each `*.test.js` beside it, which Node's own
-/// runner finds and runs.
 fn page_tests(repo: &Repo<'_>) -> Result<Command> {
     let node = tools::fetched(tools::NODE)?;
     let mut tests = process::command(node, process::Environment::Only(&[]));
@@ -168,15 +160,17 @@ fn test_build() -> Command {
     ])
 }
 
-fn starlark(
-    repo: &Repo<'_>,
-    buildifier: &Path,
-    files: &[String],
-    output: Output,
-) -> Result<Option<Command>> {
+fn starlark(repo: &Repo<'_>, files: &[String], output: Output) -> Result<Option<Command>> {
     let pumpkin = tests_pumpkin(output)?;
-    star::place(buildifier, &pumpkin)?;
-    Ok(star::check(repo, &pumpkin, files))
+    let cache = target_dir()?.join("tmp/cache");
+    Ok(star::check(repo, &pumpkin, &cache, files))
+}
+
+fn build_tests<'a>(runs: &mut Runs<(Check<'a>, String)>, files: Option<&'a Vec<String>>) {
+    if let Some(files) = files {
+        eprintln!("Building tests…");
+        Check::BuildTests(files).start(runs, test_build());
+    }
 }
 
 fn start_tests(runs: &mut Runs<(Check<'_>, String)>, nextest: Option<PathBuf>) {
@@ -189,9 +183,10 @@ fn start_tests(runs: &mut Runs<(Check<'_>, String)>, nextest: Option<PathBuf>) {
 }
 
 enum Check<'a> {
+    Embed,
     Clippy,
     Rustdoc,
-    BuildTests(&'a Path, &'a [String]),
+    BuildTests(&'a [String]),
     Starlark,
     Nextest,
     Doctests,
@@ -208,6 +203,7 @@ enum Check<'a> {
 impl Check<'_> {
     fn name(&self) -> String {
         match self {
+            Self::Embed => "cargo xtask embed",
             Self::Clippy => "cargo clippy",
             Self::Rustdoc => "cargo doc",
             Self::BuildTests(..) => "cargo test --no-run",
@@ -231,9 +227,12 @@ impl Check<'_> {
             Self::Nextest => Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent)
                 .stdout(Stream::Inherited)
                 .stderr(Stream::Inherited),
-            Self::Clippy | Self::Rustdoc | Self::BuildTests(..) | Self::Doctests | Self::Lint => {
-                Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent).foreground()
-            }
+            Self::Embed
+            | Self::Clippy
+            | Self::Rustdoc
+            | Self::BuildTests(..)
+            | Self::Doctests
+            | Self::Lint => Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent).foreground(),
             Self::Starlark => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent).foreground(),
             _ => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent),
         };
@@ -243,10 +242,6 @@ impl Check<'_> {
     }
 }
 
-/// `command` as a line for `sh`, run through `env` with each variable it removes or sets, so that
-/// a failure report shows what its check changes. Variables that every cargo command removes, and
-/// those set to this process's value, are left out, so the line holds nothing copied from this
-/// process's environment. A command that clears its environment isn't shown doing so.
 fn shown(command: &Command) -> String {
     let cargo = process::command("cargo", process::Environment::Cargo);
     let common: Vec<_> = cargo.get_envs().collect();
@@ -278,7 +273,6 @@ struct Report {
     passed: Required,
 }
 
-/// Whether each check that CI cannot pass without has passed.
 #[derive(Default)]
 struct Required {
     tests: bool,
@@ -307,7 +301,8 @@ impl Report {
                 match check {
                     Check::Nextest => self.passed.tests = true,
                     Check::Doctests => self.passed.doctests = true,
-                    Check::Clippy
+                    Check::Embed
+                    | Check::Clippy
                     | Check::Rustdoc
                     | Check::BuildTests(..)
                     | Check::Starlark
@@ -327,7 +322,6 @@ impl Report {
         let message = match failure {
             Failure::Exited { name, output, .. } => {
                 let mut message = format!("{name} failed ({})\n$ {command}", output.status);
-                // Cargo writes artifact metadata to stdout and build diagnostics to stderr.
                 if !matches!(check, Check::BuildTests(..)) {
                     append_output(&mut message, &output.stdout);
                 }

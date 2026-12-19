@@ -1,4 +1,3 @@
-mod archive;
 mod aws;
 mod commands;
 mod copy;

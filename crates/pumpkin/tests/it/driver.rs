@@ -7,7 +7,7 @@ use containerd_provider::Reached;
 use expect_test::expect;
 use provider::{RunTag, Sweep as _};
 use serde_json::Value;
-use test_support::{containerd_namespace, containerd_socket, sandboxd};
+use test_support::{containerd_namespace, containerd_socket};
 
 use super::{
     BUILDKIT, Scratch, Step, check, containers, local_machine, poll, ran, record, signal,
@@ -19,7 +19,6 @@ struct Cleanup<'a> {
     runs: PathBuf,
 }
 
-// Kills the drivers and removes the containers that a failed test would leave in containerd.
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         let Ok(entries) = fs::read_dir(&self.runs) else {
@@ -44,21 +43,16 @@ impl Drop for Cleanup<'_> {
 }
 
 fn unlocked(dir: &Path) {
-    // A driver's main thread shows as ended, a zombie, while another thread may still be exiting,
-    // holding the descriptors and so the lock.
     poll(|| Some(()).filter(|()| live_driver(dir).is_none()));
 }
 
 fn live_driver(dir: &Path) -> Option<i64> {
     let pid = File::open(dir.join("driver.pid")).ok()?;
-    // A live driver holds an exclusive lock on its pid file; a stale file is unlocked.
     let held = matches!(pid.try_lock_shared(), Err(TryLockError::WouldBlock));
     let text = fs::read_to_string(dir.join("driver.pid")).ok()?;
     text.trim().parse().ok().filter(|_| held)
 }
 
-// An emulator such as Rosetta, as Lima registers it, gives the driver the executable's path as its
-// `argv[0]`, as this command does.
 #[test]
 fn known_by_its_command() {
     let scratch = Scratch::new();
@@ -80,7 +74,6 @@ fn known_by_its_command() {
 #[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 fn signaled_on_containerd() {
     let scratch = Scratch::new();
-    let sandboxd = sandboxd().to_str().unwrap().to_owned();
     let socket = containerd_socket();
     let namespace = containerd_namespace();
     let containers = containers(&socket, &namespace);
@@ -93,7 +86,7 @@ fn signaled_on_containerd() {
         containers: &containers,
         runs: scratch.0.join("runs"),
     };
-    let mut run = scratch.pumpkin(&["run", "sleeps/task.star", "--sandboxd", &sandboxd]);
+    let mut run = scratch.pumpkin(&["run", "sleeps/task.star"]);
     run.args(["--runs", "runs", "--config", "pumpkin.toml"]);
     let output = with_room(&mut run);
     let stderr = String::from_utf8(output.stderr.clone()).unwrap();
@@ -103,14 +96,12 @@ fn signaled_on_containerd() {
     poll(|| Some(()).filter(|()| log().contains(r#""kind":"agent_started""#)));
     let driver = live_driver(&record).unwrap();
     assert!(signal("TERM", driver), "the driver is gone");
-    // So that `wait` finds the run ended, rather than follow it while the driver ends.
     unlocked(&record);
     let wait = ran(
         scratch.pumpkin(&["wait", id, "--runs", "runs"]),
         &scratch.0,
         false,
     );
-    // The sandboxes' deletes come after the stop's note, in records that hold none.
     let log = log();
     let records = log
         .lines()
@@ -129,7 +120,7 @@ fn signaled_on_containerd() {
         format!("containers left: {}", containers.list(&tag).unwrap().len()),
         format!("socket directory left: {}", sockets.exists()),
     ];
-    let shown = [(id, "<id>"), (&sandboxd[..], "<sandboxd>")];
+    let shown = [(id, "<id>")];
     check(
         &scratch,
         lines.map(Step::Ran),
@@ -142,7 +133,7 @@ fn signaled_on_containerd() {
                    <t> agent on local/container, started at <t>
                 sandboxes: 1 on local/container, <t> in all, 1 created, all deleted
             pumpkin: run <id> was interrupted by SIGTERM; its record is <scratch>/runs/<id>
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/sleeps/task.star
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml <scratch>/sleeps/task.star
             the run log's last note: "the run was interrupted by SIGTERM"
             it came before the deadline: true
             containers left: 0
@@ -184,8 +175,6 @@ workflow(
 )
 "#;
 
-/// Starts a minimal local HTTPS OCI registry stub on `localhost:<port>` that accepts repo probes
-/// and reports cache misses.
 fn start_stub_registry() -> String {
     let port = test_support::edge::front_of(|mut stream| {
         let mut buf = [0u8; 4096];
@@ -220,7 +209,6 @@ fn setup_fake_buildkit_build(
         "def finish(h, _outputs):\n    return {}\n",
     );
     scratch.write("build/task.star", BUILD_CANCEL_TASK);
-    scratch.write_sandboxd("sandboxd");
     scratch.write("ca.pem", test_support::edge::root_pem());
     let ca_pem = scratch.0.join("ca.pem");
     let config = format!(
@@ -287,8 +275,6 @@ fn signal_to_run_during_build_terminates_build_process_group() {
         let mut cmd = scratch.pumpkin(&[
             "run",
             "build/task.star",
-            "--sandboxd",
-            "sandboxd",
             "--runs",
             "runs",
             "--config",
@@ -333,7 +319,6 @@ fn signal_to_run_during_build_terminates_build_process_group() {
             );
         }
 
-        // Both the `spawn_group` `buildctl build` leader and its grandchild must be terminated.
         poll(|| {
             let alive = Path::new("/proc").join(build_pid.to_string()).exists()
                 || Path::new("/proc").join(grandchild_pid.to_string()).exists();

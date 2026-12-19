@@ -26,6 +26,8 @@ To install or upgrade Pumpkin in a task repository, choose a tag from the [publi
 
 Commit `pumpkin` and `.pumpkinversion` together, along with any task changes the release requires. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share the install in `~/.cache/pumpkin/`.
 
+At first use, `pumpkin` extracts the programs it runs into `~/.cache/pumpkin/install/`, and removes those of a build that no `pumpkin` has used for 14 days.
+
 Each repository has a `.pumpkin/` directory, which Git ignores. It holds build and provider state, local run records in `.pumpkin/runs/`, and copies of a controller's records in `.pumpkin/runs/<name>/`, where `<name>` is the controller's name. The release cache, container images, and any `--runs` directory live elsewhere. The SSH client keys for controllers live in `~/.config/pumpkin/ssh/`.
 
 ## The machine's configuration

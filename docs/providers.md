@@ -77,7 +77,7 @@ Members are not isolated from one another. Every member's job runs as the contro
 
 With one controller configured, `pumpkin run` selects it. With several, pass `--controller NAME` to `run` and to later commands, using the name from `[controllers.<name>]`.
 
-The client uploads the repository files under the paths the task uses, including files ignored by Git. It also uploads its Pumpkin installation and helper programs if the controller lacks that build. The controller builds the images and runs the driver in a separate systemd unit for each job.
+The client uploads the repository files under the paths the task uses, including files ignored by Git. It also uploads its Pumpkin installation if the controller lacks that build. The controller builds the images and runs the driver in a separate systemd unit for each job.
 
 With each job, the client sends these credentials and settings, and nothing else of its configuration:
 

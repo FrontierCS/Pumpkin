@@ -1,9 +1,3 @@
-//! The helper's `create` and `fill`: what each is asked to make, and what it answers.
-//!
-//! The request states what each container of the sandbox starts with. That is `sandboxd`'s
-//! argument vector, and the environment that holds what `sandboxd` alone is given. For `main`, it
-//! is also the ports that get a tunnel.
-
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -24,13 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::images::{ImageId, asset_image, imported};
 
-/// The port at which `main`'s `sandboxd` relays to the sandbox's companions, behind a tunnel of
-/// its own.
-// The port after `LISTEN_PORT`, which IANA's registry leaves unassigned too.
 const RELAY_PORT: u16 = 7435;
-
-/// What a published `sandboxd`'s reference holds between its path and its digest.
-const DIGEST: &str = "@sha256:";
 
 // Modal documents the CPU-only range, and says the range with a GPU depends on its model:
 // https://modal.com/docs/guide/resources
@@ -44,7 +32,6 @@ pub(super) fn resources(limits: Resources, gpu: Option<&Gpu>) -> Result<(), &'st
     Ok(())
 }
 
-// The CPU and memory thresholds come from testing which reservations Modal accepts.
 const CPU_MILLIS_PER_COMPANION: u64 = 32;
 const MEMORY_BYTES_PER_COMPANION: u64 = 32 * MemoryBytes::PER_MIB;
 // Modal documents the overall sidecar cap at https://modal.com/docs/guide/sandbox-sidecars
@@ -81,7 +68,6 @@ pub(crate) const COMPANIONS: CompanionLimit = CompanionLimit {
     explain: companion_reason,
 };
 
-/// `bytes` exactly, in the largest binary unit that divides it, as "3 GiB" or "1536 MiB".
 fn binary(bytes: impl Into<u128>) -> String {
     let bytes = bytes.into();
     let units = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
@@ -94,8 +80,6 @@ fn binary(bytes: impl Into<u128>) -> String {
     }
 }
 
-// Modal keeps its own files here in each container. An image mounted here hides them from Modal,
-// which then refuses each later mount in the sandbox as "not a directory".
 const MODAL_FILES: &str = "/__modal";
 
 pub(crate) fn asset_held(path: &AssetPath) -> Result<(), String> {
@@ -106,34 +90,21 @@ pub(crate) fn asset_held(path: &AssetPath) -> Result<(), String> {
     Ok(())
 }
 
-/// The published `sandboxd`, for the helper to put into an image. It is the file at `path` on
-/// this machine, and goes at each path of `at` in the image. The helper first checks that the
-/// file's SHA-256 is still `sha256`.
 #[derive(Serialize)]
 pub(crate) struct Sandboxd<'a> {
     path: &'a str,
-    sha256: &'a str,
     at: Vec<&'static str>,
 }
 
 impl<'a> Sandboxd<'a> {
-    /// `sandboxd` as this provider published it, for an image that is to have it at each of `at`.
-    pub(crate) fn published(
-        sandboxd: &'a SandboxdRef,
-        at: Vec<&'static str>,
-    ) -> Result<Self, String> {
-        let Some((path, sha256)) = sandboxd.as_str().rsplit_once(DIGEST) else {
-            return Err(format!(
-                "`{}` is no sandboxd this provider published: publish one first",
-                sandboxd.as_str()
-            ));
-        };
-        Ok(Self { path, sha256, at })
+    pub(crate) fn published(sandboxd: &'a SandboxdRef, at: Vec<&'static str>) -> Self {
+        Self {
+            path: sandboxd.as_str(),
+            at,
+        }
     }
 }
 
-/// What the helper's `create` is asked: a sandbox of `run`, for `role`. Its `main` runs `image`,
-/// by its id in Modal, with `sandboxd` attached, and starts as `main` says.
 #[derive(Serialize)]
 pub(crate) struct Request<'a> {
     run: &'a str,
@@ -142,40 +113,28 @@ pub(crate) struct Request<'a> {
     sandboxd: Sandboxd<'a>,
     #[serde(flatten)]
     main: Start,
-    /// The ports of `main` that each get a tunnel. The answer gives the tunnels in this order.
     ports: Vec<u16>,
     cpu_millis: u64,
     memory_mib: u64,
     gpu: Option<&'a str>,
-    /// The sandbox's hard end, in whole seconds since the Unix epoch. The helper takes the
-    /// sandbox's timeout from it as it creates it, as Modal counts that from then.
     hard_end: u64,
-    /// The only source, a CIDR, that the sandbox's tunnels take connections from.
     source: String,
-    /// The sandbox's companions, in their declared order.
     sidecars: Vec<Sidecar<'a>>,
-    /// The images that `main` mounts, in their role's order.
     assets: Vec<Mount<'a>>,
 }
 
-/// An image that `main` mounts at `path`. Its `image` is a bare id in Modal, `im-…`, with no
-/// `@sha256:` digest.
 #[derive(Serialize)]
 struct Mount<'a> {
     path: &'a str,
     image: &'a str,
 }
 
-/// What a container starts with: its command, which is `sandboxd`'s, and the variables of its
-/// environment, which hold what `sandboxd` alone is given.
 #[derive(Serialize)]
 struct Start {
     args: Vec<String>,
     env: BTreeMap<&'static str, String>,
 }
 
-/// A companion, as the sidecar that the helper makes for it. It has its name in the sandbox, and
-/// what it starts with. Its `image`, by its id in Modal, holds `sandboxd`.
 #[derive(Serialize)]
 struct Sidecar<'a> {
     name: &'a str,
@@ -184,10 +143,6 @@ struct Sidecar<'a> {
     start: Start,
 }
 
-/// The helper's request for the sandbox that `create` describes, whose containers are given
-/// `dials`. Its class has `gpu`, as Modal names one, and its tunnels take connections from
-/// `source` alone. Fails if Modal can't make that sandbox, or the provider published none of what
-/// it names.
 pub(crate) fn request<'a>(
     create: &'a Create,
     dials: &'a ListenDials,
@@ -196,13 +151,9 @@ pub(crate) fn request<'a>(
 ) -> Result<Request<'a>, String> {
     let Create {
         run,
-        // Modal's names are unique in an App, which holds every run's sandboxes, and a run's
-        // names only in the run, so its sandboxes go unnamed.
         name: _,
         role,
-        // Each sandbox has resources of its own, whichever instance of its role it is.
         instance: _,
-        // Taken as the parameter `gpu`.
         class: _,
         image,
         assets,
@@ -224,7 +175,6 @@ pub(crate) fn request<'a>(
         args.push("--model".to_owned());
     }
     let mut ports = vec![LISTEN_PORT];
-    // `sandboxd` refuses a relay that carries to no companion, so a sandbox without any has none.
     if !companions.is_empty() {
         args.extend(["--relay".to_owned(), format!("0.0.0.0:{RELAY_PORT}")]);
         for companion in companions {
@@ -247,7 +197,7 @@ pub(crate) fn request<'a>(
         run: run.as_str(),
         role: role.name.as_str(),
         image: imported(image)?,
-        sandboxd: Sandboxd::published(sandboxd, at)?,
+        sandboxd: Sandboxd::published(sandboxd, at),
         main: Start {
             args,
             env: BTreeMap::from([(SANDBOXD_GRANT, grant.digits())]),
@@ -263,8 +213,6 @@ pub(crate) fn request<'a>(
     })
 }
 
-/// The sidecar of the companion that `companion` describes, in a sandbox whose start is due by
-/// `by`.
 fn sidecar(companion: &CompanionDial, by: UnixTime) -> Result<Sidecar<'_>, String> {
     let CompanionDial {
         name,
@@ -286,9 +234,6 @@ fn sidecar(companion: &CompanionDial, by: UnixTime) -> Result<Sidecar<'_>, Strin
     })
 }
 
-/// The command of a `sandboxd` that becomes `user` as it starts. It listens at `LISTEN_PORT`, at
-/// every address of its container, until `by`.
-// Modal starts it as root, behind its own first process, `dumb-init`.
 fn listening(by: UnixTime, user: User) -> Vec<String> {
     let User { uid, gid } = user;
     let by = by.since_epoch().as_secs();
@@ -304,9 +249,6 @@ fn listening(by: UnixTime, user: User) -> Vec<String> {
     args.into()
 }
 
-// It bounds a fill's fetch of all of an asset's files. It is sized only to end the fetch of a
-// server that trickles, as the engine's `PUSH_TIMEOUT` ends a push that hangs. At 10 MiB a
-// second, it admits 70 GiB.
 pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_hours(2);
 
 // Each connect and each read of a fill's fetch may wait this long, the time that cargo lets a
@@ -319,8 +261,6 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 // https://github.com/modal-labs/modal-client/blob/e2b9471f55b160328439a347c117f87a21ac7b69/py/modal/sandbox/_sandbox.py#L885-L892
 pub(crate) const SNAPSHOT_TIMEOUT: Duration = Duration::from_mins(10);
 
-/// The CPU and memory of a fill's sandbox, with room for the fetches that `FETCH` runs at once,
-/// and their hashes. Its files go to the mounted image, so memory doesn't cap an asset's size.
 const FILL_CPU_MILLIS: u64 = 4000;
 const FILL_MEMORY_MIB: u64 = 4096;
 
@@ -400,8 +340,6 @@ for dir in sorted(dirs, key=len, reverse=True):
     os.chmod(dir, 0o555)
 "#;
 
-/// What the helper's `fill` is asked: an image of an asset's `files`, made as `how` says, by a
-/// sandbox that carries the tag of `run`.
 #[derive(Serialize)]
 pub(crate) struct Fill<'a> {
     #[serde(flatten)]
@@ -410,11 +348,6 @@ pub(crate) struct Fill<'a> {
     files: Vec<Fetched<'a>>,
 }
 
-/// How a fill makes an image, whatever its files. Its sandbox runs `args`, on Modal's
-/// `debian_slim` with `python`, and has Internet access, `cpu_millis` and `memory_mib`. Modal ends
-/// it after `timeout_seconds`. It mounts an empty image at `at`, then runs `fetch` with the files
-/// as JSON on its standard input. Once that exits 0, the helper snapshots `at` within
-/// `snapshot_seconds`, as an image that expires after `ttl_seconds`, or never.
 #[derive(Serialize)]
 pub(crate) struct Filling {
     args: [&'static str; 2],
@@ -428,7 +361,6 @@ pub(crate) struct Filling {
     ttl_seconds: Option<u64>,
 }
 
-/// A file of an asset, as a fill's fetch takes it: its `sha256` is the hexadecimal digits alone.
 #[derive(Serialize)]
 struct Fetched<'a> {
     path: &'a str,
@@ -437,8 +369,6 @@ struct Fetched<'a> {
     sha256: &'a str,
 }
 
-/// The helper's request for an image of `files`, for `run`, from a sandbox that Modal ends after
-/// `timeout`.
 pub(crate) fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles, timeout: Duration) -> Fill<'a> {
     let files = (files.as_slice().iter()).map(|file| {
         let AssetFile {
@@ -464,7 +394,6 @@ pub(crate) fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles, timeout: Duration
         &STALL_TIMEOUT.as_secs().to_string(),
     ];
     let how = Filling {
-        // The sandbox waits while its fetch runs and its directory is snapshot, until it is ended.
         args: ["sleep", "infinity"],
         python: FILL_PYTHON,
         cpu_millis: FILL_CPU_MILLIS,
@@ -473,7 +402,6 @@ pub(crate) fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles, timeout: Duration
         at: FILL_DIR,
         fetch: fetch.map(str::to_owned).into(),
         snapshot_seconds: SNAPSHOT_TIMEOUT.as_secs(),
-        // So that the image lasts as long as the machine's record of it.
         ttl_seconds: None,
     };
     Fill {
@@ -489,8 +417,6 @@ pub(crate) struct Filled {
     pub(crate) id: ImageId,
 }
 
-/// What the helper's `create` answers: the sandbox's id, and the steps that the helper timed. Its
-/// `tunnels` are those to the request's ports, in their order.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Made {
@@ -506,8 +432,6 @@ struct Tunnel {
     port: u16,
 }
 
-/// A step of the helper's `create`, with when it began and how long it took, in nanoseconds. It
-/// began by the machine's monotonic clock, which `stdx::time::Machine` reads too.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Timed {
@@ -517,7 +441,6 @@ struct Timed {
 }
 
 impl Timed {
-    /// The step as a phase of a create that began at `began`, by the machine's monotonic clock.
     fn phase(self, began: Duration) -> Phase {
         let Self {
             name,
@@ -526,8 +449,6 @@ impl Timed {
         } = self;
         Phase {
             name,
-            // The helper reads the clock after `began`, so only its bug makes a step begin before.
-            // Such a step shows at the create's start, rather than fail the create.
             began: Duration::from_nanos(began_ns).saturating_sub(began),
             took: Duration::from_nanos(took_ns),
         }
@@ -535,11 +456,6 @@ impl Timed {
 }
 
 impl Made {
-    /// The sandbox as its create returns it. The create began at `began`, by the machine's
-    /// monotonic clock, and its request had a relay if `relayed`.
-    ///
-    /// Fails, naming the sandbox, if the answer isn't a tunnel for each port of that request, or a
-    /// tunnel is no endpoint.
     pub(crate) fn listened(self, began: Duration, relayed: bool) -> Result<Listened, String> {
         let Self {
             id,
