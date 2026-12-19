@@ -13,7 +13,7 @@ use config::ClientPartKind;
 use controller_protocol::link;
 use controller_protocol::manifest::{Entry, Kind, Manifest};
 use engine::prune::{HIGH_PERCENT, Held};
-use host::settings::{self, Drain, Envelopes, Taken, drained};
+use host::settings::{self, Drain, Envelopes, Host, Sent, Settings, Taken, drained};
 use jobs::{OWN, UNIT_PREFIX};
 use provider::RunTag;
 use schema::ir::{Image, Sha256Digest};
@@ -253,14 +253,20 @@ fn assemble(
     upstreams.keys_in(sent);
     let upstreams = toml::Value::try_from(upstreams).map_err(|error| settings::written(&error))?;
     let assembled = settings::configuration(
-        tables,
-        &named,
-        envelope,
-        private,
-        &parts,
-        &credentials,
-        &target.public_ipv4(),
-        upstreams,
+        Settings {
+            tables,
+            named: &named,
+            envelope,
+        },
+        Host {
+            private,
+            public_ipv4: target.public_ipv4(),
+        },
+        Sent {
+            parts,
+            credentials,
+            upstreams,
+        },
     )?;
     Ok((assembled, controller))
 }

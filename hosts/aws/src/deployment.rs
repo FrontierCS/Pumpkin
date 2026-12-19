@@ -11,7 +11,7 @@ use aws::iam::{Allow, Filling};
 use aws::{Cli, EcrHost, ParameterArn, Problem, Region};
 use config::controller::Name;
 use config::{ClientParts, Config, Execution, RemoteKind};
-use host::settings::{self, Deployment, Taken};
+use host::settings::{self, Deployment, Host, Sent, Settings, Taken};
 use host::{Source, parameter_value};
 use instance::{Described, Instance, ProfileNamed};
 use members::Members;
@@ -194,16 +194,21 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
         }
     };
     let parts = ClientParts::stand_ins(&tables);
-    let upstreams = toml::Value::Table(toml::Table::new());
     let configured = settings::configuration(
-        tables,
-        NAMED,
-        envelope,
-        Some(STAND_IN),
-        &parts,
-        &BTreeMap::new(),
-        &Ok(STAND_IN),
-        upstreams,
+        Settings {
+            tables,
+            named: NAMED,
+            envelope,
+        },
+        Host {
+            private: Some(STAND_IN),
+            public_ipv4: Ok(STAND_IN),
+        },
+        Sent {
+            parts,
+            credentials: BTreeMap::new(),
+            upstreams: toml::Value::Table(toml::Table::new()),
+        },
     );
     let config = match configured {
         Ok(text) => config::parse(Path::new(settings.as_str()), &text)

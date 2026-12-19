@@ -27,20 +27,38 @@ pub fn tables(value: &str, named: &str) -> Result<toml::Table, String> {
         .map_err(|error| format!("{named} aren't TOML: {}", error.to_string().trim_end()))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a job's configuration is made of each, which its two callers give apart"
-)]
-pub fn configuration(
-    mut tables: toml::Table,
-    named: &str,
-    envelope: Envelope,
-    private: Option<Ipv4Addr>,
-    parts: &ClientParts,
-    credentials: &BTreeMap<ClientPartKind, PathBuf>,
-    public_ipv4: &Result<Ipv4Addr, String>,
-    upstreams: toml::Value,
-) -> Result<String, String> {
+pub struct Settings<'a> {
+    pub tables: toml::Table,
+    pub named: &'a str,
+    pub envelope: Envelope,
+}
+
+pub struct Host {
+    pub private: Option<Ipv4Addr>,
+    pub public_ipv4: Result<Ipv4Addr, String>,
+}
+
+pub struct Sent {
+    pub parts: ClientParts,
+    pub credentials: BTreeMap<ClientPartKind, PathBuf>,
+    pub upstreams: toml::Value,
+}
+
+pub fn configuration(settings: Settings<'_>, host: Host, sent: Sent) -> Result<String, String> {
+    let Settings {
+        mut tables,
+        named,
+        envelope,
+    } = settings;
+    let Host {
+        private,
+        public_ipv4,
+    } = host;
+    let Sent {
+        parts,
+        credentials,
+        upstreams,
+    } = sent;
     for key in ["gateway", "upstreams"] {
         if tables.contains_key(key) {
             return Err(format!(
@@ -53,7 +71,7 @@ pub fn configuration(
             toml::Table::from_iter([("private".to_owned(), format!("{private}:0").into())]);
         tables.insert("gateway".to_owned(), gateway.into());
     }
-    parts.complete(&mut tables, credentials, public_ipv4, named)?;
+    parts.complete(&mut tables, &credentials, &public_ipv4, named)?;
     tables.insert("upstreams".to_owned(), upstreams);
     remove_unknown(&mut tables, named, envelope)?;
     toml::to_string(&tables).map_err(|error| written(&error))
