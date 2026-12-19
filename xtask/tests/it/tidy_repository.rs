@@ -16,6 +16,7 @@ use crate::tidy::{document_paths, files, listed, retired, split, stem, under_tes
 use crate::{Result, markdown};
 
 mod anchors;
+mod audience;
 mod ceilings;
 mod dependencies;
 mod figures;
@@ -86,6 +87,7 @@ pub(crate) fn check(
     problems.extend(architecture(&documents));
     problems.extend(snapshots::unclaimed(&documents, &literals));
     problems.extend(links::relative(repo, &documents)?);
+    problems.extend(audience::check(&documents));
     problems.extend(limits::check(repo, ceilings, &listed)?);
     problems.extend(links::check(repo, &listed)?);
     problems.extend(page::check(repo, &listed)?);
@@ -238,7 +240,7 @@ fn texts(
 /// The problems of the architecture guide among `documents`: that it is missing, or that it links
 /// code, which it names in backticks instead.
 fn architecture(documents: &[(String, String)]) -> Vec<String> {
-    const PATH: &str = "docs/architecture.md";
+    const PATH: &str = "docs/dev/architecture.md";
     let Some((_, text)) = documents.iter().find(|(path, _)| path == PATH) else {
         return vec![format!(
             "{PATH}: the architecture guide is missing: restore it, or give this check its new path"

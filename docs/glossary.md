@@ -1,10 +1,10 @@
 # Glossary
 
-This page defines the terms of Pumpkin's guides, help, and code, once each. An entry says what kind of thing a term names and links to where it is explained. **Not** names a word to avoid for that thing, and gives that word's own meaning, if any. The repository lint rejects a few [retired words](../xtask/src/tidy/retired_words.rs) outright.
+This page defines the terms of Pumpkin's guides, help, and code, once each. An entry says what kind of thing a term names and links to where it is explained. **Not** names a word to avoid for that thing, and gives that word's own meaning, if any.
 
 ### Action
 
-An instruction from the [decision core](#decision-core) to the [driver](#driver), such as to start a [call](#call).
+An instruction to the [driver](#driver), such as to start a [call](#call).
 
 ### Administrator
 
@@ -16,7 +16,7 @@ A [role](#role) that runs a [harness](#harness) in its own [sandbox](#sandbox) t
 
 ### Asset
 
-Read-only files, such as model weights, mounted in each [sandbox](#sandbox) of a [role](#role).
+Read-only files, such as model weights, mounted in the [`main`](#main) container of each [sandbox](#sandbox) of a [role](#role).
 
 ### Body
 
@@ -50,13 +50,9 @@ An isolated set of processes in a [sandbox](#sandbox), started from an [image](#
 
 A [team](#team)'s shared computer, an EC2 instance or a privileged container, that runs its members' [runs](#run) ([the controller](providers.md#the-controller)).
 
-### Decision core
-
-The part of the [driver](#driver) that decides the run's next [actions](#action) from each [event](#event), without I/O or a clock. Also **core**.
-
 ### Driver
 
-The process responsible for one [run](#run). It feeds events to the [decision core](#decision-core), operates [providers](#provider), and writes the [record](#record).
+The process responsible for one [run](#run). It operates [providers](#provider) and writes the [record](#record).
 
 ### Engine
 
@@ -72,7 +68,7 @@ What a deployment makes for its [controller](#controller)'s jobs: their settings
 
 ### Event
 
-An observation, such as a call's end, that the [driver](#driver) logs and passes to the [decision core](#decision-core).
+An observation, such as a call's end, that the [driver](#driver) logs.
 
 ### Final call
 
@@ -88,7 +84,7 @@ A role's permission to call a [job function](#job-function), save or lock its [o
 
 ### Hard end
 
-The latest time any sandbox of a [run](#run) may exist, counted from its start. The core abandons the run then ([sandbox lifetimes](providers.md#how-long-a-sandbox-can-last)).
+The latest time any sandbox of a [run](#run) may exist, counted from its start ([sandbox lifetimes](providers.md#how-long-a-sandbox-can-last)).
 
 ### Harness
 
@@ -142,10 +138,6 @@ A computer that runs `pumpkin`: the operator's own, or a [controller](#controlle
 
 The [container](#container) of each [sandbox](#sandbox) that runs its [role](#role)'s [image](#image).
 
-### Maintainer
-
-A person who can merge PRs into Pumpkin's `main` branch. Maintainers review PRs and make releases.
-
 ### Meeting
 
 How a [container](#container) sets up its [session](#session) with the [gateway](#gateway).
@@ -168,7 +160,7 @@ A [role](#role)'s list of the model APIs its code may use, each with the models 
 
 ### Op
 
-A request, such as a [call](#call), that code in a [sandbox](#sandbox) makes with the `sandboxctl` command. The [decision core](#decision-core) answers each. **Not** operation.
+A request, such as a [call](#call), that code in a [sandbox](#sandbox) makes with the `sandboxctl` command. **Not** operation.
 
 ### Operator
 
@@ -208,7 +200,7 @@ The [run](#run)'s directory, holding its log, outputs, and [outcome](#outcome). 
 
 ### Recipe
 
-A Dockerfile for an [image](#image). `pumpkin check` refuses one that makes BuildKit fetch anything not pinned by digest, checksum, or commit, but cannot see what a `RUN` command downloads ([roles](workflows.md#roles)).
+A Dockerfile for an [image](#image) ([roles](workflows.md#roles)).
 
 ### Relay
 
@@ -232,19 +224,19 @@ A [role](#role) that provides a fresh sandbox for each [lease](#lease).
 
 ### Runtime
 
-A [role](#role)'s `runtime` key, which gives its kind and settings. Also the `runtime` crate, which implements the [driver](#driver).
+A [role](#role)'s `runtime` key, which gives its kind and settings.
 
 ### Sandbox
 
 The isolated environment a [provider](#provider) creates for one instance of a [role](#role): its [`main`](#main) [container](#container) and any [companions](#companion).
 
+### `sandboxd`
+
+The program in each [container](#container) that holds its [session](#session) with the [gateway](#gateway), runs the commands it is sent, and carries `sandboxctl`'s [ops](#op) and the requests to `MODEL_URL`. It runs as its container's user.
+
 ### Session
 
 In a workflow, a [grant](#grant) that lets its holder open [leases](#lease) and use their [runners](#runner). In the [gateway](#gateway), the connection to one [container](#container)'s `sandboxd`, so a sandbox has one session per container.
-
-### Sweep
-
-The [provider](#provider) interface a [reap](#reap) uses to list and delete sandboxes by [run](#run) tag.
 
 ### Target
 

@@ -1725,7 +1725,7 @@ fn job_functions() {
             error: `final_judge` is a target that no job function or final call names: name it from one
               --> roles[2]
             parsed
-            error: `verifier` is a shared work sandbox: give the final call a fresh target
+            error: `verifier` is a work target: give the final call a fresh target
               --> final.target
             error: `final_judge` is a target that no job function or final call names: name it from one
               --> roles[2]

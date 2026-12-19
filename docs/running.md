@@ -24,7 +24,7 @@ To install or upgrade Pumpkin in a task repository, choose a tag from the [publi
 )
 ```
 
-Commit `pumpkin` and `.pumpkinversion` together, along with any task changes the release requires. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share the install in `~/.cache/pumpkin/`. The install also holds the release's `README.md`, `examples/`, and `docs/` without the contributors' `docs/dev/`. `pumpkin help` names the install's docs directory.
+Commit `pumpkin` and `.pumpkinversion` together, along with any task changes that `pumpkin check` then asks for. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share the install in `~/.cache/pumpkin/`. The install also holds the release's `README.md`, `examples/`, and `docs/` without the contributors' `docs/dev/`. `pumpkin help` names the install's docs directory.
 
 At first use, `pumpkin` extracts the programs it runs into `~/.cache/pumpkin/install/`, and removes those of a build that no `pumpkin` has used for 14 days.
 
@@ -38,19 +38,17 @@ Run `pumpkin help config` for the configuration reference and examples. The [exa
 
 ## Checking a task
 
-A task's root is the nearest directory at or above its entry file that contains `PUMPKIN.star`. Run `pumpkin check` before `run`: it needs no daemon or network. `pumpkin fmt` applies the [formatting rules](language.md#formatting-and-the-lint).
+Run `pumpkin check` before `run`: it needs no daemon or network. `pumpkin fmt` applies the [formatting rules](language.md#formatting-and-the-lint).
 
 ## Running
 
 For a local run, `pumpkin run` starts a [driver](glossary.md#driver). The driver checks the task and [places its roles](providers.md#placing-a-run). Then it connects to the providers it placed roles on, builds the images, and starts the run. Exiting `run` before the start also ends the driver. Once `run` prints the run ID, the driver continues on its own and writes its output to `driver.log` in the record. With a controller, `run` prints the ID as soon as it submits the job, and the controller builds the images and runs the workflow.
 
-A run ID combines the UTC time of the request with eight random hexadecimal digits, as in `20261116-124728-51da8048`. Commands also accept a unique prefix of the full ID or of its eight-digit suffix.
-
 For a local run to survive logout, `containerd` and the driver must keep running. If logind kills session processes (`KillUserProcesses`), start `run` under `systemd-run --user --scope` with lingering enabled (`loginctl enable-linger`).
 
 ## Following and listing runs
 
-If the configuration, the default one or the one that `--config` names, names a controller and `--runs` names no runs directory, `wait`, `ls`, `cancel`, `view`, and `reap` act on that controller, and start it if it is a stopped EC2 one. So for a local run, pass `--runs .pumpkin/runs`, as the commands below do. The commands `pumpkin` prints after a local run already include it. [Following controller runs](providers.md#following-controller-runs) covers a controller's runs.
+For a local run, pass `--runs .pumpkin/runs`, as the commands below do, so that they don't go to a configured controller. The commands `pumpkin` prints after a local run already include it. [Following controller runs](providers.md#following-controller-runs) covers a controller's runs.
 
 - `pumpkin wait --runs .pumpkin/runs RUN_ID` follows a run until it ends and prints its summary. To start and follow a run in one command, use `pumpkin run task.star --wait`.
 - `pumpkin ls --runs .pumpkin/runs` lists live runs and recently ended ones, newest first.
@@ -64,7 +62,7 @@ An ended run has state `finished`, `failed`, `interrupted` by a signal, or `lost
 
 To stop a run and delete its sandboxes, run `pumpkin cancel --runs .pumpkin/runs RUN_ID` with the ID printed by `run`. To delete sandboxes left by runs that have ended, run `pumpkin reap --runs .pumpkin/runs`.
 
-The driver's process ID is in the record's `driver.pid`. SIGTERM, SIGINT, and SIGHUP stop the driver, which then deletes the run's sandboxes. A signal that was already ignored when `run` started stays ignored. SIGKILL leaves the run lost and its sandboxes behind. After that, a pending create request can still make a sandbox. A reap deletes them. Without one, EC2 and Modal still end each sandbox by the run's [hard end](providers.md#how-long-a-sandbox-can-last).
+SIGTERM, SIGINT and SIGHUP stop the driver cleanly: it deletes the run's sandboxes and records the run as `interrupted`. A driver that ends without handling a signal, as on SIGKILL or a crash, leaves the run lost and its sandboxes behind. After that, a pending create request can still make a sandbox. A reap deletes them. Without one, each sandbox ends as [How long a sandbox can last](providers.md#how-long-a-sandbox-can-last) says.
 
 A reap reads the providers from the `--config` path in `record.json`, or from the default configuration. It deletes the sandboxes that carry the run's tag on its providers, plus those the record still marks as undeleted. It logs each deletion in `reaps.jsonl`. A reap finds runs only through the records in its runs directory. So to remove an old record, delete its directory once the run has ended, but reap a lost run first. To find leftovers by hand, look for the run's tag:
 

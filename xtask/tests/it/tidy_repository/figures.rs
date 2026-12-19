@@ -1,5 +1,5 @@
-//! The checks of the figures in `docs/figures/` and of the images that the repository's Markdown
-//! documents embed.
+//! The checks of the figures in `docs/figures/` and `docs/dev/figures/`, and of the images that
+//! the repository's Markdown documents embed.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -11,8 +11,9 @@ use crate::Result;
 use crate::markdown::{attribute, resolved};
 use crate::repo::Repo;
 
-/// Where the figures that documents embed are, from the repository's root.
-const FIGURES: &str = "docs/figures/";
+/// Where the figures that documents embed are, from the repository's root, for users and for
+/// contributors.
+const FIGURES: [&str; 2] = ["docs/figures/", "docs/dev/figures/"];
 
 /// What a figure must not hold, as it is text and shapes alone, in the system's fonts.
 const NOT_IN_FIGURES: [&str; 3] = ["<image", "<script", "@font-face"];
@@ -29,10 +30,13 @@ pub(super) fn check(
 ) -> Result<Vec<String>> {
     let mut problems = Vec::new();
     let embedded = embeds(repo, files, &mut problems)?;
-    for path in files.iter().filter(|path| path.starts_with(FIGURES)) {
+    for (path, figures) in files
+        .iter()
+        .filter_map(|path| Some((path, figures_of(path)?)))
+    {
         if !svg(path) {
             problems.push(format!(
-                "{path}: a file in `{FIGURES}` that isn't an SVG: draw it as one, whose text \
+                "{path}: a file in `{figures}` that isn't an SVG: draw it as one, whose text \
                  stays text"
             ));
             continue;
@@ -50,6 +54,13 @@ pub(super) fn check(
 
 fn svg(path: &str) -> bool {
     Path::new(path).extension() == Some("svg".as_ref())
+}
+
+/// The directory of [`FIGURES`] that `path`, from the repository's root, is below.
+fn figures_of(path: &str) -> Option<&'static str> {
+    FIGURES
+        .into_iter()
+        .find(|figures| path.starts_with(figures))
 }
 
 /// The figures among `files` that `files`' Markdown documents embed, adding to `problems` each
@@ -71,13 +82,15 @@ fn embeds(
                 let at = format!("{document}:{}:{column}: an image of `{target}`", index + 1);
                 let figure = resolved(document, target);
                 let is_figure = figure.as_deref().is_some_and(|figure| {
-                    let name = figure.strip_prefix(FIGURES).unwrap_or_default();
+                    let name = figures_of(figure).and_then(|figures| figure.strip_prefix(figures));
+                    let name = name.unwrap_or_default();
                     !name.is_empty() && !name.contains('/') && svg(figure)
                 });
                 if !is_figure || target.contains("://") {
                     problems.push(format!(
-                        "{at}, which isn't an SVG in `{FIGURES}`: draw it as one there, and \
-                         embed that"
+                        "{at}, which isn't an SVG in `{}`, or `{}` for contributors: draw it as \
+                         one there, and embed that",
+                        FIGURES[0], FIGURES[1]
                     ));
                 } else if let Some(figure) = figure.filter(|figure| files.contains(figure)) {
                     embedded.insert(figure);

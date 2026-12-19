@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 434" width="880" height="434" role="img" aria-labelledby="title desc">
 <title id="title">One call of a job function, end to end</title>
-<desc id="desc">In the agent's sandbox, sandboxctl call sends an op with its payload over the agent's session to the gateway, and the reply gives the job's number. The decision core checks the call against the grant and has the runtime start the job. The runtime starts a fresh sandbox of the grant's per_call target, evaluates the body, whose put, run, and get reach that target through the gateway over the target's session, and deletes the target once the body returns. sandboxctl status then asks for the dict the body returned, and the record keeps the call.</desc>
+<desc id="desc">In the agent's sandbox, sandboxctl call sends an op with its payload over the agent's session to the gateway, and the reply gives the job's number. The driver checks the call against the grant and runs the job: it starts a fresh sandbox of the grant's per_call target, evaluates the body, whose put, run, and get reach that target through the gateway over the target's session, and deletes the target once the body returns. sandboxctl status then asks for the dict the body returned, and the record keeps the call.</desc>
 <style>
 :root{--bg:#ffffff;--ink:#1f2328;--mute:#59636e;--line:#818b98;--card:#f6f8fa;--hot:#0969da;--hot-bg:#ddf4ff}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--ink:#e6edf3;--mute:#9198a1;--line:#6e7681;--card:#151b23;--hot:#58a6ff;--hot-bg:#10243e}}
@@ -36,14 +36,14 @@ text{font:12.5px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;f
 <rect class="box" x="272" y="56" width="336" height="44" rx="8"/>
 <text class="mid" x="440" y="83"><tspan class="code">gateway</tspan><tspan class="note" dx="8">one end of each container's session</tspan></text>
 <rect class="hot" x="272" y="140" width="140" height="132" rx="10"/>
-<text class="code mid" x="342" y="164">decision</text>
+<text class="name mid" x="342" y="164">the call</text>
 <text class="note mid" x="342" y="184">checks the call against</text>
 <text class="note mid" x="342" y="199">the grant: its payload,</text>
 <text class="note mid" x="342" y="214">calls and seconds;</text>
 <text class="note mid" x="342" y="229">answers with the job's</text>
 <text class="note mid" x="342" y="244">number, and starts it</text>
 <rect class="box" x="468" y="140" width="140" height="132" rx="8"/>
-<text class="code mid" x="538" y="164">runtime</text>
+<text class="name mid" x="538" y="164">the job</text>
 <text class="note mid" x="538" y="184">starts a fresh target;</text>
 <text class="note mid" x="538" y="199">evaluates the body</text>
 <text class="note mid" x="538" y="214">from the kept sources;</text>

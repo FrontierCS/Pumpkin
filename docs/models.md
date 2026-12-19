@@ -6,7 +6,7 @@ This page is for task authors whose roles use models, and for operators who conf
 
 ## Harnesses
 
-The task repository owns its harness adapters and version pins. Copy the adapters you use from `examples/harness/` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory. Pi, Qwen Code and ZCode also need `harness/node/`. Loads and image contexts then start with `//harness/`. For example, the [Codex task](../examples/codex/task.star) uses `load("//harness/codex/codex.star", "codex")`.
+The task repository owns its harness adapters and version pins. Copy the adapters you use from `examples/harness/` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory, and `harness/node/` for an adapter that loads it. Loads and image contexts then start with `//harness/`. For example, the [Codex task](../examples/codex/task.star) uses `load("//harness/codex/codex.star", "codex")`.
 
 ## A route
 
@@ -38,7 +38,7 @@ Inside the sandbox, a harness sends requests without a key to `MODEL_URL`, the e
 
 Set `budget.microusd` in millionths of a US dollar. For example, `15 * USD` gives the role $15 to spend across all models in that entry. Omit `budget` to leave the entry unbounded.
 
-Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. A run needs prices for every token kind of every budgeted model. `pumpkin check` also checks those prices when it finds a configuration at `--config` or `~/.config/pumpkin/pumpkin.toml`.
+Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. A run needs prices for every token kind of every budgeted model. With a configuration, at `--config` or `~/.config/pumpkin/pumpkin.toml`, `pumpkin check` also needs those prices, and an upstream with a readable key file for each route entry's models. Without one, it skips these checks.
 
 Once recorded spend reaches the budget, later requests through that entry get HTTP 400 with the entry's model names. Other entries remain available. Requests already in flight are still answered, so spend can pass the budget. A response that reports no usage adds nothing, so a budget never caps an upstream that doesn't report usage.
 
@@ -46,9 +46,9 @@ In the `pumpkin wait` summary, each `budget <role> (<models>)` line compares spe
 
 ## Upstreams and prices
 
-For each upstream, add an `[upstreams.<name>]` table to the machine's configuration. Give its base URL and the path to its key file. For each model, map the workflow's name to the upstream's name and set `usd_per_mtok`, its price in US dollars per million tokens of each kind. Run `pumpkin help config` for the keys and an example.
+For each upstream, add an `[upstreams.<name>]` table to the machine's configuration. Run `pumpkin help config` for the keys and an example.
 
-A read from a model provider can wait 300 seconds by default. If a model goes quiet while producing a response, you can allow longer gaps by setting `idle_read_timeout_seconds = 600` in its upstream table. For a controller run, set it on the machine that submits the run. The setting applies to every model on that upstream. The request deadline and cancellation still apply.
+If a model goes quiet while producing a response, you can allow longer gaps by setting `idle_read_timeout_seconds = 600` in its upstream table. For a controller run, set it on the machine that submits the run.
 
 In `log.jsonl`, look for `"kind":"idle_read"` and the configured number of seconds in the answer's cut reason. If the agent itself gives up sooner, increasing this setting won't extend the agent's wait.
 

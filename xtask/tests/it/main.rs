@@ -85,7 +85,7 @@ fn check(
 }
 
 /// The architecture guide, which the repository lint requires.
-const GUIDE: &str = "docs/architecture.md";
+const GUIDE: &str = "docs/dev/architecture.md";
 
 /// Writes `text` at `path` below `dir`, making its directory if need be.
 fn write(dir: &Path, path: &str, text: &str) {
@@ -382,17 +382,17 @@ fn restated() {
 #[test]
 fn architecture() {
     use Standing::Tracked;
-    let map = "# Architecture\n\nThe rules are in [`AGENTS.md`](../AGENTS.md), as in\n\
+    let map = "# Architecture\n\nThe rules are in [`AGENTS.md`](../../AGENTS.md), as in\n\
                [rust-analyzer's](https://github.com/rust-lang/rust-analyzer), under\n\
-               [Crates](#crates) and [`style`](dev/style.md#errors).\n\
-               [`main.rs`](../src/main.rs) in [`src`](../src/), `[not](../src/)`.\n\
+               [Crates](#crates) and [`style`](style.md#errors).\n\
+               [`main.rs`](../../src/main.rs) in [`src`](../../src/), `[not](../../src/)`.\n\
                ![The crates.](figures/crates.svg)\n\n## Crates\n"
         .to_owned();
     let figure = "<svg><title>Crates</title><desc>The crates.</desc></svg>\n".to_owned();
     check(
         &[
-            ("docs/architecture.md", map, Tracked),
-            ("docs/figures/crates.svg", figure, Tracked),
+            (GUIDE, map, Tracked),
+            ("docs/dev/figures/crates.svg", figure, Tracked),
             ("AGENTS.md", "# Agents\n".to_owned(), Tracked),
             (
                 "docs/dev/style.md",
@@ -403,8 +403,8 @@ fn architecture() {
         ],
         tidy,
         &expect![[r#"
-            docs/architecture.md:6:13: a link to `../src/main.rs`, code in the repository: name it instead, in backticks
-            docs/architecture.md:6:40: a link to `../src/`, code in the repository: name it instead, in backticks"#]],
+            docs/dev/architecture.md:6:13: a link to `../../src/main.rs`, code in the repository: name it instead, in backticks
+            docs/dev/architecture.md:6:43: a link to `../../src/`, code in the repository: name it instead, in backticks"#]],
     );
 }
 
@@ -452,11 +452,11 @@ fn relative_links() {
             ("docs/deleted.md", "# Deleted\n".to_owned(), Deleted),
             ("docs/figures/logo.svg", logo, Tracked),
             ("src/main.rs", "fn main() {}\n".to_owned(), Tracked),
-            ("docs/architecture.md", String::new(), Deleted),
+            (GUIDE, String::new(), Deleted),
         ],
         tidy,
         &expect![[r#"
-            docs/architecture.md: the architecture guide is missing: restore it, or give this check its new path
+            docs/dev/architecture.md: the architecture guide is missing: restore it, or give this check its new path
             docs/guide.md:20:16: a link to `gone.md`, but Git tracks no `docs/gone.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
             docs/guide.md:20:46: a link to `other.md#gone`, but `docs/other.md` has no heading whose anchor is `gone`: link a heading by the anchor GitHub derives from its text, or remove the anchor
             docs/guide.md:20:70: a link to `#setup-2`, but `docs/guide.md` has no heading whose anchor is `setup-2`: link a heading by the anchor GitHub derives from its text, or remove the anchor
@@ -518,14 +518,15 @@ fn figures() {
     let bad = "<svg>\n<style>@font-face{}</style>\n<script>run()</script>\n\
                <image href=\"x.png\"/><text class=\"code\">Gone::prepare</text>\n</svg>\n"
         .to_owned();
-    let map = "# Architecture\n\n![The machines.](figures/good.svg) beside\n\
-               ![](figures/bad.svg), ![A chart.](chart.png) and\n\
-               ![A gone one.](figures/gone.svg), with `#![no_std]` and `expect![[\"\"]]`.\n"
+    let page = "# Page\n\n![The machines.](figures/good.svg) beside\n\
+                ![](figures/bad.svg), ![A chart.](chart.png) and\n\
+                ![A gone one.](figures/gone.svg), with `#![no_std]` and `expect![[\"\"]]`.\n"
         .to_owned();
     let guide = "![Again.](../figures/good.svg) and ![Out.](../../../good.svg) and \
                  ![Far.](https://example.com/a.svg)\n\
                  <p align=\"center\"><img alt=\"A mark.\" width=\"160\" src=\"../figures/mark.svg\"></p> \
-                 <img src=\"../figures/good.svg\"> <img src=\"../chart.png\" alt=\"A chart.\"> <imgs>\n"
+                 <img src=\"../figures/good.svg\"> <img src=\"../chart.png\" alt=\"A chart.\"> <imgs> \
+                 ![The driver.](figures/driver.svg)\n"
         .to_owned();
     let code = "enum Command {\n    InstallTools,\n    #[expect(dead_code)]\n    Run(Run),\n}\n\
                 struct Run;\nfn prepare() {}\nconst OUTCOME: &str = \"outcome.json\";\n"
@@ -533,9 +534,9 @@ fn figures() {
     let manifest = "[package]\nname = \"a-crate\"\n\n[[bin]]\nname = \"a-bin\"\n".to_owned();
     check(
         &[
-            ("docs/architecture.md", map, Tracked),
+            ("docs/page.md", page, Tracked),
             ("docs/dev/guide.md", guide, Tracked),
-            ("docs/figures/good.svg", good, Tracked),
+            ("docs/figures/good.svg", good.clone(), Tracked),
             ("docs/figures/bad.svg", bad, Tracked),
             (
                 "docs/figures/mark.svg",
@@ -548,21 +549,24 @@ fn figures() {
                 Tracked,
             ),
             ("docs/figures/chart.png", "PNG\n".to_owned(), Tracked),
+            ("docs/dev/figures/driver.svg", good, Tracked),
+            ("docs/dev/figures/notes.txt", "Notes\n".to_owned(), Tracked),
             ("Cargo.toml", manifest, Tracked),
             ("src/lib.rs", code, Tracked),
         ],
         tidy,
         &expect![[r#"
-            docs/architecture.md:4:35: a link to `chart.png`, but Git tracks no `docs/chart.png`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
-            docs/architecture.md:5:16: a link to `figures/gone.svg`, but Git tracks no `docs/figures/gone.svg`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
             docs/dev/guide.md:1:44: a link to `../../../good.svg`, which isn't a path from this document to a file of the repository: write one relative to this document
             docs/dev/guide.md:2:123: a link to `../chart.png`, but Git tracks no `docs/chart.png`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
-            docs/architecture.md:4:1: an image of `figures/bad.svg` has no alt text: say in it what the figure shows, for a reader who can't see it
-            docs/architecture.md:4:23: an image of `chart.png`, which isn't an SVG in `docs/figures/`: draw it as one there, and embed that
-            docs/dev/guide.md:1:36: an image of `../../../good.svg`, which isn't an SVG in `docs/figures/`: draw it as one there, and embed that
-            docs/dev/guide.md:1:67: an image of `https://example.com/a.svg`, which isn't an SVG in `docs/figures/`: draw it as one there, and embed that
+            docs/page.md:4:35: a link to `chart.png`, but Git tracks no `docs/chart.png`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/page.md:5:16: a link to `figures/gone.svg`, but Git tracks no `docs/figures/gone.svg`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/dev/guide.md:1:36: an image of `../../../good.svg`, which isn't an SVG in `docs/figures/`, or `docs/dev/figures/` for contributors: draw it as one there, and embed that
+            docs/dev/guide.md:1:67: an image of `https://example.com/a.svg`, which isn't an SVG in `docs/figures/`, or `docs/dev/figures/` for contributors: draw it as one there, and embed that
             docs/dev/guide.md:2:81: an image of `../figures/good.svg` has no alt text: say in it what the figure shows, for a reader who can't see it
-            docs/dev/guide.md:2:113: an image of `../chart.png`, which isn't an SVG in `docs/figures/`: draw it as one there, and embed that
+            docs/dev/guide.md:2:113: an image of `../chart.png`, which isn't an SVG in `docs/figures/`, or `docs/dev/figures/` for contributors: draw it as one there, and embed that
+            docs/page.md:4:1: an image of `figures/bad.svg` has no alt text: say in it what the figure shows, for a reader who can't see it
+            docs/page.md:4:23: an image of `chart.png`, which isn't an SVG in `docs/figures/`, or `docs/dev/figures/` for contributors: draw it as one there, and embed that
+            docs/dev/figures/notes.txt: a file in `docs/dev/figures/` that isn't an SVG: draw it as one, whose text stays text
             docs/figures/bad.svg: the figure has no `<title>`: add one that names what it shows, which a screen reader reads
             docs/figures/bad.svg: the figure has no `<desc>`: add one that says it in prose, which a screen reader reads
             docs/figures/bad.svg:2: the figure holds `@font-face`: remove it, as a figure is text and shapes alone, in the system's fonts
@@ -571,6 +575,38 @@ fn figures() {
             docs/figures/bad.svg:4: the figure sets `Gone` as code, but nothing in the workspace is named so: name it as the code does now, or set it as prose
             docs/figures/chart.png: a file in `docs/figures/` that isn't an SVG: draw it as one, whose text stays text
             docs/figures/orphan.svg: no document embeds the figure: embed it beside the prose that states what it shows, or remove it"#]],
+    );
+}
+
+#[test]
+fn audience() {
+    use Standing::Tracked;
+    let readme = "[Agents](AGENTS.md), [style](docs/dev/style.md#errors) and\n\
+                  ![The driver.](docs/dev/figures/driver.svg)\n"
+        .to_owned();
+    let page =
+        "[Style](dev/style.md), [up](../docs/dev/), [far](https://example.com/docs/dev/a.md)\n\
+         and <img alt=\"The driver.\" src=\"dev/figures/driver.svg\">\n"
+            .to_owned();
+    let style = "# Style\n\n## Errors\n\n[Running](../running.md)\n".to_owned();
+    let figure = "<svg><title>The driver</title><desc>The driver.</desc></svg>\n".to_owned();
+    let example = "[Style](../docs/dev/style.md)\n".to_owned();
+    check(
+        &[
+            ("README.md", readme, Tracked),
+            ("AGENTS.md", "# Agents\n".to_owned(), Tracked),
+            ("docs/running.md", page, Tracked),
+            ("docs/dev/style.md", style, Tracked),
+            ("docs/dev/figures/driver.svg", figure, Tracked),
+            ("examples/README.md", example, Tracked),
+        ],
+        tidy,
+        &expect![[r#"
+            README.md:1:30: a link to `docs/dev/style.md#errors`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
+            README.md:2:16: an image of `docs/dev/figures/driver.svg`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
+            docs/running.md:1:9: a link to `dev/style.md`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
+            docs/running.md:1:29: a link to `../docs/dev/`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
+            docs/running.md:2:33: an image of `dev/figures/driver.svg`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it"#]],
     );
 }
 
@@ -885,7 +921,7 @@ fn markdown_paths() {
         },
         &expect![[r#"
             doc.md
-            docs/architecture.md"#]],
+            docs/dev/architecture.md"#]],
     );
 }
 

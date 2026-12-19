@@ -1,22 +1,22 @@
 """Draws Pumpkin's logo, an open ring with a tile turned 45 degrees in the break at its top.
 
-Run `python3 docs/logo.py --output docs/figures/logo.svg` from the repository's root, which is
-also what it does without `--output`. It writes the same bytes each time: an SVG that reads on
-GitHub's light and dark pages, as the other figures in `docs/figures/` do.
+Run `python3 docs/dev/logo.py --output docs/figures/logo.svg` from the repository's root, which
+is also what it does without `--output`. It writes the same bytes each time: an SVG that reads
+on GitHub's light and dark pages, as the other figures in `docs/figures/` do.
 
 The mark's proportions are shares of its own height, set by the constants below.
 
-`python3 docs/logo.py --wordmark <file>` writes the logo with the name beside it instead: the mark
-24 px high, a 9 px gap, then "Pumpkin" in Instrument Sans Medium at 23 px. The name is drawn as
-its outline, so the file needs no font; the page of `pumpkin view` holds the same shapes in its
-header (`crates/view/src/page/index.html`), coloured by its style.
+`python3 docs/dev/logo.py --wordmark <file>` writes the logo with the name beside it instead:
+the mark 24 px high, a 9 px gap, then "Pumpkin" in Instrument Sans Medium at 23 px. The name is
+drawn as its outline, so the file needs no font; the page of `pumpkin view` holds the same
+shapes in its header (`crates/view/src/page/index.html`), coloured by its style.
 """
 
 import argparse
 import math
 from pathlib import Path
 
-DEFAULT_OUTPUT = Path(__file__).resolve().parent / "figures" / "logo.svg"
+DEFAULT_OUTPUT = Path(__file__).resolve().parent.parent / "figures" / "logo.svg"
 
 # The ring's radius, to the middle of its stroke. The tile's centre is on the ring at its top.
 RADIUS = 50.0
@@ -34,7 +34,7 @@ MARGIN = 16.0
 SCALE = 1.5  # pixels to a unit of the drawing
 
 TEMPLATE = """\
-<!-- python3 docs/logo.py writes this file: edit docs/logo.py, not this -->
+<!-- python3 docs/dev/logo.py writes this file: edit docs/dev/logo.py, not this -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="{x:.2f} {y:.2f} {width:.2f} {height:.2f}" \
 width="{pixel_width:.0f}" height="{pixel_height:.0f}" role="img" \
 aria-labelledby="title desc">
@@ -77,7 +77,7 @@ NAME = (
 )
 
 WORDMARK_TEMPLATE = """\
-<!-- python3 docs/logo.py --wordmark writes this file: edit docs/logo.py, not this -->
+<!-- python3 docs/dev/logo.py --wordmark writes this file: edit docs/dev/logo.py, not this -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="{x:.2f} {y:.2f} {width:.2f} {height:.2f}" \
 width="{width:.2f}" height="{height:.2f}" role="img" aria-labelledby="title desc">
 <title id="title">Pumpkin's logo, with its name</title>

@@ -30,13 +30,7 @@ jq --compact-output 'select(.event.kind == "container_met")' log.jsonl
 jq --compact-output 'select(.event.kind == "asset_published")' log.jsonl
 ```
 
-The [record module](../crates/runtime/src/record.rs) lists each file, and the [log module](../crates/runtime/src/log.rs) lists each log line's fields. A live driver holds the lock on `driver.pid`. If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.
-
-To retry cleanup, keep the recorded provider available. `pumpkin reap` reads `provider.json` as the build that made the run wrote it, so reap a run made by another build with that build. For cloud providers it also reads the configuration at the run's `--config` path or the default location. If that configuration is gone, names no such provider or one of another kind, the reap fails until it is put back. If the identity check fails, restore the original settings and credentials before retrying.
-
-- Containerd uses the recorded socket and namespace. Keep the original daemon at that address.
-- EC2 checks the AWS account, region and scheduler group.
-- Modal checks the workspace name and the recorded environment's name and ID. A change to the profile's default environment does not redirect cleanup. Modal finds an environment by its name, so if the environment was renamed, give it back its old name before retrying.
+The [record module](../crates/runtime/src/record.rs) lists each file, and the [log module](../crates/runtime/src/log.rs) lists each log line's fields. If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.
 
 ## Reading the outcome
 
@@ -75,11 +69,11 @@ The `verdict` records the final call. If its `kind` is `returned`, the result ho
 
 `pumpkin ls`, the `pumpkin wait` summary, and the page shorten long results and failure reasons. The log keeps each call's return value or failure reason in full.
 
-`usage` lists sandbox counts and lifetimes by provider and class, and model request and token counts. Run duration and sandbox lifetimes are strings in nanoseconds. A work target's sandbox counts once across all its calls. If a sweep deletes a sandbox whose role is unknown, `usage.unplaced_sandbox` marks the cost as partial. That sandbox counts toward no class's count, time, or price.
+`usage` lists sandbox counts and lifetimes by provider and class, and model request and token counts. Run duration and sandbox lifetimes are strings in nanoseconds. A work target's sandbox counts once across all its calls. If cleanup deletes a sandbox whose role is unknown, `usage.unplaced_sandbox` marks the cost as partial. That sandbox counts toward no class's count, time, or price.
 
 If a log write fails, the run stops and still attempts cleanup. Check each `sandbox.json` for its deletion status. When `usage.incomplete_log` is true, the totals cover only the events Pumpkin could record and read.
 
-`driver` reports the driver's CPU time, the CPU time of children it waited for, and its peak resident memory in bytes. A controller job adds `job`: its systemd unit, and the unit's cgroup CPU time, peak memory, and peak task count. CPU times are nanoseconds encoded as strings. A measurement the driver could not read is `null`. The `pumpkin wait` summary gives the same figures on its `driver:` line. An outcome that a reap wrote for a lost run has neither `usage` nor `driver`.
+`driver` gives what the driver used: its CPU time, `cpu_ns`, that of the children it waited for, `children_cpu_ns`, and its peak resident memory, `peak_memory_bytes`. A controller's job adds `driver.job`: its systemd `unit`, and the `cpu_ns`, `peak_memory_bytes` and `peak_tasks_count` of the unit's cgroup. CPU times are nanoseconds as strings, and a figure the driver couldn't read is `null`. The `pumpkin wait` summary gives the same figures on its `driver:` line. An outcome that a reap wrote for a lost run has neither `usage` nor `driver`.
 
 The log names each agent caller by its role index (`agent-<n>`), and numbers jobs and leases across the run. Each call keeps its command output and the files its body got under `jobs/<n>/`, even on a work target. The `start_final_call` action lists the agent outputs by role.
 
@@ -105,8 +99,8 @@ Hover over the start of a sandbox's lane to inspect its startup timings. These c
 
 Each caller's model trace groups requests into threads. Each step shows what the caller added and what the model answered.
 
-The page listens on `127.0.0.1`, accepts only local host names, and requires the token in its address. So no other machine, user, or site can read the runs through it. But the record's directory is made with mode `0755` less the umask, so other users of the machine may read it. Cancel is the page's only action that changes a run. For a local record it runs `pumpkin cancel --runs <dir> <run>`, and for a controller run `pumpkin cancel --controller <name> <run>`. The page displays the command's reply.
+The record's directory is made with mode `0755` less the umask, so other users of the machine may read it.
 
 ## Spend
 
-Cost combines sandbox lifetimes at each class's hourly rate and reported tokens at the model prices recorded at startup. `pumpkin ls` shows the total. The `pumpkin wait` summary includes tokens and spend for each budget. A cost without a price is unknown, never zero. So `ls` shows `-` for a run where nothing has a price, such as one on the local containerd provider. A trailing `+` marks a partial total, such as one that leaves out an unpriced class.
+Cost combines sandbox lifetimes at each class's hourly rate and reported tokens at the model prices recorded at startup. `pumpkin ls` shows the total. A cost without a price is unknown, never zero. So `ls` shows `-` for a run where nothing has a price, such as one on the local containerd provider. A trailing `+` marks a partial total, such as one that leaves out an unpriced class.

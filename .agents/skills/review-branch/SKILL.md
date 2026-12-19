@@ -9,7 +9,7 @@ description: Review a Pumpkin branch locally, including a follow-up after fixes 
 
 Identify the branch this change targets. For a stacked PR, use its parent branch. Record the merge base and head commits. Read their diff in a worktree at the reviewed head.
 
-Trace the changed behavior through a real caller. Identify a plausible regression and check whether a test would catch it. Use the [architecture guide](../../../docs/architecture.md) for affected boundaries and the [review guide](../../../docs/dev/review.md) for Pumpkin's review expectations.
+Trace the changed behavior through a real caller. Identify a plausible regression and check whether a test would catch it. Use the [architecture guide](../../../docs/dev/architecture.md) for affected boundaries and the [review guide](../../../docs/dev/review.md) for Pumpkin's review expectations.
 
 For any deleted variant, branch, or helper, trace what survives as the [style guide](../../../docs/dev/style.md#code-boundaries) says.
 

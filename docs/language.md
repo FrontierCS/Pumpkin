@@ -42,7 +42,7 @@ lib.star:2:5: a `for` statement is not in Pumpkin's Starlark: build the list wit
 
 ## Files and `load`
 
-Pumpkin searches upward from the entry file's directory for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Pumpkin reserves `@pumpkin//` for the standard library, which currently contains no files. A label with that prefix never resolves to a task file. For harnesses, see [Models](models.md#harnesses).
+Pumpkin searches upward from the entry file's directory for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Pumpkin reserves `@pumpkin//` for the standard library, which holds no files. A label with that prefix never resolves to a task file. For harnesses, see [Models](models.md#harnesses).
 
 Put `load` statements first. Each imports top-level names from another file and can give each a local name.
 
@@ -212,11 +212,13 @@ Pumpkin reports the expression that exceeded a limit.
 
 Once a task passes its other checks, `pumpkin check` lints the files it read. The lint can catch mistakes on paths the supplied arguments never exercised.
 
-- Unused imports, local variables, and private functions or globals
+- Unused imports, parameters, local variables, and private functions or globals. Start a parameter's name with `_` to keep it unused.
 - Expressions whose values go unused
 - Names that some paths use before binding
 - Unreachable statements
 - Functions that return a value on only some paths
 - Unsupported uses of values, such as iterating over a string
+- Files without a docstring
+- Docstrings whose `Args:` doesn't name exactly the function's parameters
 
-Give each file and public function a docstring. Document a function's parameters under `Args:` and its return value under `Returns:`. Use `lower_snake_case` names and `UPPER_SNAKE_CASE` constants. Avoid the names `l`, `I`, and `O`.
+Give each public function a docstring, with its return value under `Returns:`. Use `lower_snake_case` names and `UPPER_SNAKE_CASE` constants. Avoid the names `l`, `I`, and `O`.
