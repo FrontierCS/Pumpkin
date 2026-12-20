@@ -12,17 +12,20 @@ use crate::{
     BUILD_TIMEOUT, Result, cargo, doc_examples, fmt, root, star, target_dir, tests_pumpkin, tools,
 };
 
-pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
+pub(super) fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
     let started = Instant::now();
     eprintln!("Running Clippy and repository checks…");
-    let mut report = Report::default();
+    let mut report = Report::new(full);
     report.record(doc_examples::check(repo));
 
-    let rustfmt = report.record(fmt::rustfmt(true));
     let prettier = report.record(fmt::prettier(repo, true)).flatten();
-    let tsc = report.record(typescript(repo));
-    let page = report.record(page_tests(repo));
-    let terraform = report.record(Terraform::prepare());
+    let cheap = [
+        (Check::Rustfmt, report.record(fmt::rustfmt(true))),
+        (Check::Prettier, prettier),
+        (Check::TypeScript, report.record(typescript(repo))),
+        (Check::PageTests, report.record(page_tests(repo))),
+    ];
+    let terraform = full.then(|| report.record(Terraform::prepare())).flatten();
     let star = report.record(star::files(repo));
     let mut nextest = report.record(tools::fetched(tools::NEXTEST));
 
@@ -30,15 +33,10 @@ pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
     if let Some(tf) = &terraform {
         Check::TerraformFmt(tf).start(&mut runs, tf.fmt());
     }
-    Check::Embed.start(&mut runs, cargo(&["xtask", "embed"]));
+    Check::Embed.start(&mut runs, embed(full));
     Check::Clippy.start(&mut runs, clippy());
-    let mut waiting = 2;
-    for (check, command) in [
-        (Check::Rustfmt, rustfmt),
-        (Check::Prettier, prettier),
-        (Check::TypeScript, tsc),
-        (Check::PageTests, page),
-    ] {
+    let mut waiting = if full { 2 } else { 1 };
+    for (check, command) in cheap {
         if let Some(command) = command {
             check.start(&mut runs, command);
         }
@@ -66,14 +64,15 @@ pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
                     build_tests(&mut runs, star.as_ref());
                 }
             }
-            Check::Clippy => Check::Rustdoc.start(&mut runs, rustdoc()),
+            Check::Clippy if full => Check::Rustdoc.start(&mut runs, rustdoc()),
             Check::BuildTests(files) => match report.record(starlark(repo, files, output)) {
                 Some(Some(command)) => Check::Starlark.start(&mut runs, command),
-                Some(None) => start_tests(&mut runs, nextest.take()),
+                Some(None) => start_tests(&mut runs, nextest.take(), full),
                 None => {}
             },
-            Check::Starlark => start_tests(&mut runs, nextest.take()),
-            Check::Rustfmt
+            Check::Starlark => start_tests(&mut runs, nextest.take(), full),
+            Check::Clippy
+            | Check::Rustfmt
             | Check::Prettier
             | Check::TypeScript
             | Check::PageTests
@@ -113,12 +112,22 @@ fn lint(program: &Path) -> Command {
     nextest(program, &selection)
 }
 
+fn embed(full: bool) -> Command {
+    let mut embed = cargo(&["xtask", "embed"]);
+    if full {
+        embed.arg("--release");
+    }
+    embed
+}
+
 fn clippy() -> Command {
     let mut clippy = cargo(&[
         "clippy",
         "--quiet",
         "--workspace",
-        "--all-targets",
+        "--lib",
+        "--bins",
+        "--tests",
         "--locked",
     ]);
     clippy.args(["--", "--deny", "warnings"]);
@@ -173,13 +182,20 @@ fn build_tests<'a>(runs: &mut Runs<(Check<'a>, String)>, files: Option<&'a Vec<S
     }
 }
 
-fn start_tests(runs: &mut Runs<(Check<'_>, String)>, nextest: Option<PathBuf>) {
+fn start_tests(runs: &mut Runs<(Check<'_>, String)>, nextest: Option<PathBuf>, full: bool) {
     if let Some(program) = nextest {
-        Check::Nextest.start(runs, self::nextest(&program, &["--workspace"]));
+        let selection: &[&str] = if full {
+            &["--workspace", "--ignore-default-filter"]
+        } else {
+            &["--workspace"]
+        };
+        Check::Nextest.start(runs, self::nextest(&program, selection));
     }
-    let mut doc = cargo(&["test", "--doc", "--workspace", "--locked", "--quiet"]);
-    doc.env_remove("UPDATE_EXPECT");
-    Check::Doctests.start(runs, doc);
+    if full {
+        let mut doc = cargo(&["test", "--doc", "--workspace", "--locked", "--quiet"]);
+        doc.env_remove("UPDATE_EXPECT");
+        Check::Doctests.start(runs, doc);
+    }
 }
 
 enum Check<'a> {
@@ -267,8 +283,8 @@ fn shown(command: &Command) -> String {
     process::shown(&env)
 }
 
-#[derive(Default)]
 struct Report {
+    full: bool,
     errors: Vec<String>,
     passed: Required,
 }
@@ -280,6 +296,14 @@ struct Required {
 }
 
 impl Report {
+    fn new(full: bool) -> Self {
+        Self {
+            full,
+            errors: Vec::new(),
+            passed: Required::default(),
+        }
+    }
+
     fn record<T>(&mut self, result: Result<T>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
@@ -341,10 +365,10 @@ impl Report {
         if self.errors.is_empty() {
             let Required { tests, doctests } = self.passed;
             assert!(
-                tests && doctests,
-                "CI recorded no failure without both the tests and the doctests passing \
-                 (tests: {tests}, doctests: {doctests}): a check that they wait on ended without \
-                 starting its dependants or recording why"
+                tests && (doctests || !self.full),
+                "CI recorded no failure without the tests, and in a full run the doctests, \
+                 passing (tests: {tests}, doctests: {doctests}): a check that they wait on ended \
+                 without starting its dependants or recording why"
             );
             return Ok(());
         }

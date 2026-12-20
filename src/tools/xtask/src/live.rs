@@ -30,7 +30,7 @@ pub(crate) fn containerd() -> Result<()> {
 }
 
 pub(crate) fn containerd_tests() -> Result<Command> {
-    embedded::build()?;
+    embedded::build(embedded::Profile::Release)?;
     let test = [
         "nextest",
         "run",

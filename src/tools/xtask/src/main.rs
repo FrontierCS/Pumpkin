@@ -51,7 +51,7 @@ fn try_main() -> Result<()> {
     let repo = Repo { root: root() };
     match flags::Xtask::from_env_or_exit().subcommand {
         XtaskCmd::Fmt(args) => fmt::run(&repo, args.check),
-        XtaskCmd::Ci(_) => ci::run(&repo),
+        XtaskCmd::Ci(args) => ci::run(&repo, args.full),
         XtaskCmd::Prose(mut args) => {
             args.more_files.insert(0, args.file);
             tidy::prose::check(&args.more_files)
@@ -71,8 +71,13 @@ fn try_main() -> Result<()> {
             LiveCmd::Containerd(_) => live::containerd(),
             LiveCmd::Controller(_) => live::controller(args.lost),
         },
-        XtaskCmd::Embed(_) => {
-            println!("{}", embedded::build()?.display());
+        XtaskCmd::Embed(args) => {
+            let profile = if args.release {
+                embedded::Profile::Release
+            } else {
+                embedded::Profile::Debug
+            };
+            println!("{}", embedded::build(profile)?.display());
             Ok(())
         }
         XtaskCmd::Build(args) => build(
@@ -141,9 +146,12 @@ fn target_dir() -> Result<PathBuf> {
 
 fn test(package: Option<&str>, filter: Option<&str>) -> Result<()> {
     if embeds(package)? {
-        embedded::build()?;
+        embedded::build(embedded::Profile::Debug)?;
     }
-    let mut test = subcommand(tools::NEXTEST, &["nextest", "run", "--locked"])?;
+    let mut test = subcommand(
+        tools::NEXTEST,
+        &["nextest", "run", "--locked", "--ignore-default-filter"],
+    )?;
     match package {
         Some(package) => test.args(["--package", package]),
         None => test.arg("--workspace"),
@@ -182,10 +190,16 @@ fn snapshots(package: &str, filter: Option<&str>, containerd: bool) -> Result<()
     let mut test = if containerd {
         live::containerd_tests()?
     } else {
-        embedded::build()?;
+        embedded::build(embedded::Profile::Debug)?;
         subcommand(
             tools::NEXTEST,
-            &["nextest", "run", "--workspace", "--locked"],
+            &[
+                "nextest",
+                "run",
+                "--workspace",
+                "--locked",
+                "--ignore-default-filter",
+            ],
         )?
     };
     let selected = format!("package(={package})");
@@ -218,6 +232,14 @@ fn release_binary(package: &str, target: &str) -> Result<PathBuf> {
     if target == install::TARGET_TRIPLE {
         tools::musl_build(&mut build)?;
     }
+    built_binary(build, package)
+}
+
+fn debug_binary(package: &str) -> Result<PathBuf> {
+    built_binary(cargo(&["build", "--locked", "--package", package]), package)
+}
+
+fn built_binary(build: Command, package: &str) -> Result<PathBuf> {
     let artifacts = executables(build)?;
     let mut named = artifacts
         .iter()
@@ -254,7 +276,7 @@ fn build(root: Option<PathBuf>, target: &str) -> Result<()> {
     let bin = root.join("bin");
     let bin = std::path::absolute(&bin)
         .map_err(|error| format!("making {} absolute failed: {error}", bin.display()))?;
-    embedded::build()?;
+    embedded::build(embedded::Profile::Release)?;
     let pumpkin = release_binary("pumpkin", target)?;
     fs::create_dir_all(&bin)
         .map_err(|error| format!("making {} failed: {error}", bin.display()))?;

@@ -1,4 +1,4 @@
-# A team's root that calls the module (README.md). `cargo xtask ci` validates it.
+# A team's root that calls the module (README.md). `cargo xtask ci --full` validates it.
 
 terraform {
   required_version = ">= 1.15.9"

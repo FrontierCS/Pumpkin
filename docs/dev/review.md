@@ -26,4 +26,4 @@ Give each change to code under `src/` an independent review and a round of fixes
 
 Keep a PR in draft while it is not ready to merge, for example while it waits on another PR or conflicts with its base. Append commits for review fixes. If the base moves, rebase each PR branch with `git rebase --onto <new base> <old base>`, a stack's parents first. Then push with `--force-with-lease`. Run tests after the rebase, not through `git rebase --exec` or a Git hook, which export `GIT_DIR`.
 
-Mark the PR ready once `cargo xtask ci` passes on its head and its [description](#pr-descriptions) matches the change.
+Mark the PR ready once `cargo xtask ci` passes on its head, and `cargo xtask ci --full` where [the testing guide](testing.md#ci-and-release-checks) calls for it, and its [description](#pr-descriptions) matches the change.
