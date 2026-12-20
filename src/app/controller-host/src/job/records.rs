@@ -28,7 +28,7 @@ const COPIED: &str = "copied-revision";
 /// if `member` is the run's and the record still has those files. Notes nothing if no job
 /// started the run, as such a run has no job directory.
 // Another member's copy may be gone without the run's member knowing.
-pub(crate) fn mark_copied(
+pub fn mark_copied(
     home: &Path,
     id: &RunTag,
     member: &Member,
@@ -103,7 +103,7 @@ fn remove(dir: &Path, job: &Path, marker: &Path, now: SystemTime) -> Result<Opti
 /// copy (`Record::remove`). It also finishes each removal cut short. It says which records it
 /// removed, and the room they took. It says why it couldn't remove a record, and goes on with
 /// the others.
-pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
+pub fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(Workspace::find()?.runs_utf8()?);
     let _locked = super::lock_jobs(jobs)?;
     for failed in Record::finish_removals(&runs) {

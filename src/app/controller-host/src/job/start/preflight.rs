@@ -5,15 +5,15 @@ use std::path::Path;
 use super::OWN;
 
 /// Written in the job's directory once systemd confirms the unit started.
-pub(crate) const STARTED: &str = "started";
+pub const STARTED: &str = "started";
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Decision {
+pub enum Decision {
     AlreadyStarted,
     Proceed,
 }
 
-pub(crate) fn check(job_dir: &Path, repo: &str, keys_match: bool) -> Result<Decision, String> {
+pub fn check(job_dir: &Path, repo: &str, keys_match: bool) -> Result<Decision, String> {
     if already_started(job_dir) {
         return Ok(Decision::AlreadyStarted);
     }
@@ -26,6 +26,6 @@ pub(crate) fn check(job_dir: &Path, repo: &str, keys_match: bool) -> Result<Deci
     Ok(Decision::Proceed)
 }
 
-pub(crate) fn already_started(job_dir: &Path) -> bool {
+pub fn already_started(job_dir: &Path) -> bool {
     job_dir.join(STARTED).is_file() || job_dir.join(OWN).is_symlink()
 }

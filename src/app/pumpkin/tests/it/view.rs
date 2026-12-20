@@ -21,11 +21,11 @@ use super::{
 ///
 /// `said` is what the process printed as it started, with its port and token replaced by
 /// `<port>` and `<token>`.
-pub(super) struct Served {
+pub struct Served {
     child: Child,
-    pub(super) port: u16,
+    pub port: u16,
     token: String,
-    pub(super) said: String,
+    pub said: String,
 }
 
 impl Served {
@@ -34,7 +34,7 @@ impl Served {
     }
 
     /// Starts `command`, which must run `pumpkin view`, and waits for the address it prints.
-    pub(super) fn of(mut command: Command) -> Self {
+    pub fn of(mut command: Command) -> Self {
         command.stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
         let mut said = String::new();
@@ -59,23 +59,13 @@ impl Served {
 
     /// Sends a request with the token and a loopback `Host`, except for a header that `headers`
     /// names; a header whose value is empty is left out. Returns the status line and the body.
-    pub(super) fn ask(
-        &self,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-    ) -> (String, String) {
+    pub fn ask(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> (String, String) {
         let (head, body) = self.exchange(method, path, headers);
         (head.lines().next().unwrap().to_owned(), body)
     }
 
     /// As `ask`, but returns the whole head.
-    pub(super) fn exchange(
-        &self,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-    ) -> (String, String) {
+    pub fn exchange(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> (String, String) {
         let (head, body) = self.exchange_bytes(method, path, headers);
         (head, String::from_utf8(body).unwrap())
     }

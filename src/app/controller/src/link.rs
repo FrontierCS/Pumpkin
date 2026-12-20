@@ -25,7 +25,7 @@ use crate::said::{Said, Saying, ssh_failed};
 /// which ends the `ssh`.
 ///
 /// [`command`]: controller_protocol::link::command
-pub(crate) struct Link {
+pub struct Link {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -36,7 +36,7 @@ impl Link {
     /// Runs `ssh`, an `ssh` that runs [`command`]; an error says why it didn't start.
     ///
     /// [`command`]: controller_protocol::link::command
-    pub(crate) fn start(mut ssh: Command) -> Result<Self, String> {
+    pub fn start(mut ssh: Command) -> Result<Self, String> {
         // A pipe, never this process's own standard error. OpenSSH makes each of its standard
         // streams that isn't a terminal non-blocking, and blocking again only as it closes it,
         // which an `ssh` killed, or ended by a fatal error, never does. A write to a stream left
@@ -74,7 +74,7 @@ impl Link {
     }
 
     /// Reads `serve`'s hello: whether it is there, which [`Hello::Absent`] says it isn't.
-    pub(crate) fn hello(&mut self) -> Result<bool, Unanswered> {
+    pub fn hello(&mut self) -> Result<bool, Unanswered> {
         Ok(match self.received("its hello")? {
             Hello::Serving => true,
             Hello::Absent => false,
@@ -84,7 +84,7 @@ impl Link {
     /// What the `ssh` wrote to its standard error before the link gave `error`, which ends it. An
     /// `ssh` that a cut ends says why last, so after [`Unanswered::Unreached`] this first waits
     /// for the `ssh` to end, but not for long.
-    pub(crate) fn said(&mut self, error: &Unanswered) -> Said {
+    pub fn said(&mut self, error: &Unanswered) -> Said {
         let mut said = (self.said).taken(matches!(error, Unanswered::Unreached(_)));
         self.end();
         said.ssh_failed = matches!(self.child.wait(), Ok(status) if ssh_failed(status));
@@ -97,12 +97,12 @@ impl Link {
     }
 
     /// Sends one request and its body.
-    pub(crate) fn send(&mut self, ask: &Ask, body: &[u8]) -> Result<(), Unanswered> {
+    pub fn send(&mut self, ask: &Ask, body: &[u8]) -> Result<(), Unanswered> {
         self.sent(ask, body)
     }
 
     /// Reads the answer once the whole request has been sent, or the message of its refusal.
-    pub(crate) fn answer<R: Request>(&mut self) -> Result<Result<R::Answer, String>, Unanswered> {
+    pub fn answer<R: Request>(&mut self) -> Result<Result<R::Answer, String>, Unanswered> {
         match self.received("the answer")? {
             Head::Refused { message } => Ok(Err(message)),
             Head::Answered(head) => R::received(head, &mut self.stdout).map(Ok),
@@ -110,21 +110,21 @@ impl Link {
     }
 
     /// Reads the answer to a reap, once sent, as [`ReapRequest::read`] does.
-    pub(crate) fn read_reap(
+    pub fn read_reap(
         &mut self,
         reported: impl FnMut(Reaping) -> Result<(), String>,
     ) -> Result<Result<(), String>, Unanswered> {
         ReapRequest::read(&mut self.stdout, reported)
     }
 
-    pub(crate) fn read_cancel(
+    pub fn read_cancel(
         &mut self,
         stopping: impl FnMut(),
     ) -> Result<Result<CancelAnswer, String>, Unanswered> {
         cancel::read(&mut self.stdout, stopping)
     }
 
-    pub(crate) fn read_follow(
+    pub fn read_follow(
         &mut self,
         follower: &mut Follower,
         mut show: impl FnMut(Output<'_>),
@@ -139,7 +139,7 @@ impl Link {
         }
     }
 
-    pub(crate) fn receive_copy(
+    pub fn receive_copy(
         &mut self,
         id: &provider::RunTag,
         destination: &mut impl record::Destination,
@@ -188,7 +188,7 @@ impl Drop for Link {
 
 impl Link {
     /// Sends the group. Read one `put_answer` per input until its first failure.
-    pub(crate) fn send_puts(
+    pub fn send_puts(
         &mut self,
         inputs: Vec<(&Missing, Box<dyn Read + '_>)>,
         mut progress: impl FnMut(u64),
@@ -234,7 +234,7 @@ impl Link {
         Ok(())
     }
 
-    pub(crate) fn put_answer(&mut self) -> Result<Result<PutAnswer, String>, Unanswered> {
+    pub fn put_answer(&mut self) -> Result<Result<PutAnswer, String>, Unanswered> {
         match self.received("the upload's answer")? {
             Head::Answered(answer) => Ok(Ok(answer)),
             Head::Refused { message } => Ok(Err(message)),

@@ -9,14 +9,14 @@ use schema::frame;
 
 /// Reads the body that `ask` buffers, before the request takes effect. A `Put` streams its own
 /// body.
-pub(super) fn buffered(ask: &Ask, input: &mut impl Read) -> io::Result<Vec<u8>> {
+pub fn buffered(ask: &Ask, input: &mut impl Read) -> io::Result<Vec<u8>> {
     let bytes = ask.buffered_bytes()?;
     let mut body = Vec::new();
     Parts::new(input, bytes as u64).read_to_end(&mut body)?;
     Ok(body)
 }
 
-pub(super) fn check_group(blobs: &[Put]) -> io::Result<()> {
+pub fn check_group(blobs: &[Put]) -> io::Result<()> {
     if !(2..=GROUP_BLOBS).contains(&blobs.len())
         || !blobs.iter().all(|blob| small(blob.from, blob.size_bytes))
     {
@@ -31,7 +31,7 @@ pub(super) fn check_group(blobs: &[Put]) -> io::Result<()> {
 }
 
 /// The bytes of exactly one request, stopped at the next frame when its body is whole.
-pub(super) struct Parts<'a, R> {
+pub struct Parts<'a, R> {
     input: &'a mut R,
     part: Cursor<Vec<u8>>,
     left: u64,
@@ -39,7 +39,7 @@ pub(super) struct Parts<'a, R> {
 }
 
 impl<'a, R: Read> Parts<'a, R> {
-    pub(super) fn new(input: &'a mut R, bytes: u64) -> Self {
+    pub fn new(input: &'a mut R, bytes: u64) -> Self {
         Self {
             input,
             part: Cursor::new(Vec::new()),
@@ -49,7 +49,7 @@ impl<'a, R: Read> Parts<'a, R> {
     }
 
     /// Consumes a body left by a store error or a racing upload that finished first.
-    pub(super) fn finish(mut self) -> io::Result<()> {
+    pub fn finish(mut self) -> io::Result<()> {
         if let Some(kind) = self.broken {
             return Err(kind.into());
         }

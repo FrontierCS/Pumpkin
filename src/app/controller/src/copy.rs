@@ -21,7 +21,7 @@ use super::linking::Build;
 const SCRATCH_RANDOM: usize = 6;
 
 impl Reached {
-    pub(super) fn copy(&mut self, build: &Build, id: &str) -> Result<Option<String>, String> {
+    pub fn copy(&mut self, build: &Build, id: &str) -> Result<Option<String>, String> {
         let id = RunTag::try_from(id.to_owned())?;
         let runs = super::copies(&self.name)?;
         fs::create_dir_all(&runs).context(runs.display())?;

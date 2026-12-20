@@ -207,7 +207,7 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
         Sent {
             parts,
             credentials: BTreeMap::new(),
-            upstreams: toml::Value::Table(toml::Table::new()),
+            upstreams: config::Upstreams::default(),
         },
     );
     let config = match configured {

@@ -1,6 +1,5 @@
-//! The controller address saved by a workspace and the lock held only while repairing it.
-//! Each repair replaces the file, so even finding the same address again lets a command that
-//! waited for the repair use its result.
+//! Commands share the last controller lookup. After waiting for the repair lock,
+//! check whether another command already found an address or reported a failure.
 
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read as _, Write as _};
@@ -14,32 +13,24 @@ use stdx::Context as _;
 
 use super::{Address, Name, locked};
 
-/// How long commands share a failed repair before trying again, the first nonzero retry pause.
-// As git's automatic gc shares the recent error through gc.log and tries again when it expires:
-// https://github.com/git/git/blob/fb255012acbcbe81189cb8014da0280b09c66ecc/builtin/gc.c#L494-L530
+// A burst of commands should share a failed lookup until the next retry.
 const FAILURE_KEPT: Duration = controller_link::retry::AGAIN[1];
 
-/// Where a controller was found.
-// Untagged, so that an EC2 controller's is the object `{instance, address}` that a workspace's
-// `found` holds.
+// Existing workspaces store EC2 locations as an untagged pair of instance and address.
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
-pub(super) enum Located {
-    /// Its EC2 instance, and its address that the configuration's `ssh_interface` names, at
-    /// which its `sshd` answered, at port 22.
+pub enum Located {
     Ec2 { instance: String, address: IpAddr },
-    /// The address that the configuration names.
     Address(Address),
 }
 
-pub(super) struct Location {
+pub struct Location {
     dir: PathBuf,
 }
 
-pub(super) struct Found {
-    pub(super) at: Located,
-    // Keep the file open so a later repair cannot reuse its inode, as GNU find does for -samefile.
-    // https://git.savannah.gnu.org/cgit/findutils.git/tree/find/parser.c?id=71d158fdd51b755fd85cc763435fb675b541acd9#n2253
+pub struct Found {
+    pub at: Located,
+    // Holding the old inode lets us detect a new lookup even if the address stayed the same.
     file: File,
 }
 
@@ -55,7 +46,7 @@ impl Found {
 }
 
 impl Location {
-    pub(super) fn new(dir: PathBuf) -> Result<Self, String> {
+    pub fn new(dir: PathBuf) -> Result<Self, String> {
         DirBuilder::new()
             .mode(0o700)
             .recursive(true)
@@ -64,7 +55,27 @@ impl Location {
         Ok(Self { dir })
     }
 
-    pub(super) fn found(&self) -> Result<Option<Found>, String> {
+    pub fn find(
+        &self,
+        name: &Name,
+        locate: impl FnOnce() -> Result<Located, String>,
+    ) -> Result<Found, String> {
+        match self.cached()? {
+            Some(found) => Ok(found),
+            None => self.refresh(name, None, locate),
+        }
+    }
+
+    pub fn repair(
+        &self,
+        name: &Name,
+        previous: &Found,
+        locate: impl FnOnce() -> Result<Located, String>,
+    ) -> Result<Found, String> {
+        self.refresh(name, Some(previous), locate)
+    }
+
+    fn found(&self) -> Result<Option<Found>, String> {
         let path = self.dir.join("found");
         let Some(mut file) = open(&path)? else {
             return Ok(None);
@@ -76,20 +87,19 @@ impl Location {
             .map(|at| Found { at, file }))
     }
 
-    pub(super) fn repair(
+    fn refresh(
         &self,
         name: &Name,
         previous: Option<&Found>,
-        repair: impl FnOnce() -> Result<Located, String>,
+        locate: impl FnOnce() -> Result<Located, String>,
     ) -> Result<Found, String> {
         let _lock = self.lock(name)?;
-        self.recent()?;
-        if let Some(found) = self.found()?
+        if let Some(found) = self.cached()?
             && !matches!(previous, Some(old) if old.same_file(&found, &self.dir.join("found"))?)
         {
             return Ok(found);
         }
-        let at = match repair() {
+        let at = match locate() {
             Ok(at) => at,
             Err(error) => {
                 self.write("failed", error.as_bytes())?;
@@ -106,7 +116,7 @@ impl Location {
         Ok(Found { at, file })
     }
 
-    pub(super) fn recent(&self) -> Result<(), String> {
+    fn cached(&self) -> Result<Option<Found>, String> {
         let path = self.dir.join("failed");
         if let Some(mut failed) = open(&path)? {
             let modified = failed
@@ -119,10 +129,10 @@ impl Location {
                 return Err(error);
             }
         }
-        Ok(())
+        self.found()
     }
 
-    pub(super) fn failed(&self, name: &Name, found: &Found, error: &str) -> Result<(), String> {
+    pub fn failed(&self, name: &Name, found: &Found, error: &str) -> Result<(), String> {
         let _lock = self.lock(name)?;
         if let Some(now) = self.found()?
             && now.same_file(found, &self.dir.join("found"))?

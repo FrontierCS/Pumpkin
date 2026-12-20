@@ -9,14 +9,14 @@ use super::Target;
 
 const DIR: &str = "/etc/ssh/pumpkin";
 
-pub(super) const MEMBERS: &str = "/etc/ssh/pumpkin/members";
+pub const MEMBERS: &str = "/etc/ssh/pumpkin/members";
 
 pub fn members() -> Result<Exit, String> {
     copy(&super::target()?)?;
     Ok(Exit::Success)
 }
 
-pub(super) fn copy(target: &Target) -> Result<(), String> {
+pub fn copy(target: &Target) -> Result<(), String> {
     let Deployment {
         name,
         members,

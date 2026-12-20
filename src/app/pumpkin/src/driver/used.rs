@@ -25,7 +25,7 @@ const CONTROLLERS: &str = "cgroup.controllers";
 
 /// What this process has used so far. It holds what the unit `job_unit` used if this process's
 /// cgroup is that unit's, in a unified cgroup v2 hierarchy at [`CGROUPS`].
-pub(crate) fn used(job_unit: Option<&str>) -> DriverUse {
+pub fn used(job_unit: Option<&str>) -> DriverUse {
     let stat = fs::read_to_string(STAT).ok();
     let status = fs::read_to_string(STATUS).ok();
     DriverUse {

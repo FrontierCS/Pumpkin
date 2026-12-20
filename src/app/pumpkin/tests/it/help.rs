@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use aws_host::Principal;
-use controller_host::host::Kind;
+use controller_host::Kind;
 use expect_test::{Expect, expect};
 
 use super::{PUMPKIN, Scratch};

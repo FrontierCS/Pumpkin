@@ -21,7 +21,7 @@ use preflight::STARTED;
 
 const START_TIMEOUT: Duration = Duration::from_mins(10);
 
-pub(crate) fn start(
+pub fn start(
     home: &Path,
     start: JobStart,
     secrets: &Secrets<'_>,

@@ -12,7 +12,7 @@ pub struct Version {
 }
 
 impl Version {
-    pub const fn later(self, than: Self) -> bool {
+    const fn later(self, than: Self) -> bool {
         self.major > than.major || (self.major == than.major && self.minor > than.minor)
     }
 }
@@ -46,7 +46,7 @@ const MAX_DRAIN_REASON_CHARS: usize = 256;
 pub struct DrainReason(String);
 
 impl DrainReason {
-    pub fn as_str(&self) -> &str {
+    fn as_str(&self) -> &str {
         &self.0
     }
 }

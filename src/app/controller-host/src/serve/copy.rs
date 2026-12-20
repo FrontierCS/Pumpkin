@@ -14,7 +14,7 @@ use runtime::Record;
 use schema::ir::Mode;
 use stdx::Context as _;
 
-pub(super) fn answer(
+pub fn answer(
     output: &mut impl Write,
     home: &Path,
     request: CopyRequest,
@@ -89,7 +89,7 @@ impl Source for Disk<'_> {
     }
 }
 
-pub(crate) fn open_file(path: &Path) -> io::Result<fs::File> {
+pub fn open_file(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

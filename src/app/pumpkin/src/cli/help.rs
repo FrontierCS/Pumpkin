@@ -2,42 +2,42 @@ use std::ffi::OsStr;
 
 use super::admin;
 
-pub(crate) struct Page {
-    pub(crate) name: &'static str,
+pub struct Page {
+    pub name: &'static str,
     text: &'static str,
-    pub(crate) docs: &'static str,
+    pub docs: &'static str,
     actions: &'static [&'static Self],
 }
 
 impl Page {
-    pub(crate) fn render(&self) -> String {
+    pub fn render(&self) -> String {
         format!("{}\nDocs:\n  {}\n", self.text, workspace::docs(self.docs))
     }
 
-    pub(crate) fn action(&self, name: &OsStr) -> Option<&'static Self> {
+    pub fn action(&self, name: &OsStr) -> Option<&'static Self> {
         find(self.actions, name)
     }
 
-    pub(crate) fn has_actions(&self) -> bool {
+    pub fn has_actions(&self) -> bool {
         !self.actions.is_empty()
     }
 }
 
-pub(crate) struct Program {
-    pub(crate) name: &'static str,
-    pub(crate) top: &'static Page,
-    pub(crate) commands: &'static [&'static Page],
-    pub(crate) hidden: &'static [&'static str],
-    pub(crate) shipped_docs: bool,
-    pub(crate) config_docs: Option<&'static str>,
+pub struct Program {
+    pub name: &'static str,
+    pub top: &'static Page,
+    commands: &'static [&'static Page],
+    pub hidden: &'static [&'static str],
+    pub shipped_docs: bool,
+    pub config_docs: Option<&'static str>,
 }
 
 impl Program {
-    pub(crate) fn command(&self, name: &OsStr) -> Option<&'static Page> {
+    pub fn command(&self, name: &OsStr) -> Option<&'static Page> {
         find(self.commands, name)
     }
 
-    pub(crate) fn names(&self) -> String {
+    pub fn names(&self) -> String {
         let names: Vec<String> = (self.commands.iter())
             .map(|page| format!("`{}`", page.name))
             .collect();
@@ -49,7 +49,7 @@ fn find(pages: &[&'static Page], name: &OsStr) -> Option<&'static Page> {
     pages.iter().copied().find(|page| page.name == name)
 }
 
-pub(crate) static PUMPKIN: Program = Program {
+pub static PUMPKIN: Program = Program {
     name: "pumpkin",
     top: &PUMPKIN_PAGE,
     commands: &[
@@ -69,7 +69,7 @@ pub(crate) static PUMPKIN: Program = Program {
     config_docs: Some("configuration.md"),
 };
 
-pub(crate) static ADMIN: Program = Program {
+pub static ADMIN: Program = Program {
     name: admin::NAME,
     top: &ADMIN_PAGE,
     commands: &[

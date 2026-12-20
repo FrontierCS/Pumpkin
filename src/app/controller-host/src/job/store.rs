@@ -21,9 +21,9 @@ use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use voice::say;
 
-pub(crate) const MANIFESTS: &str = "manifests";
+pub const MANIFESTS: &str = "manifests";
 
-pub(crate) const INCOMING: &str = "incoming";
+pub const INCOMING: &str = "incoming";
 
 /// Held while admitting a blob or collecting the store.
 const LOCK: &str = "lock";
@@ -45,7 +45,7 @@ fn partial(store: &Path, digest: &Sha256Digest) -> PathBuf {
 }
 
 /// Refreshes the manifest before listing its missing blobs, under the lock that a prune takes.
-pub(crate) fn lacks(store: &Path, manifest: &Manifest) -> Result<Vec<Missing>, String> {
+pub fn lacks(store: &Path, manifest: &Manifest) -> Result<Vec<Missing>, String> {
     let directory = store.join(MANIFESTS);
     let incoming = store.join(INCOMING);
     for dir in [&directory, &incoming] {
@@ -98,7 +98,7 @@ fn lacked(store: &Path, entry: &Entry) -> Result<bool, String> {
 
 /// A job may start once its entire tree is available. Renew its manifest under the prune's lock
 /// so its blobs stay available until the job makes its hard links.
-pub(crate) fn required(store: &Path, tree: &Sha256Digest) -> Result<(), String> {
+pub fn required(store: &Path, tree: &Sha256Digest) -> Result<(), String> {
     let _held = lock(store)?;
     let path = store.join(MANIFESTS).join(tree.hex());
     let file = File::open(&path).context(path.display())?;
@@ -126,7 +126,7 @@ fn still_named(file: &File, path: &Path) -> Result<bool, String> {
 
 /// Appends the body starting at `from` and admits the whole blob once its digest agrees.
 /// A cut leaves each complete frame for the next sender.
-pub(crate) fn put(
+pub fn put(
     store: &Path,
     digest: &Sha256Digest,
     from: u64,
@@ -201,7 +201,7 @@ pub(crate) fn put(
 ///
 /// It leaves a partial blob that an upload holds. It says why it keeps every blob when a manifest
 /// can't be read.
-pub(super) fn collect(store: &Path) -> Result<(), String> {
+pub fn collect(store: &Path) -> Result<(), String> {
     let now = SystemTime::now();
     let expired = |path: &Path, metadata: &fs::Metadata| {
         let modified = metadata.modified().context(path.display())?;

@@ -8,13 +8,14 @@ use std::{fs, io};
 
 pub use active::active;
 use controller_protocol::link::USER;
-pub use file::{Kind, Target};
-pub(crate) use file::{target, target_if_present};
+pub use file::target;
 use host::{ADMIN, UserPasswd, command, ran, run, user_passwd};
 pub use members::members;
 use stdx::process::Failure;
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
+
+use crate::Target;
 
 const SHELL: &str = "/bin/sh";
 

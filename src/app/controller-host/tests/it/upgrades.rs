@@ -56,7 +56,8 @@ fn settings_envelope_and_drain() {
             .drain
             .as_ref()
             .and_then(|d| d.reason.as_ref())
-            .map(settings::DrainReason::as_str),
+            .map(ToString::to_string)
+            .as_deref(),
         Some("host upgrade")
     );
 
@@ -75,7 +76,8 @@ fn settings_envelope_and_drain() {
             .drain
             .as_ref()
             .and_then(|d| d.reason.as_ref())
-            .map(settings::DrainReason::as_str),
+            .map(ToString::to_string)
+            .as_deref(),
         Some("planned maintenance")
     );
 

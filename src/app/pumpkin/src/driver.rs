@@ -36,21 +36,21 @@ use stdx::process::Environment;
 
 mod used;
 
-pub(crate) use used::used;
+pub use used::used;
 
 /// The name that the driver gives its process, as `ps` and `pgrep` show it.
-pub(crate) const NAME: &CStr = c"pumpkin-driver";
+pub const NAME: &CStr = c"pumpkin-driver";
 
 const STARTED: &str = "started";
 
 /// A driver that `run` has started, and not yet heard from.
-pub(crate) struct Driver {
+pub struct Driver {
     child: Child,
     pipe: PipeReader,
     buf: Vec<u8>,
 }
 
-pub(crate) enum Handoff {
+pub enum Handoff {
     Started(Record),
     /// The driver ended, with this status, before the run started, and after it made this
     /// record, if it made one.
@@ -60,11 +60,7 @@ pub(crate) enum Handoff {
 impl Driver {
     /// Starts the driver of the run `id`, which takes this process's ID, `id` and `reader`, then
     /// parses `args` as `pumpkin run`'s.
-    pub(crate) fn spawn(
-        id: &RunTag,
-        reader: crate::Reader,
-        args: &[OsString],
-    ) -> Result<Self, String> {
+    pub fn spawn(id: &RunTag, reader: crate::Reader, args: &[OsString]) -> Result<Self, String> {
         let (pipe, output) = io::pipe().context("making the driver's pipe failed")?;
         // `pumpkin` itself, even if its file is replaced meanwhile.
         let mut command = stdx::process::command("/proc/self/exe", Environment::Inherited);
@@ -103,7 +99,7 @@ impl Driver {
     /// Catches SIGINT, SIGTERM and SIGHUP while waiting so `run` forwards them to the driver and
     /// waits for the driver to terminate its build process groups cleanly before exiting, then
     /// restores the previous signal actions before returning.
-    pub(crate) fn started(mut self, runs: &Path) -> Result<Handoff, String> {
+    pub fn started(mut self, runs: &Path) -> Result<Handoff, String> {
         let _signals = stdx::signal::catch_scoped(&[Signal::INT, Signal::TERM, Signal::HUP])
             .context("setting the handlers of SIGINT, SIGTERM and SIGHUP failed")?;
         let mut forwarded = None;
@@ -177,7 +173,7 @@ impl Driver {
 /// Asks the kernel to send SIGTERM to the driver when `run`, whose process ID is `run_pid`,
 /// ends, until [`announce`] withdraws that. `run` spawns the driver from its main thread, which
 /// lasts as long as `run` does. Fails if `run` has ended already.
-pub(crate) fn die_with_run(run_pid: u32) -> Result<(), String> {
+pub fn die_with_run(run_pid: u32) -> Result<(), String> {
     // SIGTERM (not SIGKILL) lets the driver catch parent death, cancel active build process
     // groups cleanly, and remove scratch directories even if `run` is killed abruptly.
     let asked = set_parent_process_death_signal(Some(Signal::TERM));
@@ -190,7 +186,7 @@ pub(crate) fn die_with_run(run_pid: u32) -> Result<(), String> {
 }
 
 /// Tells `run` the id of the run whose record the driver has locked.
-pub(crate) fn locked(id: &str) -> Result<(), String> {
+pub fn locked(id: &str) -> Result<(), String> {
     send(id).context("telling `run` the run's id failed")
 }
 
@@ -198,7 +194,7 @@ pub(crate) fn locked(id: &str) -> Result<(), String> {
 /// `run` so, and points the driver's standard output and error at the record's `driver.log`.
 /// Fails before `run` is told if `driver.log` can't be opened, the kernel's signal withdrawn or
 /// `run`'s session left, and after it if the output can't be pointed at `driver.log`.
-pub(crate) fn announce(record: &Path) -> Result<(), String> {
+pub fn announce(record: &Path) -> Result<(), String> {
     let path = record.join("driver.log");
     let log = OpenOptions::new().append(true).open(&path);
     let log = log.context(path.display())?;

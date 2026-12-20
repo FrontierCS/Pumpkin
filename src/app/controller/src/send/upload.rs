@@ -58,7 +58,7 @@ fn connections(missing: &[Missing]) -> usize {
     }
 }
 
-pub(super) fn send(
+pub fn send(
     linked: &mut Linked,
     reached: &Reached,
     hashed: &Hashed,

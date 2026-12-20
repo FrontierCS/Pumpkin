@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 use config::controller::Name;
-use config::{ClientPartKind, ClientParts};
+use config::{ClientPartKind, ClientParts, Upstreams};
 pub use envelope::{
     Drain, DrainReason, Envelope, Envelopes, Taken, Version, deployment, drained, take,
 };
@@ -41,7 +41,7 @@ pub struct Host {
 pub struct Sent {
     pub parts: ClientParts,
     pub credentials: BTreeMap<ClientPartKind, PathBuf>,
-    pub upstreams: toml::Value,
+    pub upstreams: Upstreams,
 }
 
 pub fn configuration(settings: Settings<'_>, host: Host, sent: Sent) -> Result<String, String> {
@@ -59,6 +59,7 @@ pub fn configuration(settings: Settings<'_>, host: Host, sent: Sent) -> Result<S
         credentials,
         upstreams,
     } = sent;
+    let upstreams = toml::Value::try_from(upstreams).map_err(|error| written(&error))?;
     for key in ["gateway", "upstreams"] {
         if tables.contains_key(key) {
             return Err(format!(
@@ -77,7 +78,7 @@ pub fn configuration(settings: Settings<'_>, host: Host, sent: Sent) -> Result<S
     toml::to_string(&tables).map_err(|error| written(&error))
 }
 
-pub fn written(error: &toml::ser::Error) -> String {
+fn written(error: &toml::ser::Error) -> String {
     format!("writing the job's configuration: {error}")
 }
 

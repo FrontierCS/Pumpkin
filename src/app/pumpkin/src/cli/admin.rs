@@ -12,14 +12,14 @@ use std::ffi::OsString;
 
 use aws::ParameterArn;
 use aws_host::Principal;
-use controller_host::host::{Kind, Target};
+use controller_host::{Kind, Target};
 
 use super::help::ADMIN;
 use super::{Asked, Command, Refusal, help_of, invalid, named, needed, one_of, printed};
 
-pub(crate) const NAME: &str = install::File::PumpkinAdmin.name();
+pub const NAME: &str = install::File::PumpkinAdmin.name();
 
-pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusal> {
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusal> {
     let args: Vec<OsString> = args.into_iter().collect();
     let asked = Asked::of(&ADMIN, &args);
     if let Some(print) = printed(&ADMIN, &args, &asked) {
