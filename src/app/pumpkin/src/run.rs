@@ -368,7 +368,7 @@ fn prepare_local<'e>(
             .context(format_args!("reaching provider `{provider}` failed"))?,
     );
     let workspace = Workspace::find()?;
-    let local = Containerd::connect(Arc::clone(&client), &workspace)
+    let local = Containerd::connect(Arc::clone(&client), &workspace.provider("containerd"))
         .context(format_args!("reaching provider `{provider}` failed"))?;
     let (placed, placed_on) = placement::place(
         task.workflow,

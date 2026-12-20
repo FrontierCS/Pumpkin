@@ -1,22 +1,18 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
 
-use containerd::proto::{
+use prost::Message as _;
+use schema::ir::{AbsolutePath, Argv};
+use serde_json::Value;
+
+use crate::proto::{
     Any, CreateLeaseRequest, CreateLeaseResponse, CreateTaskRequest, DeleteLeaseRequest,
     Descriptor, ImageStore, KillRequest, Lease, Mount, OciRegistry, Platform,
     PrepareSnapshotRequest, RegistryResolver, StreamInit, TYPE_URL_IMAGE_STORE,
     TYPE_URL_OCI_REGISTRY, TYPE_URL_STREAM_INIT, UnpackConfiguration, WaitResponse,
 };
-use containerd::{
-    BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode, PUMPKIN_TMPFS_BYTES,
-    SNAPSHOTTER, build_oci_spec_json, chain_id, check_cgroup_v2_in, check_seccomp_in,
-    file_stdio_uri,
-};
-use prost::Message as _;
-use schema::ir::{AbsolutePath, Argv};
-use serde_json::Value;
-use test_support::TestDir;
+use crate::spec::build_oci_spec_json;
+use crate::{BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode};
 
 mod transport;
 
@@ -59,32 +55,6 @@ fn sample_spec(network: NetworkMode) -> ContainerSpec {
         cgroups_path: Some("/pumpkin/test-1".to_owned()),
         hostname: Some("sandbox-1".to_owned()),
     }
-}
-
-#[test]
-fn chain_id_matches_oci_spec_vectors() {
-    assert_eq!(chain_id::<&str>(&[]), "");
-
-    let layer_a = "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b";
-    let layer_b = "sha256:d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35";
-    let layer_c = "sha256:4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce";
-
-    assert_eq!(chain_id(&[layer_a]), layer_a);
-
-    // Reference: sha256(layer_a + " " + layer_b)
-    let ab = chain_id(&[layer_a, layer_b]);
-    assert_eq!(
-        ab,
-        "sha256:53e60bc18399d11a8953c224619cd6147f2f8ef1233acf2818575ba1a17f7ca2"
-    );
-
-    // Reference: sha256(ab + " " + layer_c)
-    let abc = chain_id(&[layer_a, layer_b, layer_c]);
-    assert_eq!(abc, chain_id(&[ab.as_str(), layer_c]));
-    assert_eq!(
-        abc,
-        "sha256:2c39000a5bc99e4311f3dc333b5a0173692f6a77d9de0847a087ad7e09edf5f8"
-    );
 }
 
 #[test]
@@ -179,7 +149,7 @@ fn oci_spec_configures_mounts_and_paths() {
     assert!(pumpkin_opts.contains(&"uid=4242"));
     assert!(pumpkin_opts.contains(&"gid=4243"));
     assert!(pumpkin_opts.contains(&"mode=0755"));
-    assert!(pumpkin_opts.contains(&format!("size={PUMPKIN_TMPFS_BYTES}").as_str()));
+    assert!(pumpkin_opts.contains(&format!("size={}", schema::sandbox::PUMPKIN_BYTES).as_str()));
 
     let tmp = mount_by_dest("/tmp");
     assert_eq!(tmp["type"], "tmpfs");
@@ -354,7 +324,6 @@ fn oci_spec_rejects_overflowing_resource_limits() {
 
 #[test]
 fn protobuf_wire_tags_for_core_messages() {
-    // Descriptor uses tags 1 (media_type), 2 (digest), 3 (size), and 5 (annotations).
     let desc = Descriptor {
         media_type: "m".to_owned(),
         digest: "d".to_owned(),
@@ -371,7 +340,6 @@ fn protobuf_wire_tags_for_core_messages() {
     assert_eq!(encoded, expected);
     assert_eq!(Descriptor::decode(encoded.as_slice()).unwrap(), desc);
 
-    // CreateTaskRequest uses tag 1 (container_id) and tag 3 (rootfs, skipping 2).
     let task_req = CreateTaskRequest {
         container_id: "c".to_owned(),
         rootfs: vec![Mount {
@@ -397,7 +365,7 @@ fn protobuf_wire_tags_for_core_messages() {
     );
 
     let snap = PrepareSnapshotRequest {
-        snapshotter: SNAPSHOTTER.to_owned(),
+        snapshotter: "overlayfs".to_owned(),
         key: "k".to_owned(),
         parent: "p".to_owned(),
         labels: BTreeMap::new(),
@@ -430,7 +398,6 @@ fn protobuf_wire_tags_for_core_messages() {
 
 #[test]
 fn protobuf_wire_tags_for_leases() {
-    // CreateLeaseRequest uses tag 1 (id) and tag 3 (labels, skipping tag 2).
     let lease_req = CreateLeaseRequest {
         id: "l".to_owned(),
         labels: BTreeMap::from([("k".to_owned(), "v".to_owned())]),
@@ -475,7 +442,6 @@ fn protobuf_wire_tags_for_leases() {
 
 #[test]
 fn protobuf_wire_tags_for_transfer() {
-    // ImageStore uses tag 1 (name), tag 3 (platforms), and tag 10 (unpacks).
     let store = ImageStore {
         name: "img".to_owned(),
         labels: BTreeMap::new(),
@@ -490,7 +456,7 @@ fn protobuf_wire_tags_for_transfer() {
         manifest_limit: 0,
         unpacks: vec![UnpackConfiguration {
             platform: None,
-            snapshotter: SNAPSHOTTER.to_owned(),
+            snapshotter: "overlayfs".to_owned(),
         }],
     };
     let encoded = store.encode_to_vec();
@@ -534,6 +500,12 @@ fn protobuf_wire_tags_for_transfer() {
     );
 }
 
+use std::fs;
+
+use test_support::TestDir;
+
+use super::{check_cgroup_v2_in, check_seccomp_in};
+
 #[test]
 fn cgroup_v2_preflight_checks_controllers_and_swap() {
     let dir = TestDir::new();
@@ -558,7 +530,6 @@ fn cgroup_v2_preflight_checks_controllers_and_swap() {
             .contains("cpuset")
     );
 
-    // Root cgroup `/` falls back to immediate child cgroups when checking `memory.swap.max`.
     fs::write(root.join("cgroup.controllers"), "cpuset cpu memory pids\n").unwrap();
     assert!(check_cgroup_v2_in(root, "0::/\n", true).is_ok());
 }
@@ -569,50 +540,4 @@ fn seccomp_preflight_checks_proc_status() {
     assert!(check_seccomp_in("Name:\tpumpkin\nSeccomp:\t2\n").is_ok());
     let missing = check_seccomp_in("Name:\tpumpkin\nPid:\t1\n").unwrap_err();
     assert!(missing.contains("CONFIG_SECCOMP"), "{missing}");
-}
-
-fn percent_decode(input: &str) -> Result<String, String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let (Some(&b1), Some(&b2)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
-                return Err(format!("truncated percent escape in {input}"));
-            };
-            let hi = char::from(b1)
-                .to_digit(16)
-                .ok_or_else(|| format!("invalid hex digit {b1} in {input}"))?;
-            let lo = char::from(b2)
-                .to_digit(16)
-                .ok_or_else(|| format!("invalid hex digit {b2} in {input}"))?;
-            let decoded = u8::try_from((hi << 4) | lo).map_err(|err| err.to_string())?;
-            out.push(decoded);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|err| err.to_string())
-}
-
-#[test]
-fn file_stdio_uri_encodes_uri_unsafe_path_bytes() {
-    let plain = AbsolutePath::from_static("/run/pumpkin/logs/run-1.box_0~a.log");
-    assert_eq!(file_stdio_uri(&plain), format!("file://{plain}"));
-
-    let tricky = "/tmp/dir #1/query?a=1&b=2/100% done/caf\u{00e9}\tline.log";
-    let uri = file_stdio_uri(&AbsolutePath::try_from(tricky.to_owned()).unwrap());
-    let encoded_path = uri.strip_prefix("file://").unwrap();
-    assert!(!encoded_path.contains('#'), "unescaped `#` in {uri}");
-    assert!(!encoded_path.contains('?'), "unescaped `?` in {uri}");
-    assert!(!encoded_path.contains(' '), "unescaped space in {uri}");
-    assert!(!encoded_path.contains('\t'), "unescaped tab in {uri}");
-    assert!(encoded_path.is_ascii(), "non-ASCII byte in {uri}");
-    assert_eq!(
-        uri,
-        "file:///tmp/dir%20%231/query%3Fa%3D1%26b%3D2/100%25%20done/caf%C3%A9%09line.log"
-    );
-    assert_eq!(percent_decode(encoded_path).unwrap(), tricky);
 }

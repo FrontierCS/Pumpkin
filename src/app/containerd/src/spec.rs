@@ -19,7 +19,7 @@ const _: () = assert!(MIN_CPU_QUOTA_MICROS * MILLIS_PER_CPU <= MAX_CPU_PERIOD_MI
 
 pub const READ_ONLY_TMP: &str = "/tmp";
 
-pub const PUMPKIN_TMPFS_BYTES: u64 = PUMPKIN_BYTES;
+const PUMPKIN_TMPFS_BYTES: u64 = PUMPKIN_BYTES;
 
 const OCI_VERSION: &str = "1.0.2";
 

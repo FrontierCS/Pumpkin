@@ -4,7 +4,6 @@ description = "Drives containerd over gRPC to run confined containers."
 edition.workspace = true
 
 [lib]
-test = false
 doctest = false
 
 [dependencies]

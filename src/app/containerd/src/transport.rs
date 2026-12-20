@@ -20,7 +20,7 @@ const MAX_DECODING_BYTES: usize = 16 << 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-pub(crate) fn parse_namespace(namespace: &str) -> Result<String, String> {
+pub fn parse_namespace(namespace: &str) -> Result<String, String> {
     if namespace.is_empty() {
         return Err("the containerd namespace is empty: name a non-empty namespace".to_owned());
     }
@@ -35,7 +35,7 @@ pub(crate) fn parse_namespace(namespace: &str) -> Result<String, String> {
 
 // https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/statuscodes.md#L6-L24
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GrpcCode {
+pub enum GrpcCode {
     Ok,
     Cancelled,
     Unknown,
@@ -107,19 +107,19 @@ impl fmt::Display for GrpcCode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GrpcStatus {
-    pub(crate) code: GrpcCode,
-    pub(crate) message: String,
+pub struct GrpcStatus {
+    code: GrpcCode,
+    message: String,
 }
 
 #[derive(Debug)]
-pub(crate) enum GrpcError {
+pub enum GrpcError {
     Status(GrpcStatus),
     Transport(String),
 }
 
 impl GrpcError {
-    pub(crate) fn code(&self) -> Option<GrpcCode> {
+    pub fn code(&self) -> Option<GrpcCode> {
         match self {
             Self::Status(status) => Some(status.code),
             Self::Transport(_) => None,
@@ -139,7 +139,7 @@ impl From<H2Error> for GrpcError {
     }
 }
 
-pub(crate) fn format_status(action: &str, error: &GrpcError) -> String {
+pub fn format_status(action: &str, error: &GrpcError) -> String {
     match error {
         GrpcError::Status(status) if status.message.is_empty() => {
             format!("{action} failed ({})", status.code)
@@ -151,9 +151,8 @@ pub(crate) fn format_status(action: &str, error: &GrpcError) -> String {
     }
 }
 
-// Stack-local HTTP/2 session reused across sequential RPCs within one `Client` call so `Client`
-// stays lock-free with no cross-call reconnect state.
-pub(crate) struct Session<'a, S = UnixStream> {
+/// A client call can reuse one connection for sequential RPCs.
+pub struct Session<'a, S = UnixStream> {
     conn: H2Conn<S>,
     namespace: &'a str,
     lease: Option<String>,
@@ -164,84 +163,89 @@ enum DialError {
     Failed(String),
 }
 
-impl<'a> Session<'a> {
-    fn dial(socket: &Path, namespace: &'a str, deadline: Deadline) -> Result<Self, DialError> {
-        let by = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
-        let failed = |error: &dyn fmt::Display| {
-            format!(
-                "connecting to containerd at {} failed: {error}",
-                socket.display()
-            )
-        };
-        let stream = match stdx::net::connect_unix(socket) {
-            Ok(stream) => stream,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                return Err(DialError::Failed(format!(
-                    "{}: containerd's socket accepts no more connections right now, so try again \
+fn dial(socket: &Path, deadline: Deadline) -> Result<H2Conn, DialError> {
+    let by = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
+    let failed = |error: &dyn fmt::Display| {
+        format!(
+            "connecting to containerd at {} failed: {error}",
+            socket.display()
+        )
+    };
+    let stream = match stdx::net::connect_unix(socket) {
+        Ok(stream) => stream,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            return Err(DialError::Failed(format!(
+                "{}: containerd's socket accepts no more connections right now, so try again \
                      later",
-                    failed(&error)
-                )));
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                return Err(DialError::Unreachable(failed(&error)));
-            }
-            Err(error) => return Err(DialError::Failed(failed(&error))),
-        };
-        Self::open(stream, namespace, by).map_err(|error| DialError::Failed(failed(&error)))
+                failed(&error)
+            )));
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Err(DialError::Unreachable(failed(&error)));
+        }
+        Err(error) => return Err(DialError::Failed(failed(&error))),
+    };
+    H2Conn::open(stream, by).map_err(|error| DialError::Failed(failed(&error)))
+}
+
+fn connect(socket: &Path, deadline: Deadline) -> Result<H2Conn, GrpcError> {
+    dial(socket, deadline).map_err(|error| match error {
+        DialError::Unreachable(message) | DialError::Failed(message) => {
+            GrpcError::Transport(message)
+        }
+    })
+}
+
+impl<'a> Session<'a> {
+    fn new(conn: H2Conn, namespace: &'a str) -> Self {
+        Self {
+            conn,
+            namespace,
+            lease: None,
+        }
     }
 
-    pub(crate) fn connect(
+    pub fn connect(
         socket: &Path,
         namespace: &'a str,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        Self::dial(socket, namespace, deadline).map_err(|error| match error {
-            DialError::Unreachable(message) | DialError::Failed(message) => {
-                GrpcError::Transport(message)
-            }
-        })
+        Ok(Self::new(connect(socket, deadline)?, namespace))
     }
 
-    pub(crate) fn connect_initial(
+    pub fn connect_initial(
         socket: &Path,
         namespace: &'a str,
         deadline: Deadline,
     ) -> Result<Self, String> {
-        Self::dial(socket, namespace, deadline).map_err(|error| match error {
+        let conn = dial(socket, deadline).map_err(|error| match error {
             DialError::Failed(message) => message,
             DialError::Unreachable(message) => format!(
                 "{message}: check that containerd is running and that this user can access its \
                  socket"
             ),
-        })
+        })?;
+        Ok(Self::new(conn, namespace))
     }
 }
 
-impl<'a, S: Stream> Session<'a, S> {
-    fn open(stream: S, namespace: &'a str, deadline: S::Deadline) -> Result<Self, H2Error> {
-        Ok(Self {
-            conn: H2Conn::open(stream, deadline)?,
-            namespace,
-            lease: None,
-        })
-    }
-
+impl<S: Stream> Session<'_, S> {
     /// Runs `f` with `lease` attached as the `containerd-lease` metadata header on unary calls.
-    pub(crate) fn with_lease<T>(&mut self, lease: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+    pub fn with_lease<T>(&mut self, lease: &str, f: impl FnOnce(&mut Self) -> T) -> T {
         let prev = self.lease.replace(lease.to_owned());
         let out = f(self);
         self.lease = prev;
         out
     }
 
-    pub(crate) fn unary<Req, Resp>(
+    pub fn unary<Req, Resp>(
         &mut self,
         path: &str,
         payload: &Req,
@@ -289,7 +293,7 @@ impl<'a, S: Stream> Session<'a, S> {
         })
     }
 
-    pub(crate) fn server_streaming<Req, Resp>(
+    pub fn server_streaming<Req, Resp>(
         &mut self,
         path: &str,
         payload: &Req,
@@ -339,13 +343,19 @@ impl<'a, S: Stream> Session<'a, S> {
     }
 }
 
-pub(crate) struct StreamPump {
-    pub(crate) messages: Vec<Vec<u8>>,
-    pub(crate) ended: Option<Result<(), GrpcError>>,
+pub struct StreamPump {
+    pub messages: Vec<Vec<u8>>,
+    pub ended: Option<Result<(), GrpcError>>,
+}
+
+#[derive(Clone, Copy)]
+pub enum StreamInput {
+    Buffered,
+    Readable,
 }
 
 /// Active gRPC stream owning a dedicated [`H2Conn`] for bidirectional or `poll(2)`-multiplexed I/O.
-pub(crate) struct GrpcStream {
+pub struct GrpcStream {
     conn: H2Conn,
     stream_id: u32,
     state: GrpcStreamState,
@@ -368,36 +378,36 @@ impl GrpcStream {
         }
     }
 
-    pub(crate) fn open_bidi(
+    pub fn open_bidi(
         socket: &Path,
         namespace: &str,
         path: &str,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        let mut conn = Session::connect(socket, namespace, deadline)?.conn;
+        let mut conn = connect(socket, deadline)?;
         let remaining = conn.remaining(deadline)?;
         let header_block = hpack::encode_request_headers(path, namespace, None, remaining);
         let stream_id = conn.open_stream(&header_block, deadline)?;
         Ok(Self::new(conn, stream_id))
     }
 
-    pub(crate) fn start_unary<Req: Message>(
+    pub fn start_unary<Req: Message>(
         socket: &Path,
         namespace: &str,
         path: &str,
         payload: &Req,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        let mut conn = Session::connect(socket, namespace, deadline)?.conn;
+        let mut conn = connect(socket, deadline)?;
         let stream_id = send_unary_request(&mut conn, path, namespace, None, payload, deadline)?;
         Ok(Self::new(conn, stream_id))
     }
 
-    pub(crate) fn has_buffered_data(&self) -> bool {
+    pub fn has_buffered_data(&self) -> bool {
         self.state.ended || !self.queued_messages.is_empty() || self.conn.has_buffered_data()
     }
 
-    pub(crate) fn send_message<M: Message>(
+    pub fn send_message<M: Message>(
         &mut self,
         message: &M,
         deadline: Deadline,
@@ -408,7 +418,7 @@ impl GrpcStream {
         Ok(())
     }
 
-    pub(crate) fn read_message<M: Message + Default>(
+    pub fn read_message<M: Message + Default>(
         &mut self,
         deadline: Deadline,
     ) -> Result<Option<M>, GrpcError> {
@@ -435,7 +445,18 @@ impl GrpcStream {
         }
     }
 
-    pub(crate) fn drain_buffered(&mut self, deadline: Deadline) -> Result<StreamPump, GrpcError> {
+    pub fn pump(
+        &mut self,
+        deadline: Deadline,
+        input: StreamInput,
+    ) -> Result<StreamPump, GrpcError> {
+        let eof = match input {
+            StreamInput::Buffered => false,
+            StreamInput::Readable => {
+                self.conn.remaining(deadline)?;
+                self.conn.try_fill_read_buf()? == ReadProgress::Eof
+            }
+        };
         let mut messages: Vec<Vec<u8>> = self.queued_messages.drain(..).collect();
         let stream_id = self.stream_id;
         let state = &mut self.state;
@@ -450,20 +471,13 @@ impl GrpcStream {
                 break;
             }
         }
-        let ended = self.state.ended.then(|| self.state.finish_status());
-        Ok(StreamPump { messages, ended })
-    }
-
-    pub(crate) fn pump_readable(&mut self, deadline: Deadline) -> Result<StreamPump, GrpcError> {
-        self.conn.remaining(deadline)?;
-        let progress = self.conn.try_fill_read_buf()?;
-        let pump = self.drain_buffered(deadline)?;
-        if progress == ReadProgress::Eof && pump.ended.is_none() {
+        if eof && !state.ended {
             return Err(GrpcError::Transport(
                 "peer closed gRPC stream before END_STREAM".to_owned(),
             ));
         }
-        Ok(pump)
+        let ended = state.ended.then(|| state.finish_status());
+        Ok(StreamPump { messages, ended })
     }
 }
 

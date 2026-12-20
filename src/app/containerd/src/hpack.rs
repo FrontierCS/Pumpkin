@@ -29,7 +29,7 @@ const STATIC_SCHEME_HTTP: usize = 6;
 const STATIC_CONTENT_TYPE: usize = 31;
 
 /// Encodes HTTP/2 gRPC request headers for `path`, `namespace`, optional `lease`, and `timeout`.
-pub(crate) fn encode_request_headers(
+pub fn encode_request_headers(
     path: &str,
     namespace: &str,
     lease: Option<&str>,
@@ -54,7 +54,7 @@ pub(crate) fn encode_request_headers(
 
 /// Formats a duration into gRPC `grpc-timeout` wire syntax (at most 8 digits plus unit):
 /// <https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/PROTOCOL-HTTP2.md#L31-L39>.
-pub fn format_grpc_timeout(duration: Duration) -> String {
+fn format_grpc_timeout(duration: Duration) -> String {
     const MAX_VALUE: u128 = 99_999_999;
     let micros = duration.as_micros();
     if micros < 1_000_000 {
@@ -112,14 +112,14 @@ fn encode_integer(out: &mut Vec<u8>, prefix_mask: u8, prefix_bits: u8, value: us
 }
 
 /// Stateful HPACK header block decoder bound to one HTTP/2 connection.
-pub(crate) struct Decoder {
+pub struct Decoder {
     dynamic: VecDeque<(String, String)>,
     dynamic_size: usize,
     max_size: usize,
 }
 
 impl Decoder {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             dynamic: VecDeque::new(),
             dynamic_size: 0,
@@ -129,7 +129,7 @@ impl Decoder {
     }
 
     /// Decodes a complete HPACK header block into `(name, value)` pairs.
-    pub(crate) fn decode(&mut self, block: &[u8]) -> Result<Vec<(String, String)>, String> {
+    pub fn decode(&mut self, block: &[u8]) -> Result<Vec<(String, String)>, String> {
         let mut headers = Vec::new();
         let mut total_bytes = 0_usize;
         let mut pos = 0_usize;
@@ -454,3 +454,19 @@ const HUFFMAN_SYMBOLS: [u8; 256] = [
     253, 254, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28,
     29, 30, 31, 127, 220, 249, 10, 13, 22,
 ];
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::format_grpc_timeout;
+
+    #[test]
+    fn grpc_timeout_formats_within_eight_digits_and_unit() {
+        assert_eq!(format_grpc_timeout(Duration::from_micros(500)), "500u");
+        assert_eq!(format_grpc_timeout(Duration::ZERO), "1u");
+        assert_eq!(format_grpc_timeout(Duration::from_millis(1_500)), "1500m");
+        assert_eq!(format_grpc_timeout(Duration::from_hours(48)), "172800S");
+        assert_eq!(format_grpc_timeout(Duration::MAX), "99999999H");
+    }
+}

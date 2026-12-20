@@ -30,20 +30,11 @@ pub struct AssetCache {
 }
 
 impl AssetCache {
-    /// Creates a cache in `dir` trusting Web PKI roots.
     pub fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
             tls: tls::Client::web_pki(),
         }
-    }
-
-    /// Creates a cache in `dir` trusting only the DER-encoded `root` certificate.
-    pub fn trusting(dir: &Path, root: Vec<u8>) -> io::Result<Self> {
-        Ok(Self {
-            dir: dir.to_owned(),
-            tls: tls::Client::trusting_der([root])?,
-        })
     }
 
     fn get(&self, url: &str, by: Deadline) -> io::Result<Body> {
@@ -130,7 +121,7 @@ impl AssetCache {
     }
 }
 
-pub(crate) fn asset_held(path: &AssetPath) -> Result<(), String> {
+pub fn asset_held(path: &AssetPath) -> Result<(), String> {
     if path.as_str() == READ_ONLY_TMP {
         return Err(format!(
             "each sandbox has an empty read-only tmpfs at `{READ_ONLY_TMP}`"
@@ -259,3 +250,6 @@ impl Write for Hashed<'_> {
         self.to.flush()
     }
 }
+
+#[cfg(test)]
+mod tests;

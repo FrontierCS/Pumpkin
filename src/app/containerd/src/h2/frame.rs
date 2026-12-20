@@ -4,16 +4,16 @@
 use std::ops::Range;
 use std::{fmt, io};
 
-pub(super) const CLIENT_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-pub(super) const HEADER_LEN: usize = 9;
-pub(super) const DEFAULT_WINDOW_SIZE: u32 = 65_535;
-pub(super) const DEFAULT_MAX_FRAME_SIZE: usize = 16_384;
-pub(super) const MAX_SPEC_FRAME_SIZE: u32 = 16_777_215;
-pub(super) const MAX_FLOW_WINDOW: i64 = 0x7fff_ffff;
-pub(super) const MAX_STREAM_ID: u32 = 0x7fff_ffff;
+pub const CLIENT_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+pub const HEADER_LEN: usize = 9;
+pub const DEFAULT_WINDOW_SIZE: u32 = 65_535;
+pub const DEFAULT_MAX_FRAME_SIZE: usize = 16_384;
+pub const MAX_SPEC_FRAME_SIZE: u32 = 16_777_215;
+pub const MAX_FLOW_WINDOW: i64 = 0x7fff_ffff;
+pub const MAX_STREAM_ID: u32 = 0x7fff_ffff;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FrameType {
+pub enum FrameType {
     Data,
     Headers,
     RstStream,
@@ -26,7 +26,7 @@ pub(super) enum FrameType {
 }
 
 impl FrameType {
-    pub(super) const fn from_u8(raw: u8) -> Self {
+    const fn from_u8(raw: u8) -> Self {
         match raw {
             0x0 => Self::Data,
             0x1 => Self::Headers,
@@ -40,7 +40,7 @@ impl FrameType {
         }
     }
 
-    pub(super) const fn to_u8(self) -> u8 {
+    pub const fn to_u8(self) -> u8 {
         match self {
             Self::Data => 0x0,
             Self::Headers => 0x1,
@@ -56,39 +56,39 @@ impl FrameType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Flags(u8);
+pub struct Flags(u8);
 
 impl Flags {
-    pub(super) const NONE: Self = Self(0);
-    pub(super) const END_STREAM: Self = Self(0x01);
-    pub(super) const ACK: Self = Self(0x01);
-    pub(super) const END_HEADERS: Self = Self(0x04);
+    pub const NONE: Self = Self(0);
+    pub const END_STREAM: Self = Self(0x01);
+    pub const ACK: Self = Self(0x01);
+    pub const END_HEADERS: Self = Self(0x04);
     const PADDED: u8 = 0x08;
     const PRIORITY: u8 = 0x20;
 
-    pub(super) const fn is_end_stream(self) -> bool {
+    pub const fn is_end_stream(self) -> bool {
         self.0 & Self::END_STREAM.0 != 0
     }
 
-    pub(super) const fn is_ack(self) -> bool {
+    pub const fn is_ack(self) -> bool {
         self.0 & Self::ACK.0 != 0
     }
 
-    pub(super) const fn is_end_headers(self) -> bool {
+    pub const fn is_end_headers(self) -> bool {
         self.0 & Self::END_HEADERS.0 != 0
     }
 
-    pub(super) const fn is_padded(self) -> bool {
+    const fn is_padded(self) -> bool {
         self.0 & Self::PADDED != 0
     }
 
-    pub(super) const fn is_priority(self) -> bool {
+    pub const fn is_priority(self) -> bool {
         self.0 & Self::PRIORITY != 0
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SettingId {
+pub enum SettingId {
     HeaderTableSize,
     InitialWindowSize,
     MaxFrameSize,
@@ -96,7 +96,7 @@ pub(super) enum SettingId {
 }
 
 impl SettingId {
-    pub(super) const fn from_u16(raw: u16) -> Self {
+    pub const fn from_u16(raw: u16) -> Self {
         match raw {
             0x1 => Self::HeaderTableSize,
             0x4 => Self::InitialWindowSize,
@@ -105,7 +105,7 @@ impl SettingId {
         }
     }
 
-    pub(super) const fn to_u16(self) -> u16 {
+    const fn to_u16(self) -> u16 {
         match self {
             Self::HeaderTableSize => 0x1,
             Self::InitialWindowSize => 0x4,
@@ -116,22 +116,22 @@ impl SettingId {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct FrameHeader {
-    pub(super) length: usize,
-    pub(super) kind: FrameType,
-    pub(super) flags: Flags,
-    pub(super) stream_id: u32,
+pub struct FrameHeader {
+    pub length: usize,
+    pub kind: FrameType,
+    pub flags: Flags,
+    pub stream_id: u32,
 }
 
 impl FrameHeader {
-    pub(super) fn peek_length(bytes: &[u8]) -> Option<usize> {
+    pub fn peek_length(bytes: &[u8]) -> Option<usize> {
         if bytes.len() < HEADER_LEN {
             return None;
         }
         Some((usize::from(bytes[0]) << 16) | (usize::from(bytes[1]) << 8) | usize::from(bytes[2]))
     }
 
-    pub(super) fn parse(bytes: &[u8]) -> Self {
+    pub fn parse(bytes: &[u8]) -> Self {
         let length =
             (usize::from(bytes[0]) << 16) | (usize::from(bytes[1]) << 8) | usize::from(bytes[2]);
         Self {
@@ -142,7 +142,7 @@ impl FrameHeader {
         }
     }
 
-    pub(super) fn encode(self) -> [u8; HEADER_LEN] {
+    pub fn encode(self) -> [u8; HEADER_LEN] {
         let len = u32::try_from(self.length).unwrap_or(0).to_be_bytes();
         let sid = (self.stream_id & 0x7fff_ffff).to_be_bytes();
         [
@@ -160,7 +160,7 @@ impl FrameHeader {
 }
 
 #[derive(Debug)]
-pub(crate) enum H2Error {
+pub enum H2Error {
     Io(io::Error),
     TimedOut,
     Closed(String),
@@ -226,7 +226,7 @@ fn error_name(code: u32) -> &'static str {
     }
 }
 
-pub(super) fn strip_padding_range(
+pub fn strip_padding_range(
     buf: &[u8],
     range: Range<usize>,
     flags: Flags,
@@ -248,7 +248,7 @@ pub(super) fn strip_padding_range(
     Ok(range.start + 1..range.end - pad_len)
 }
 
-pub(super) fn append_settings(out: &mut Vec<u8>, settings: &[(SettingId, u32)]) {
+pub fn append_settings(out: &mut Vec<u8>, settings: &[(SettingId, u32)]) {
     let header = FrameHeader {
         length: settings.len() * 6,
         kind: FrameType::Settings,
@@ -262,7 +262,7 @@ pub(super) fn append_settings(out: &mut Vec<u8>, settings: &[(SettingId, u32)]) 
     }
 }
 
-pub(super) fn encode_window_update(stream_id: u32, increment: u32) -> [u8; 13] {
+pub fn encode_window_update(stream_id: u32, increment: u32) -> [u8; 13] {
     let header = FrameHeader {
         length: 4,
         kind: FrameType::WindowUpdate,

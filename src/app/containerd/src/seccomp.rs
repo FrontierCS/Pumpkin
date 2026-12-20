@@ -9,7 +9,7 @@ use serde::Serialize;
 /// OCI runtime `linux.seccomp` configuration serialized for `runc`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct LinuxSeccomp {
+pub struct LinuxSeccomp {
     default_action: Action,
     architectures: &'static [&'static str],
     syscalls: Vec<LinuxSyscall>,
@@ -457,7 +457,7 @@ const BASE_ALLOWLIST: &[&str] = &[
 /// Denies unknown syscalls with `EPERM`, allows containerd's standard unprivileged allowlist,
 /// blocks `AF_ALG` and `AF_VSOCK` in `socket(2)`, forbids namespace flags in `clone(2)`, and
 /// returns `ENOSYS` for `clone3(2)` so runtimes fall back cleanly.
-pub(crate) fn default_seccomp_x86_64() -> LinuxSeccomp {
+pub fn default_seccomp_x86_64() -> LinuxSeccomp {
     let mut syscalls = Vec::with_capacity(16);
     syscalls.push(allow_rule(BASE_ALLOWLIST, None));
     syscalls.push(socket_rule(AF_ALG, CompareOp::LessThan));

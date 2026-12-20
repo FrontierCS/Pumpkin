@@ -1,21 +1,20 @@
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "a test helper fails the test that calls it"
-)]
-
 use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
 use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use containerd::proto::{
+use prost::Message as _;
+use schema::ir::AbsolutePath;
+use stdx::Deadline;
+use stdx::process::{self, Bound, Echo, Environment, Run};
+use test_support::TestDir;
+
+use crate::proto::{
     AUTH_TYPE_CREDENTIALS, Any, AuthRequest, AuthResponse, CreateContainerResponse,
     CreateLeaseRequest, CreateLeaseResponse, CreateTaskResponse, DeleteLeaseRequest, Descriptor,
     Empty, GetImageResponse, Image, Lease, ListImagesResponse, Mount, OciRegistry,
@@ -23,14 +22,7 @@ use containerd::proto::{
     TYPE_URL_AUTH_REQUEST, TYPE_URL_AUTH_RESPONSE, TYPE_URL_STREAM_INIT, TransferRequest,
     VersionResponse,
 };
-use containerd::{
-    Client, MANIFEST_MEDIA_TYPES, NetworkMode, Platform, PullAuth, RunConfig, format_grpc_timeout,
-};
-use prost::Message as _;
-use schema::ir::AbsolutePath;
-use stdx::Deadline;
-use stdx::process::{self, Bound, Echo, Environment, Run};
-use test_support::TestDir;
+use crate::{Client, NetworkMode, Platform, PullAuth, RunConfig};
 
 const CLIENT_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -55,6 +47,8 @@ struct RawFrame {
     stream_id: u32,
     payload: Vec<u8>,
 }
+
+const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 
 fn read_frame(stream: &mut UnixStream) -> io::Result<RawFrame> {
     let mut hdr = [0_u8; 9];
@@ -197,7 +191,7 @@ fn only_an_unreachable_socket_gets_the_hint_to_check_containerd() {
 
 #[test]
 fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
-    use containerd::proto::{Container, GetContainerResponse, SnapshotKey};
+    use crate::proto::{Container, GetContainerResponse, SnapshotKey};
 
     let dir = TestDir::new();
     let socket = dir.path().join("server.sock");
@@ -271,7 +265,7 @@ fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
 
 #[test]
 fn absent_metadata_requires_an_absent_rootfs() {
-    use containerd::proto::SnapshotKey;
+    use crate::proto::SnapshotKey;
     let dir = TestDir::new();
     let socket = dir.path().join("server.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -510,15 +504,6 @@ fn build_hpack_status_block(msg_huffman_hex: &str) -> Vec<u8> {
     out
 }
 
-#[test]
-fn grpc_timeout_formats_within_eight_digits_and_unit() {
-    assert_eq!(format_grpc_timeout(Duration::from_micros(500)), "500u");
-    assert_eq!(format_grpc_timeout(Duration::ZERO), "1u");
-    assert_eq!(format_grpc_timeout(Duration::from_millis(1_500)), "1500m");
-    assert_eq!(format_grpc_timeout(Duration::from_hours(48)), "172800S");
-    assert_eq!(format_grpc_timeout(Duration::MAX), "99999999H");
-}
-
 fn serve_hpack_cases(listener: &UnixListener) {
     serve_version_conn(listener, "v2.0.0");
 
@@ -551,7 +536,7 @@ fn serve_hpack_cases(listener: &UnixListener) {
             name: "dyn".to_owned(),
             labels: BTreeMap::new(),
             target: Some(Descriptor {
-                media_type: MANIFEST_MEDIA_TYPES[0].to_owned(),
+                media_type: OCI_MANIFEST.to_owned(),
                 digest: "sha256:man".to_owned(),
                 size: i64::try_from(manifest_bytes.len()).unwrap(),
                 annotations: BTreeMap::new(),
@@ -885,7 +870,7 @@ fn serve_streaming_and_timeout(
                 name: "example.invalid/big:v1".to_owned(),
                 labels: BTreeMap::new(),
                 target: Some(Descriptor {
-                    media_type: MANIFEST_MEDIA_TYPES[0].to_owned(),
+                    media_type: OCI_MANIFEST.to_owned(),
                     digest: "sha256:man".to_owned(),
                     size: i64::try_from(manifest_bytes.len()).unwrap(),
                     annotations: BTreeMap::new(),
@@ -1009,10 +994,16 @@ fn write_executable(path: &Path, script: &str) {
 
 struct PullServerState {
     auth_streams: Mutex<BTreeMap<String, UnixStream>>,
-    auth_opens: AtomicUsize,
-    transfer_calls: AtomicUsize,
+    reply: PullReply,
     manifest_bytes: Vec<u8>,
     config_bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+enum PullReply {
+    Challenge,
+    ChallengesWithAck,
+    MissingTrailers,
 }
 
 fn handle_pull_connection(mut conn: UnixStream, state: &Arc<PullServerState>) {
@@ -1085,7 +1076,7 @@ fn dispatch_pull_unary(
                         name: "registry-1.docker.io/org/app:v1".to_owned(),
                         labels: BTreeMap::new(),
                         target: Some(Descriptor {
-                            media_type: MANIFEST_MEDIA_TYPES[0].to_owned(),
+                            media_type: OCI_MANIFEST.to_owned(),
                             digest: "sha256:man".to_owned(),
                             size: i64::try_from(state.manifest_bytes.len()).unwrap(),
                             annotations: BTreeMap::new(),
@@ -1144,7 +1135,6 @@ fn make_auth_challenge(host: &str) -> Vec<u8> {
 }
 
 fn handle_streaming_auth(mut conn: UnixStream, stream_id: u32, state: &Arc<PullServerState>) {
-    let open_idx = state.auth_opens.fetch_add(1, Ordering::SeqCst);
     let init_frame = loop {
         let f = read_frame(&mut conn).unwrap();
         if f.frame_type == FRAME_DATA && f.stream_id == stream_id {
@@ -1159,8 +1149,7 @@ fn handle_streaming_auth(mut conn: UnixStream, stream_id: u32, state: &Arc<PullS
     let auth = conn.try_clone().unwrap();
     state.auth_streams.lock().unwrap().insert(init.id, auth);
 
-    // Auth open 1 coalesces HEADERS + StreamInit ack + two AuthRequests in one `write_all()`.
-    if open_idx == 1 {
+    if matches!(state.reply, PullReply::ChallengesWithAck) {
         let mut batch = Vec::new();
         append_frame(
             &mut batch,
@@ -1219,12 +1208,11 @@ fn handle_transfer_call(
     body: &[u8],
     state: &Arc<PullServerState>,
 ) {
-    let call_idx = state.transfer_calls.fetch_add(1, Ordering::SeqCst);
     let req = TransferRequest::decode(body).unwrap();
     let oci = OciRegistry::decode(req.source.unwrap().value.as_slice()).unwrap();
     let auth_id = oci.resolver.unwrap().auth_stream;
 
-    if call_idx == 1 {
+    if auth_id.is_empty() {
         let mut trailers_only = vec![0x88];
         encode_plain_hpack_field(&mut trailers_only, "grpc-status", "12");
         encode_plain_hpack_field(
@@ -1237,13 +1225,25 @@ fn handle_transfer_call(
     }
 
     let mut auth_conn = state.auth_streams.lock().unwrap().remove(&auth_id).unwrap();
-    // Call 2 uses auth_open 1 where two AuthRequests were already coalesced with StreamInit ack.
-    let expected_replies = if call_idx == 2 {
-        2
-    } else {
-        let challenge = make_auth_challenge("registry-1.docker.io");
-        write_frame(&mut auth_conn, FRAME_DATA, 0, 1, &challenge).unwrap();
-        1
+    let expected_replies = match state.reply {
+        PullReply::ChallengesWithAck => 2,
+        PullReply::Challenge => {
+            let challenge = make_auth_challenge("registry-1.docker.io");
+            write_frame(&mut auth_conn, FRAME_DATA, 0, 1, &challenge).unwrap();
+            1
+        }
+        PullReply::MissingTrailers => {
+            write_frame(
+                conn,
+                FRAME_HEADERS,
+                FLAG_END_HEADERS,
+                stream_id,
+                &ok_response_headers(),
+            )
+            .unwrap();
+            write_frame(conn, FRAME_DATA, 0, stream_id, &grpc_frame(&Empty {})).unwrap();
+            return;
+        }
     };
 
     let mut ok = true;
@@ -1274,29 +1274,28 @@ fn handle_transfer_call(
     }
 }
 
-fn run_pull_test_in_dir(base_dir: &Path) {
-    let socket = base_dir.join("pull.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
+fn pull_client(socket: &Path, reply: PullReply) -> Client {
+    let listener = UnixListener::bind(socket).unwrap();
     let (manifest_bytes, config_bytes) = sample_manifest_and_config(64);
     let state = Arc::new(PullServerState {
         auth_streams: Mutex::new(BTreeMap::new()),
-        auth_opens: AtomicUsize::new(0),
-        transfer_calls: AtomicUsize::new(0),
+        reply,
         manifest_bytes,
         config_bytes,
     });
-    let state_accept = Arc::clone(&state);
     let _accept = thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            let st = Arc::clone(&state_accept);
+            let st = Arc::clone(&state);
             thread::spawn(move || handle_pull_connection(conn, &st));
         }
     });
+    Client::connect(socket, "ns-pull").unwrap()
+}
 
-    let client = Client::connect(&socket, "ns-pull").unwrap();
+fn run_pull_test_in_dir(base_dir: &Path) {
+    let client = pull_client(&base_dir.join("pull.sock"), PullReply::Challenge);
     let platform = Platform::linux_amd64();
 
-    // 1. Authenticated two-socket poll(2) pull succeeds and verifies docker hub host mapping.
     let info = client
         .pull_image(
             "registry-1.docker.io/org/app:v1",
@@ -1310,7 +1309,6 @@ fn run_pull_test_in_dir(base_dir: &Path) {
     let captured_host = fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
     assert_eq!(captured_host.trim(), "https://index.docker.io/v1/");
 
-    // 2. Unimplemented Transfer service produces containerd >= 1.7 diagnostic.
     let unimpl = client
         .pull_image(
             "registry-1.docker.io/org/app:v1",
@@ -1322,8 +1320,7 @@ fn run_pull_test_in_dir(base_dir: &Path) {
         .unwrap_err();
     assert!(unimpl.contains("1.7"), "got: {unimpl}");
 
-    // 3. Coalesced StreamInit ack + two AuthRequests in one write_all() completes immediately.
-    let coalesced = client
+    let coalesced = pull_client(&base_dir.join("batch.sock"), PullReply::ChallengesWithAck)
         .pull_image(
             "registry-1.docker.io/org/app:v1",
             &platform,
@@ -1336,7 +1333,6 @@ fn run_pull_test_in_dir(base_dir: &Path) {
     let captured_last = fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
     assert_eq!(captured_last.trim(), "ghcr.io");
 
-    // 4. Failing credential helper propagates helper error alongside Transfer failure.
     let cred_err = client
         .pull_image(
             "registry-1.docker.io/org/app:v1",
@@ -1348,6 +1344,22 @@ fn run_pull_test_in_dir(base_dir: &Path) {
         .unwrap_err();
     assert!(cred_err.contains("credential error:"), "got: {cred_err}");
     assert!(cred_err.contains("no credentials found"), "got: {cred_err}");
+}
+
+#[test]
+fn a_transfer_message_without_trailers_is_not_a_successful_pull() {
+    let dir = TestDir::new();
+    let client = pull_client(&dir.path().join("pull.sock"), PullReply::MissingTrailers);
+    let error = client
+        .pull_image(
+            "registry-1.docker.io/org/app:v1",
+            &Platform::linux_amd64(),
+            Some(&PullAuth::CredentialHelper("unused".to_owned())),
+            false,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+    assert!(error.contains("before END_STREAM"), "got: {error}");
 }
 
 #[test]
@@ -1433,7 +1445,7 @@ fn get_image_normalizes_and_validates_working_dir() {
                         name: "example.invalid/wd:v1".to_owned(),
                         labels: BTreeMap::new(),
                         target: Some(Descriptor {
-                            media_type: MANIFEST_MEDIA_TYPES[0].to_owned(),
+                            media_type: OCI_MANIFEST.to_owned(),
                             digest: "sha256:man".to_owned(),
                             size: i64::try_from(manifest.len()).unwrap(),
                             annotations: BTreeMap::new(),

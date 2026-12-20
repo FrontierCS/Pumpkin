@@ -22,7 +22,9 @@ use crate::proto::{
     StreamInit, TYPE_URL_AUTH_REQUEST, TYPE_URL_AUTH_RESPONSE, TYPE_URL_IMAGE_STORE,
     TYPE_URL_OCI_REGISTRY, TYPE_URL_STREAM_INIT, TransferRequest, UnpackConfiguration,
 };
-use crate::transport::{CALL_TIMEOUT, GrpcCode, GrpcError, GrpcStream, Session, format_status};
+use crate::transport::{
+    CALL_TIMEOUT, GrpcCode, GrpcError, GrpcStream, Session, StreamInput, StreamPump, format_status,
+};
 use crate::{Platform, SNAPSHOTTER};
 
 /// Accepted single-platform image manifest media types (OCI and Docker schema 2).
@@ -82,7 +84,7 @@ pub enum PullAuth {
 /// each subsequent layer hashes `sha256(parent + " " + diff_id)`.
 /// Computes the OCI layer `ChainID` from ordered `rootfs.diff_ids`:
 /// <https://github.com/opencontainers/image-spec/blob/4feed4a6674e59d301b9294f187ac46acb2de99f/config.md#L33-L47>.
-pub fn chain_id<S: AsRef<str>>(diff_ids: &[S]) -> String {
+fn chain_id<S: AsRef<str>>(diff_ids: &[S]) -> String {
     let Some((first, rest)) = diff_ids.split_first() else {
         return String::new();
     };
@@ -149,11 +151,7 @@ struct RuntimeConfigJson {
     labels: Option<BTreeMap<String, String>>,
 }
 
-pub(crate) fn get_image(
-    socket: &Path,
-    namespace: &str,
-    name: &str,
-) -> Result<Option<ImageInfo>, String> {
+pub fn get_image(socket: &Path, namespace: &str, name: &str) -> Result<Option<ImageInfo>, String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("getting image `{name}`"), &status))?;
@@ -273,7 +271,7 @@ fn total_image_size(target_size: i64, manifest: &ManifestJson, manifest_len: usi
         .saturating_add(layers_bytes)
 }
 
-pub(crate) fn find_image_by_digest(
+pub fn find_image_by_digest(
     socket: &Path,
     namespace: &str,
     digest: &str,
@@ -296,7 +294,7 @@ pub(crate) fn find_image_by_digest(
     image_info(&mut session, image, deadline).map(Some)
 }
 
-pub(crate) fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedImage>, String> {
+pub fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedImage>, String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status("listing images", &status))?;
@@ -335,7 +333,7 @@ pub(crate) fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedIm
         .collect())
 }
 
-pub(crate) fn delete_image(socket: &Path, namespace: &str, name: &str) -> Result<(), String> {
+pub fn delete_image(socket: &Path, namespace: &str, name: &str) -> Result<(), String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("deleting image `{name}`"), &status))?;
@@ -389,7 +387,7 @@ fn read_content_blob(
     Ok(data)
 }
 
-pub(crate) fn pull_image(
+pub fn pull_image(
     socket: &Path,
     namespace: &str,
     reference: &str,
@@ -527,40 +525,34 @@ fn run_authenticated_transfer(
     let mut auth_error: Option<String> = None;
 
     loop {
-        // Drain every frame/message already buffered in userspace before sleeping in `poll(2)`,
-        // including coalesced `StreamInit`+`AuthRequest` reads or frames queued during writes.
-        while transfer_stream.has_buffered_data()
-            || auth_stream
-                .as_ref()
-                .is_some_and(GrpcStream::has_buffered_data)
-        {
-            if auth_stream
-                .as_ref()
-                .is_some_and(GrpcStream::has_buffered_data)
-            {
-                pump_auth_stream(&mut auth_stream, auth, deadline, &mut auth_error, false);
-            }
-            if transfer_stream.has_buffered_data()
-                && let Some(result) = drain_transfer(&mut transfer_stream, deadline, false)
-            {
-                drop(auth_stream);
-                return result
-                    .map_err(|err| format_transfer_error(reference, &err, auth_error.as_deref()));
-            }
-        }
-
-        let (transfer_ready, auth_ready) =
-            poll_transfer_pair(&transfer_stream, auth_stream.as_ref(), deadline, reference)?;
-
+        // The peer may be waiting for a reply to a request already in our read buffer.
+        let mut transfer_ready = transfer_stream.has_buffered_data();
+        let mut auth_ready = auth_stream
+            .as_ref()
+            .is_some_and(GrpcStream::has_buffered_data);
+        let input = if transfer_ready || auth_ready {
+            StreamInput::Buffered
+        } else {
+            (transfer_ready, auth_ready) =
+                poll_transfer_pair(&transfer_stream, auth_stream.as_ref(), deadline, reference)?;
+            StreamInput::Readable
+        };
         if auth_ready {
-            pump_auth_stream(&mut auth_stream, auth, deadline, &mut auth_error, true);
+            pump_auth_stream(&mut auth_stream, auth, deadline, &mut auth_error, input);
         }
-        if transfer_ready && let Some(result) = drain_transfer(&mut transfer_stream, deadline, true)
-        {
-            drop(auth_stream);
-            return result
-                .map_err(|err| format_transfer_error(reference, &err, auth_error.as_deref()));
+        if !transfer_ready {
+            continue;
         }
+        let result = match transfer_stream.pump(deadline, input) {
+            Ok(StreamPump {
+                ended: Some(result),
+                ..
+            }) => result,
+            Ok(_) => continue,
+            Err(error) => Err(error),
+        };
+        drop(auth_stream);
+        return result.map_err(|err| format_transfer_error(reference, &err, auth_error.as_deref()));
     }
 }
 
@@ -606,38 +598,17 @@ fn poll_transfer_pair(
     }
 }
 
-fn drain_transfer(
-    transfer_stream: &mut GrpcStream,
-    deadline: Deadline,
-    read_socket: bool,
-) -> Option<Result<(), GrpcError>> {
-    let pump = if read_socket {
-        transfer_stream.pump_readable(deadline)
-    } else {
-        transfer_stream.drain_buffered(deadline)
-    };
-    match pump {
-        Ok(outcome) => outcome.ended,
-        Err(err) => Some(Err(err)),
-    }
-}
-
 fn pump_auth_stream(
     auth_slot: &mut Option<GrpcStream>,
     auth: &PullAuth,
     deadline: Deadline,
     auth_error: &mut Option<String>,
-    read_socket: bool,
+    input: StreamInput,
 ) {
     let Some(stream) = auth_slot.as_mut() else {
         return;
     };
-    let pump = if read_socket {
-        stream.pump_readable(deadline)
-    } else {
-        stream.drain_buffered(deadline)
-    };
-    let outcome = match pump {
+    let outcome = match stream.pump(deadline, input) {
         Ok(outcome) => outcome,
         Err(status) => {
             if auth_error.is_none() {
@@ -751,5 +722,36 @@ fn invoke_credential_helper(
             username: parsed.username,
             expire_at: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chain_id;
+
+    #[test]
+    fn chain_id_matches_oci_spec_vectors() {
+        assert_eq!(chain_id::<&str>(&[]), "");
+
+        let layer_a = "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b";
+        let layer_b = "sha256:d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35";
+        let layer_c = "sha256:4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce";
+
+        assert_eq!(chain_id(&[layer_a]), layer_a);
+
+        // Reference: sha256(layer_a + " " + layer_b)
+        let ab = chain_id(&[layer_a, layer_b]);
+        assert_eq!(
+            ab,
+            "sha256:53e60bc18399d11a8953c224619cd6147f2f8ef1233acf2818575ba1a17f7ca2"
+        );
+
+        // Reference: sha256(ab + " " + layer_c)
+        let abc = chain_id(&[layer_a, layer_b, layer_c]);
+        assert_eq!(abc, chain_id(&[ab.as_str(), layer_c]));
+        assert_eq!(
+            abc,
+            "sha256:2c39000a5bc99e4311f3dc333b5a0173692f6a77d9de0847a087ad7e09edf5f8"
+        );
     }
 }

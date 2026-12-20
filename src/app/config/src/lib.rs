@@ -202,7 +202,7 @@ pub fn default_containerd_socket() -> PathBuf {
 }
 
 pub fn default_containerd_namespace() -> String {
-    containerd::DEFAULT_NAMESPACE.to_owned()
+    "pumpkin".to_owned()
 }
 
 impl ContainerdConfig {
@@ -215,7 +215,8 @@ impl ContainerdConfig {
                 containerd::DEFAULT_SOCKET
             ));
         }
-        containerd::validate_namespace(&self.namespace)
+        containerd::parse_namespace(&self.namespace)
+            .map(|_| ())
             .map_err(|error| format!("`{table} namespace`: {error}"))
     }
 }

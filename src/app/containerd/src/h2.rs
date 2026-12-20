@@ -10,7 +10,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-pub(crate) use frame::H2Error;
+pub use frame::H2Error;
 use frame::{Flags, FrameHeader, FrameType, SettingId};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
@@ -20,14 +20,14 @@ use crate::hpack;
 
 /// Reads and writes return `WouldBlock` until the stream can make progress.
 /// Each wait and timeout header uses the same clock as the call's deadline.
-pub(crate) trait Stream: io::Read + io::Write {
+pub trait Stream: io::Read + io::Write {
     type Deadline: Copy;
 
     fn remaining(&self, deadline: Self::Deadline) -> Option<Duration>;
     fn wait(&mut self, interest: Interest, deadline: Self::Deadline) -> Result<(), H2Error>;
 }
 
-pub(crate) enum Interest {
+pub enum Interest {
     Read,
     Write,
 }
@@ -53,7 +53,7 @@ const MAX_READ_BUF: usize = frame::HEADER_LEN + LOCAL_MAX_FRAME_SIZE as usize;
 const _: () = assert!(INITIAL_READ_BUF <= READ_BATCH_LIMIT && READ_BATCH_LIMIT <= MAX_READ_BUF);
 
 #[derive(Debug)]
-pub(crate) enum StreamEvent<P> {
+pub enum StreamEvent<P> {
     Headers {
         stream_id: u32,
         headers: Vec<(String, String)>,
@@ -92,7 +92,7 @@ impl<P> StreamEvent<P> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReadProgress {
+pub enum ReadProgress {
     Data,
     WouldBlock,
     Eof,
@@ -213,7 +213,7 @@ impl ReadBuf {
     }
 }
 
-pub(crate) struct H2Conn<S = UnixStream> {
+pub struct H2Conn<S = UnixStream> {
     stream: S,
     hpack: hpack::Decoder,
     next_stream_id: u32,
@@ -237,7 +237,7 @@ impl AsFd for H2Conn {
 }
 
 impl<S: Stream> H2Conn<S> {
-    pub(crate) fn open(stream: S, deadline: S::Deadline) -> Result<Self, H2Error> {
+    pub fn open(stream: S, deadline: S::Deadline) -> Result<Self, H2Error> {
         let mut conn = Self {
             stream,
             hpack: hpack::Decoder::new(),
@@ -271,15 +271,15 @@ impl<S: Stream> H2Conn<S> {
         Ok(conn)
     }
 
-    pub(crate) fn remaining(&self, deadline: S::Deadline) -> Result<Duration, H2Error> {
+    pub fn remaining(&self, deadline: S::Deadline) -> Result<Duration, H2Error> {
         self.stream.remaining(deadline).ok_or(H2Error::TimedOut)
     }
 
-    pub(crate) fn has_buffered_data(&self) -> bool {
+    pub fn has_buffered_data(&self) -> bool {
         !self.pending_events.is_empty() || self.read.has_complete_frame()
     }
 
-    pub(crate) fn open_stream(
+    pub fn open_stream(
         &mut self,
         header_block: &[u8],
         deadline: S::Deadline,
@@ -329,7 +329,7 @@ impl<S: Stream> H2Conn<S> {
         Ok(stream_id)
     }
 
-    pub(crate) fn send_data(
+    pub fn send_data(
         &mut self,
         stream_id: u32,
         mut data: &[u8],
@@ -371,19 +371,19 @@ impl<S: Stream> H2Conn<S> {
         Ok(())
     }
 
-    pub(crate) fn finish_stream(&mut self, stream_id: u32) {
+    pub fn finish_stream(&mut self, stream_id: u32) {
         if self.active_stream_id == Some(stream_id) {
             self.active_stream_id = None;
         }
     }
 
-    pub(crate) fn next_event_with<E: From<H2Error>>(
+    pub fn next_event_with<E: From<H2Error>>(
         &mut self,
         deadline: S::Deadline,
         mut on_event: impl FnMut(StreamEvent<&[u8]>) -> Result<(), E>,
     ) -> Result<(), E> {
         loop {
-            if self.poll_buffered_event_with(deadline, &mut on_event)? {
+            if self.dispatch_buffered(deadline, &mut on_event)? {
                 return Ok(());
             }
             self.read_more(
@@ -393,14 +393,22 @@ impl<S: Stream> H2Conn<S> {
         }
     }
 
-    pub(crate) fn try_fill_read_buf(&mut self) -> Result<ReadProgress, H2Error> {
+    pub fn try_fill_read_buf(&mut self) -> Result<ReadProgress, H2Error> {
         self.read.fill(&mut self.stream)
     }
 
-    pub(crate) fn poll_buffered_event_with<E: From<H2Error>>(
+    pub fn poll_buffered_event_with<E: From<H2Error>>(
         &mut self,
         deadline: S::Deadline,
-        mut on_event: impl FnMut(StreamEvent<&[u8]>) -> Result<(), E>,
+        on_event: impl FnOnce(StreamEvent<&[u8]>) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        self.dispatch_buffered(deadline, on_event)
+    }
+
+    fn dispatch_buffered<E: From<H2Error>>(
+        &mut self,
+        deadline: S::Deadline,
+        on_event: impl FnOnce(StreamEvent<&[u8]>) -> Result<(), E>,
     ) -> Result<bool, E> {
         if let Some(event) = self.pending_events.pop_front() {
             match event {
@@ -914,7 +922,7 @@ impl Stream for UnixStream {
     }
 }
 
-pub(crate) fn deadline_timespec(deadline: Deadline) -> Result<Timespec, H2Error> {
+pub fn deadline_timespec(deadline: Deadline) -> Result<Timespec, H2Error> {
     let left = deadline.remaining().ok_or(H2Error::TimedOut)?;
     Ok(duration_to_timespec(left))
 }
