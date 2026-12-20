@@ -59,6 +59,7 @@ fn moved(tables: &toml::Table) -> Option<String> {
         single_controller(tables),
         containerd_moved(tables),
         controllers_moved(tables),
+        gpus_moved(tables),
     ];
     let moves: Vec<String> = moves.into_iter().flatten().collect();
     (!moves.is_empty()).then(|| moves.join("; "))
@@ -146,6 +147,50 @@ fn controllers_moved(tables: &toml::Table) -> Option<String> {
         refusals.push(refusal);
     }
     (!refusals.is_empty()).then(|| refusals.join("; "))
+}
+
+fn gpus_moved(tables: &toml::Table) -> Option<String> {
+    let mut modals = Vec::new();
+    for (name, kinds) in entries(tables.get("providers")) {
+        modals.push((format!("providers.{name}.modal"), kinds.get("modal")));
+    }
+    for (name, kinds) in entries(tables.get("controllers")) {
+        modals.push((format!("controllers.{name}.modal"), kinds.get("modal")));
+        let aws = kinds.get("aws").and_then(|aws| aws.get("modal"));
+        modals.push((format!("controllers.{name}.aws.modal"), aws));
+    }
+    let single = tables
+        .get("controller")
+        .and_then(|single| single.get("modal"));
+    modals.push(("controller.modal".to_owned(), single));
+    let mut moves = Vec::new();
+    for (key, modal) in modals {
+        for (class, held) in entries(modal.and_then(|modal| modal.get("classes"))) {
+            let (gpu, model) = (held.get("gpu"), held.get("gpu_model"));
+            if gpu.is_some_and(toml::Value::is_table) || gpu.is_none() && model.is_none() {
+                continue;
+            }
+            let written = |value: Option<&toml::Value>, absent: &str| {
+                value.map_or_else(|| format!("\"{absent}\""), toml::Value::to_string)
+            };
+            let given = match (gpu, model) {
+                (Some(_), Some(_)) => "`gpu` and `gpu_model`",
+                (Some(_), None) => "`gpu`",
+                (None, _) => "`gpu_model`",
+            };
+            let (gpu, model) = (written(gpu, "<name>"), written(model, "<model>"));
+            moves.push(format!(
+                "in `[{key}.classes.{class}]`, replace {given} with `gpu = {{ name = {gpu}, model \
+                 = {model} }}`"
+            ));
+        }
+    }
+    (!moves.is_empty()).then(|| {
+        format!(
+            "a class names its GPU's Modal name and model in one table: {}",
+            moves.join(", ")
+        )
+    })
 }
 
 fn entries(value: Option<&toml::Value>) -> impl Iterator<Item = (&String, &toml::Value)> {

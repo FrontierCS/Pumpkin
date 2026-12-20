@@ -945,8 +945,8 @@ models = [{{ name = "{model}", upstream_name = "vendor/{model}" }}]
         (
             "unimaged",
             "[providers.gpus.modal]\nprofile = \"pumpkin\"\ndials_from = \"203.0.113.7\"\n\n\
-             [providers.gpus.modal.classes.h100]\ngpu = \"H100!\"\n\
-             gpu_model = \"NVIDIA H100 80GB HBM3\"\ncpu_millis = 4000\n\
+             [providers.gpus.modal.classes.h100]\n\
+             gpu = { name = \"H100!\", model = \"NVIDIA H100 80GB HBM3\" }\ncpu_millis = 4000\n\
              memory_bytes = 17179869184\nstartup_seconds = 1800\n"
                 .to_owned(),
         ),
@@ -1443,7 +1443,7 @@ credential_helper = "ecr-login"
 profile = "pumpkin"
 images = { registry = "modal", repository = "pumpkin/roles", secret = "pumpkin-registry" }
 dials_from = "203.0.113.7"
-classes.a100 = { gpu = "A100-80GB", gpu_model = "NVIDIA A100-SXM4-80GB", cpu_millis = 8000, memory_bytes = 85899345920, startup_seconds = 1800 }
+classes.a100 = { gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }, cpu_millis = 8000, memory_bytes = 85899345920, startup_seconds = 1800 }
 "#;
 
 #[test]

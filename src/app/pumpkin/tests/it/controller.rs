@@ -22,7 +22,7 @@ use super::{
 
 const SENT_MODAL: &str = r#"[modal]
 profile = "alice"
-classes = { a100 = { gpu = "A100-80GB", gpu_model = "NVIDIA A100-SXM4-80GB", cpu_millis = 8000, memory_bytes = 68719476736, startup_seconds = 1800 } }
+classes = { a100 = { gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }, cpu_millis = 8000, memory_bytes = 68719476736, startup_seconds = 1800 } }
 "#;
 
 fn id_ago(days: u64, random: &str) -> String {
@@ -744,6 +744,12 @@ fn target_refusals() {
     let named = fs::read_to_string(&config).unwrap();
     let region = "[controllers.alice.aws]\nregion = \"us-west-1\"";
     let ssh = "[controllers.alice.ssh]\naddress";
+    let earlier_modal = |table: &str| {
+        SENT_MODAL.replace("[modal]", table).replace(
+            "gpu = { name = \"A100-80GB\", model = \"NVIDIA A100-SXM4-80GB\" }",
+            "gpu = \"A100-80GB\", gpu_model = \"NVIDIA A100-SXM4-80GB\"",
+        )
+    };
     let finds = [
         ("twice.toml", format!("{region}\n{ssh} = \"lab:2222\"")),
         ("unfound.toml", "[controllers.alice]".to_owned()),
@@ -770,7 +776,7 @@ fn target_refusals() {
             "earlier.toml",
             format!(
                 "[controllers.alice]\nregion = \"us-west-1\"\n{}",
-                SENT_MODAL.replace("[modal]", "[controllers.alice.modal]")
+                earlier_modal("[controllers.alice.modal]")
             ),
         ),
         (
@@ -792,15 +798,29 @@ fn target_refusals() {
             "earlier-address.toml",
             "[controllers.alice]\naddress = \"lab:2222\"".to_owned(),
         ),
+        (
+            "gpu-alone.toml",
+            format!(
+                "{region}\n[controllers.alice.aws.modal]\nprofile = \"alice\"\n\
+                 classes.a100 = {{ gpu = \"A100-80GB\", cpu_millis = 8000, \
+                 memory_bytes = 68719476736, startup_seconds = 1800 }}"
+            ),
+        ),
+        (
+            "earlier-provider.toml",
+            "[providers.gpus.modal]\nprofile = \"pumpkin\"\ndials_from = \"203.0.113.7\"\n\
+             images = { registry = \"aws\", repository = \"pumpkin/roles\" }\n\n\
+             [providers.gpus.modal.classes.h100]\ngpu = \"H100!\"\n\
+             gpu_model = \"NVIDIA H100 80GB HBM3\"\ncpu_millis = 4000\n\
+             memory_bytes = 17179869184\nstartup_seconds = 1800"
+                .to_owned(),
+        ),
     ];
     for (file, find) in &finds {
         scratch.write(file, &named.replace(region, find));
     }
     let single = named.replace("[controllers.alice.aws]", "[controller]\nname = \"alice\"");
-    let single = format!(
-        "{single}\n{}",
-        SENT_MODAL.replace("[modal]", "[controller.modal]")
-    );
+    let single = format!("{single}\n{}", earlier_modal("[controller.modal]"));
     scratch.write("single.toml", &single);
     scratch.write(
         "several.toml",
@@ -887,7 +907,7 @@ fn target_refusals() {
             pumpkin: ../misnamed.toml: no table of a configuration takes `controllers.alice.aws.modal.classes.a100.usd_per_hr`: remove it, as docs/configuration.md says what each table takes
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../single.toml
             exit status: Some(1)
-            pumpkin: ../single.toml: a configuration names each controller in `[controllers.<name>.<kind>]`, not `[controller]`: rename `[controller]` to `[controllers.alice.aws]`, `[controller.modal]` to `[controllers.alice.aws.modal]` and so on, and remove `name`
+            pumpkin: ../single.toml: a configuration names each controller in `[controllers.<name>.<kind>]`, not `[controller]`: rename `[controller]` to `[controllers.alice.aws]`, `[controller.modal]` to `[controllers.alice.aws.modal]` and so on, and remove `name`; a class names its GPU's Modal name and model in one table: in `[controller.modal.classes.a100]`, replace `gpu` and `gpu_model` with `gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }`
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../twice.toml
             exit status: Some(1)
             pumpkin: ../twice.toml: `[controllers.alice]` names both `aws` and `ssh`: keep the one of how the client finds the controller
@@ -916,7 +936,7 @@ fn target_refusals() {
               invalid type: string "us-west-1", expected a table of the controller's `region`, and its `ssh_interface` and `modal`
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier.toml
             exit status: Some(1)
-            pumpkin: ../earlier.toml: `[controllers.alice]` takes its keys under the key of how the client finds the controller: move `region` to `[controllers.alice.aws]`, `[controllers.alice.modal]` to `[controllers.alice.aws.modal]`
+            pumpkin: ../earlier.toml: `[controllers.alice]` takes its keys under the key of how the client finds the controller: move `region` to `[controllers.alice.aws]`, `[controllers.alice.modal]` to `[controllers.alice.aws.modal]`; a class names its GPU's Modal name and model in one table: in `[controllers.alice.modal.classes.a100]`, replace `gpu` and `gpu_model` with `gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }`
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier-twice.toml
             exit status: Some(1)
             pumpkin: ../earlier-twice.toml: `[controllers.alice]` names `address`, of a controller elsewhere, beside `region`, of one that deploy/aws made: keep the keys of one kind, under `[controllers.alice.ssh]` or `[controllers.alice.aws]`
@@ -929,6 +949,12 @@ fn target_refusals() {
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier-address.toml
             exit status: Some(1)
             pumpkin: ../earlier-address.toml: `[controllers.alice]` takes its keys under the key of how the client finds the controller: move `address` to `[controllers.alice.ssh]`
+            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../gpu-alone.toml
+            exit status: Some(1)
+            pumpkin: ../gpu-alone.toml: a class names its GPU's Modal name and model in one table: in `[controllers.alice.aws.modal.classes.a100]`, replace `gpu` with `gpu = { name = "A100-80GB", model = "<model>" }`
+            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier-provider.toml
+            exit status: Some(1)
+            pumpkin: ../earlier-provider.toml: a class names its GPU's Modal name and model in one table: in `[providers.gpus.modal.classes.h100]`, replace `gpu` and `gpu_model` with `gpu = { name = "H100!", model = "NVIDIA H100 80GB HBM3" }`
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../several.toml
             exit status: Some(1)
             pumpkin: ../several.toml: it names several controllers, `alice`, `lab`: name one with `--controller`

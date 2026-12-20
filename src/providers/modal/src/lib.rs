@@ -64,7 +64,7 @@ impl Settings {
     pub fn classes(&self) -> BTreeMap<Name, Class> {
         let classes = self.classes.iter();
         classes
-            .map(|(name, sandbox)| (name.clone(), sandbox.class.clone()))
+            .map(|(name, sandbox)| (name.clone(), sandbox.class()))
             .collect()
     }
 }
@@ -110,13 +110,10 @@ pub struct Images {
     pub secret: Option<SecretName>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct ClassTable {
-    /// The GPU, as Modal names it, such as `H100!`, or `A100-80GB:2` for two. A class with a GPU
-    /// is offered only to roles that need its GPUs.
-    gpu: Option<Gpu>,
-    /// The GPU's model, given with `gpu`.
-    gpu_model: Option<GpuModel>,
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SandboxClass {
+    /// The GPUs of each sandbox. A class with GPUs is offered only to roles that need them.
+    gpu: Option<GpuTable>,
     /// The most CPU that a role placed in the class may need, in thousandths of a CPU.
     cpu_millis: NonZeroU64,
     /// The most memory that a role placed in the class may need, in bytes.
@@ -129,10 +126,11 @@ struct ClassTable {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(try_from = "ClassTable", into = "ClassTable")]
-pub struct SandboxClass {
-    class: Class,
-    gpu: Option<Gpu>,
+struct GpuTable {
+    /// The GPU as Modal names it, such as `A100-80GB:2` for two.
+    name: Gpu,
+    /// The GPU's model.
+    model: GpuModel,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -168,74 +166,31 @@ impl From<Gpu> for String {
     }
 }
 
-impl TryFrom<ClassTable> for SandboxClass {
-    type Error = String;
-
-    fn try_from(class: ClassTable) -> Result<Self, Self::Error> {
-        let ClassTable {
+impl SandboxClass {
+    fn class(&self) -> Class {
+        let Self {
             gpu,
-            gpu_model,
             cpu_millis,
             memory_bytes,
             startup_seconds,
             usd_per_hour,
-        } = class;
-        let offered = match (&gpu, gpu_model) {
-            (None, None) => None,
-            (Some(gpu), Some(model)) => Some(ir::Gpu {
-                count: gpu.count,
-                model,
-            }),
-            (Some(_), None) | (None, Some(_)) => {
-                return Err(
-                    "a class names one of `gpu` and `gpu_model`: name both, as `gpu = \"H100!\"` \
-                     and `gpu_model = \"NVIDIA H100 80GB HBM3\"`, or neither"
-                        .to_owned(),
-                );
-            }
-        };
+        } = self;
         let offers = Offers {
-            cpu_millis,
-            memory_bytes,
-            gpu: offered,
+            cpu_millis: *cpu_millis,
+            memory_bytes: *memory_bytes,
+            gpu: gpu.as_ref().map(|GpuTable { name, model }| ir::Gpu {
+                count: name.count,
+                model: model.clone(),
+            }),
             cpu_features: BTreeSet::new(),
             cpu_model: None,
             companions: true,
             assets: true,
         };
-        let class = Class {
+        Class {
             offers,
-            startup_seconds,
-            usd_per_hour,
-        };
-        Ok(Self { class, gpu })
-    }
-}
-
-impl From<SandboxClass> for ClassTable {
-    fn from(sandbox: SandboxClass) -> Self {
-        let SandboxClass { class, gpu } = sandbox;
-        let Class {
-            offers,
-            startup_seconds,
-            usd_per_hour,
-        } = class;
-        let Offers {
-            cpu_millis,
-            memory_bytes,
-            gpu: offered,
-            cpu_features: _,
-            cpu_model: _,
-            companions: _,
-            assets: _,
-        } = offers;
-        Self {
-            gpu,
-            gpu_model: offered.map(|offered| offered.model),
-            cpu_millis,
-            memory_bytes,
-            startup_seconds,
-            usd_per_hour,
+            startup_seconds: *startup_seconds,
+            usd_per_hour: *usd_per_hour,
         }
     }
 }

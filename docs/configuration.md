@@ -51,8 +51,7 @@ repository = "pumpkin/roles"
 secret = "pumpkin-registry"
 
 [providers.gpus.modal.classes.a100]
-gpu = "A100-80GB"
-gpu_model = "NVIDIA A100-SXM4-80GB"
+gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }
 cpu_millis = 8000
 memory_bytes = 68719476736
 startup_seconds = 1800
@@ -80,8 +79,7 @@ region = "us-west-1"
 profile = "pumpkin"
 
 [controllers.alice.aws.modal.classes.a100]
-gpu = "A100-80GB"
-gpu_model = "NVIDIA A100-SXM4-80GB"
+gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }
 cpu_millis = 8000
 memory_bytes = 68719476736
 startup_seconds = 1800
@@ -136,8 +134,9 @@ A key's path joins the names of the tables that hold it with `.`, and `[]` stand
 | `providers.<name>.modal.images.secret` |  | The Modal secret for a private registry. |
 | `providers.<name>.modal.dials_from` | yes | This machine's public IPv4 address, from which alone the sandboxes' tunnels take connections. |
 | `providers.<name>.modal.classes` | yes | The classes of sandbox that the provider offers roles, by name. Each `<name>`: A name: at most 64 characters of a-z, 0-9, `_` and `-`, starting with a letter. |
-| `providers.<name>.modal.classes.<name>.gpu` |  | The GPU, as Modal names it, such as `H100!`, or `A100-80GB:2` for two. A class with a GPU is offered only to roles that need its GPUs. |
-| `providers.<name>.modal.classes.<name>.gpu_model` |  | The GPU's model, given with `gpu`. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
+| `providers.<name>.modal.classes.<name>.gpu` |  | The GPUs of each sandbox. A class with GPUs is offered only to roles that need them. |
+| `providers.<name>.modal.classes.<name>.gpu.name` | yes | The GPU as Modal names it, such as `A100-80GB:2` for two. |
+| `providers.<name>.modal.classes.<name>.gpu.model` | yes | The GPU's model. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
 | `providers.<name>.modal.classes.<name>.cpu_millis` | yes | The most CPU that a role placed in the class may need, in thousandths of a CPU. |
 | `providers.<name>.modal.classes.<name>.memory_bytes` | yes | The most memory that a role placed in the class may need, in bytes. |
 | `providers.<name>.modal.classes.<name>.startup_seconds` | yes | How long a sandbox's start may take. A leased runner has as long again to be frozen and collected once its lease ends. How many seconds a sandbox's start may take, at most a day. |
@@ -165,8 +164,9 @@ A key's path joins the names of the tables that hold it with `.`, and `[]` stand
 | `controllers.<name>.aws.modal` |  | The Modal provider that the controller's runs may place roles on, whose other settings the controller gives. |
 | `controllers.<name>.aws.modal.profile` | yes | The profile in Modal's configuration file, ~/.modal.toml, whose section each run is sent if the file has it. Its workspace is one that deploy/aws's `modal_workspaces` lists. |
 | `controllers.<name>.aws.modal.classes` | yes | As a Modal provider's `classes`. Each `<name>`: A name: at most 64 characters of a-z, 0-9, `_` and `-`, starting with a letter. |
-| `controllers.<name>.aws.modal.classes.<name>.gpu` |  | The GPU, as Modal names it, such as `H100!`, or `A100-80GB:2` for two. A class with a GPU is offered only to roles that need its GPUs. |
-| `controllers.<name>.aws.modal.classes.<name>.gpu_model` |  | The GPU's model, given with `gpu`. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
+| `controllers.<name>.aws.modal.classes.<name>.gpu` |  | The GPUs of each sandbox. A class with GPUs is offered only to roles that need them. |
+| `controllers.<name>.aws.modal.classes.<name>.gpu.name` | yes | The GPU as Modal names it, such as `A100-80GB:2` for two. |
+| `controllers.<name>.aws.modal.classes.<name>.gpu.model` | yes | The GPU's model. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
 | `controllers.<name>.aws.modal.classes.<name>.cpu_millis` | yes | The most CPU that a role placed in the class may need, in thousandths of a CPU. |
 | `controllers.<name>.aws.modal.classes.<name>.memory_bytes` | yes | The most memory that a role placed in the class may need, in bytes. |
 | `controllers.<name>.aws.modal.classes.<name>.startup_seconds` | yes | How long a sandbox's start may take. A leased runner has as long again to be frozen and collected once its lease ends. How many seconds a sandbox's start may take, at most a day. |
