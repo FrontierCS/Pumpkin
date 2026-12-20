@@ -28,7 +28,7 @@ const ASIDE: &str = "install.";
 ///
 /// It also removes what a cut-short removal left. It says which installs it removed. It says why
 /// it couldn't remove an install, and goes on with the others.
-pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
+pub fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     let own = workspace::exe("expected it to keep its own install")?;
     let own = own
         .parent()

@@ -27,9 +27,9 @@ use stdx::Context as _;
 use view::Answering;
 use voice::{Exit, next, say};
 
-pub(crate) use self::copy::open_file;
+pub use self::copy::open_file;
 
-pub(crate) const IDLE: Duration = Duration::from_mins(1);
+const IDLE: Duration = Duration::from_mins(1);
 
 pub fn serve(member: &Member) -> Result<Exit, String> {
     let home = workspace::home("run `serve` as the controller's user, whose home holds the runs")?;
@@ -209,7 +209,7 @@ fn delivered(written: io::Result<()>) -> Result<bool, String> {
     }
 }
 
-pub(crate) fn arrives(input: &BufReader<File>) -> Result<bool, String> {
+fn arrives(input: &BufReader<File>) -> Result<bool, String> {
     if !input.buffer().is_empty() {
         return Ok(true);
     }

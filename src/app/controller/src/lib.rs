@@ -125,7 +125,7 @@ fn kept() -> Result<PathBuf, String> {
     Ok(kept)
 }
 
-pub(crate) struct Reached {
+struct Reached {
     find: Find,
     name: Name,
     config: Option<String>,
@@ -136,7 +136,7 @@ pub(crate) struct Reached {
 }
 
 impl Reached {
-    pub(crate) fn reach(client: &config::Client) -> Result<Self, String> {
+    fn reach(client: &config::Client) -> Result<Self, String> {
         let config::Controller { name, find } = &client.controller;
         let alias = match find {
             Find::Ec2 {
@@ -169,11 +169,7 @@ impl Reached {
     }
 
     fn found(&self) -> Result<Found, String> {
-        self.location.recent()?;
-        match self.location.found()? {
-            Some(found) => Ok(found),
-            None => self.location.repair(&self.name, None, || self.locate()),
-        }
+        self.location.find(&self.name, || self.locate())
     }
 
     fn locate(&self) -> Result<Located, String> {
@@ -213,7 +209,7 @@ impl Reached {
     }
 
     fn repair(&self, previous: &Found, said: &str) -> Result<Found, String> {
-        self.location.repair(&self.name, Some(previous), || match (&self.find, &previous.at) {
+        self.location.repair(&self.name, previous, || match (&self.find, &previous.at) {
             (Find::Ec2 { interface, .. }, Located::Ec2 { address, .. }) => {
                 let probe = client::answers(*address);
                 self.locate().map_err(|error| match probe {

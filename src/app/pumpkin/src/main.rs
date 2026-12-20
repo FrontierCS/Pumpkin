@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::{env, fmt};
 
-use controller_host::{host, job, serve};
 use engine::{BuildKit, BuildKitConfig};
 use runtime::Record;
 use rustix::fs::Mode;
@@ -60,14 +59,14 @@ fn main() -> Exit {
         Ok(cli::Command::View(flags)) => view(flags),
         Ok(cli::Command::Job(flags)) => job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
-        Ok(cli::Command::Install(target)) => host::install(&target),
+        Ok(cli::Command::Install(target)) => controller_host::install(&target),
         Ok(cli::Command::CheckDeployment(settings)) => aws_host::deployment::check(&settings),
-        Ok(cli::Command::Members) => host::members(),
-        Ok(cli::Command::Release) => host::release(),
-        Ok(cli::Command::Active { wait }) => host::active(wait),
+        Ok(cli::Command::Members) => controller_host::members(),
+        Ok(cli::Command::Release) => controller_host::release(),
+        Ok(cli::Command::Active { wait }) => controller_host::active(wait),
         Ok(cli::Command::CheckMembers(dir)) => keydir::check(&dir),
         Ok(cli::Command::Idle) => aws_host::idle(),
-        Ok(cli::Command::Serve(member)) => serve::serve(&member),
+        Ok(cli::Command::Serve(member)) => controller_host::serve(&member),
         Ok(cli::Command::Print(text)) => printed(&text),
         Ok(cli::Command::Usage(usage)) => {
             show(&Text::escaped(&usage));
@@ -101,15 +100,15 @@ fn finish(done: Result<Exit, String>) -> Exit {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reader {
+enum Reader {
     Operator,
     Follower,
 }
 
 impl Reader {
-    pub(crate) const ALL: [Self; 2] = [Self::Operator, Self::Follower];
+    const ALL: [Self; 2] = [Self::Operator, Self::Follower];
 
-    pub(crate) fn word(self) -> &'static str {
+    fn word(self) -> &'static str {
         match self {
             Self::Operator => "operator",
             Self::Follower => "follower",
@@ -308,7 +307,7 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
 
 fn job(flags: cli::Job) -> Result<Exit, String> {
     let cli::Job { id, tree, run } = flags;
-    let job::Prepared { config, controller } = job::prepare(&id, &tree)?;
+    let controller_host::Prepared { config, controller } = controller_host::prepare(&id, &tree)?;
     let run = cli::Run {
         recording: cli::Recording::On(controller),
         config: Some(config),
@@ -497,11 +496,11 @@ fn closing_problems(has: fmt::Arguments<'_>, count: usize) -> String {
     format!("{has} {problems}")
 }
 
-pub(crate) fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result<BuildKit, String> {
+fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result<BuildKit, String> {
     let workspace = Workspace::find()?;
     let mut buildkit = BuildKit::connect(config, &workspace.buildkit())?;
     if reader == Reader::Follower
-        && let Some(scratch) = job::staging_dir(workspace.repository())?
+        && let Some(scratch) = controller_host::staging_dir(workspace.repository())?
     {
         buildkit = buildkit.with_staging_dir(scratch);
     }

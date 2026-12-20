@@ -27,14 +27,14 @@ use crate::hashed::{self, Hashed};
 // https://github.com/moby/buildkit/blob/1d510a3097d9fbd85a42d162d42c3a79eda1f795/util/progress/progressui/printer.go#L93-L101
 const PROGRESS: Duration = Duration::from_secs(15);
 
-pub(super) struct Tree {
+pub struct Tree {
     hashed: Hashed,
     entry: String,
     repo: String,
-    pub(super) workflow: Workflow,
+    pub workflow: Workflow,
 }
 
-pub(super) fn tree(entry: &task::Entry, args: &task::Args) -> Result<Tree, String> {
+pub fn tree(entry: &task::Entry, args: &task::Args) -> Result<Tree, String> {
     let path = fs::canonicalize(entry.path()).context(entry.path())?;
     let dir = path.parent().unwrap_or(Path::new("/"));
     let git = |dir: &Path, args: &[&str]| {
@@ -125,7 +125,7 @@ fn pathspecs(
     Ok(reached.iter().map(|path| spec(path)).collect())
 }
 
-pub(super) fn send(
+pub fn send(
     reached: &mut Reached,
     client: &config::Client,
     id: &RunTag,

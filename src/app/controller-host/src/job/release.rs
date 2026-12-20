@@ -16,7 +16,7 @@ const RELEASE: &str = "release";
 
 const ENVELOPE: &str = "envelope";
 
-pub(super) fn write(job: &Path, envelopes: Option<Envelopes>) -> Result<(), String> {
+pub fn write(job: &Path, envelopes: Option<Envelopes>) -> Result<(), String> {
     // GitHub's runner likewise names its version to the service on each poll. That tells when an
     // older one may be retired:
     // https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L299-L305

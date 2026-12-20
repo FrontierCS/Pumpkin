@@ -17,7 +17,7 @@ use stdx::Context as _;
 
 use super::exists;
 
-pub(super) fn answer(
+pub fn answer(
     output: &mut impl Write,
     home: &Path,
     id: String,

@@ -21,7 +21,7 @@ use workspace::Workspace;
 
 use crate::job;
 
-pub(super) fn cancel(
+pub fn cancel(
     output: &mut impl Write,
     home: &Path,
     request: &CancelRequest,
@@ -149,7 +149,7 @@ fn paths(files: &BTreeMap<ClientPartKind, NamedTempFile>) -> BTreeMap<ClientPart
         .collect()
 }
 
-pub(super) fn reap(
+pub fn reap(
     output: &mut impl Write,
     home: &Path,
     request: &ReapRequest,

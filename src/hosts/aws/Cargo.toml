@@ -20,7 +20,6 @@ members.workspace = true
 serde.workspace = true
 stdx.workspace = true
 tempfile.workspace = true
-toml.workspace = true
 voice.workspace = true
 
 [dev-dependencies]

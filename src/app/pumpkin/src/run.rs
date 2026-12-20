@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use carrier::{Dialer, GatewayAddress, Listener};
 use containerd_provider::Containerd;
-use controller_host::job;
 use ec2::Ec2;
 use embedded::Embedded;
 use engine::{BuildKit, Registry, RegistryTarget};
@@ -29,7 +28,7 @@ use workspace::{Workspace, absolute_utf8};
 use crate::driver::{Driver, Handoff};
 use crate::{Reader, cli, closing_problems, config_path, driver, runs_dir};
 
-pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, String> {
+pub fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, String> {
     let given = match &flags.recording {
         cli::Recording::Here(given) => given.clone(),
         cli::Recording::On(_) => None,
@@ -120,7 +119,7 @@ fn recorded_args(run: &cli::Run) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
+pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let (id, reader, run) = driver_started(driver)?;
     let words = recorded_args(&run)?;
     let again = (reader == Reader::Operator).then(|| next::run_again(&words));
@@ -153,7 +152,8 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let pushed = placed_on.iter().filter(|(_, connected)| connected.pushes());
     let names: Vec<String> = pushed.map(|(name, _)| format!("`{name}`")).collect();
     let on = placed_on.as_ref().map(Connected::provider);
-    let unit = (reader == Reader::Follower).then(|| format!("{}.service", job::unit_name(&id)));
+    let unit = (reader == Reader::Follower)
+        .then(|| format!("{}.service", controller_host::unit_name(&id)));
     let kept = Recorded {
         args: &words,
         prices: &prices,
@@ -299,7 +299,7 @@ fn build_containerd_images(
 ) -> Result<Result<(Placed, Sources), lang::Problems>, String> {
     match reader {
         Reader::Follower => {
-            let mut hold = job::LocalHold::start(id)?;
+            let mut hold = controller_host::LocalHold::start(id)?;
             match images.build(
                 placed,
                 task::BuildMode::Local {
@@ -543,7 +543,7 @@ fn select_remote<'a>(
     Ok((placed, selected, address))
 }
 
-pub(crate) fn check_placement(
+pub fn check_placement(
     workflow: Workflow,
     source_map: &SourceMap,
     execution: &config::Execution,

@@ -16,20 +16,20 @@ use super::{Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
 use crate::link::Link;
 use crate::said::{Said, ssh_failed};
 
-pub(super) struct Build {
+pub struct Build {
     pumpkin: PathBuf,
-    pub(super) digest: Sha256Digest,
+    pub digest: Sha256Digest,
 }
 
 impl Build {
-    pub(super) fn of_this(expected: &str) -> Result<Self, String> {
+    pub fn of_this(expected: &str) -> Result<Self, String> {
         let pumpkin = workspace::exe(expected)?;
         let (digest, _) = manifest::file_sha256(&pumpkin)?;
         Ok(Self { pumpkin, digest })
     }
 }
 
-pub(super) enum Unlinked {
+pub enum Unlinked {
     Cut { said: String, denied: bool },
     HostKey(String),
     Failed(String),
@@ -41,12 +41,12 @@ impl From<String> for Unlinked {
     }
 }
 
-pub(super) struct Linked {
+pub struct Linked {
     link: Link,
 }
 
 impl Linked {
-    pub(super) fn open(reached: &Reached, build: &Build, at: &Located) -> Result<Self, Unlinked> {
+    pub fn open(reached: &Reached, build: &Build, at: &Located) -> Result<Self, Unlinked> {
         let key = &build.digest;
         if let Some(linked) = Self::connect(reached, key, at)? {
             return Ok(linked);
@@ -61,7 +61,7 @@ impl Linked {
             ))
         })
     }
-    pub(super) fn ask<R: Request>(
+    pub fn ask<R: Request>(
         &mut self,
         reached: &Reached,
         request: R,
@@ -69,7 +69,7 @@ impl Linked {
         self.ask_with_body(reached, request, &[])
     }
 
-    pub(super) fn ask_with_body<R: Request>(
+    pub fn ask_with_body<R: Request>(
         &mut self,
         reached: &Reached,
         request: R,
@@ -81,7 +81,7 @@ impl Linked {
         })
     }
 
-    pub(super) fn stream<T>(
+    pub fn stream<T>(
         &mut self,
         reached: &Reached,
         read: impl FnOnce(&mut Link) -> Result<T, Unanswered>,
@@ -153,7 +153,7 @@ impl Reached {
         }
     }
 
-    pub(super) fn opening(&self, build: &Build) -> Result<(Linked, Found), String> {
+    pub fn opening(&self, build: &Build) -> Result<(Linked, Found), String> {
         self.connected(build, self.found()?)
     }
 
@@ -179,7 +179,7 @@ impl Reached {
         }
     }
 
-    pub(super) fn asked<T>(
+    pub fn asked<T>(
         &mut self,
         build: &Build,
         what: &str,
@@ -188,7 +188,7 @@ impl Reached {
         self.carrying_on(build, what, |reached, linked, _, _| ask(reached, linked))
     }
 
-    pub(super) fn carrying_on<T>(
+    pub fn carrying_on<T>(
         &mut self,
         build: &Build,
         what: &str,

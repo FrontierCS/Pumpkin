@@ -1,4 +1,4 @@
-pub(crate) mod admin;
+pub mod admin;
 mod flags;
 mod help;
 
@@ -17,7 +17,7 @@ use self::help::{PUMPKIN, Page, Program};
 use crate::Reader;
 
 /// What a `pumpkin` or `pumpkin-admin` command line asks for.
-pub(crate) enum Command {
+pub enum Command {
     Run(Run),
     Wait(Wait),
     Ls(Ls),
@@ -28,7 +28,7 @@ pub(crate) enum Command {
     View(View),
     Job(Job),
     Driver(Driver),
-    Install(controller_host::host::Target),
+    Install(controller_host::Target),
     CheckDeployment(aws::ParameterArn),
     Idle,
     Members,
@@ -42,7 +42,7 @@ pub(crate) enum Command {
 
 impl Command {
     /// The `run` that this command line asks for, if it asks for one.
-    pub(crate) fn into_run(self) -> Option<Run> {
+    pub fn into_run(self) -> Option<Run> {
         match self {
             Self::Run(run) => Some(run),
             Self::Wait(_)
@@ -70,10 +70,10 @@ impl Command {
 
 /// The `--arg` flag of the commands that evaluate a task, each value read as
 /// [`lang::Args::parse`] reads it.
-pub(crate) struct TaskArgs(pub(crate) lang::Args);
+pub struct TaskArgs(pub lang::Args);
 
 /// The `--outcome` flag: what a command that says how a run ended prints.
-pub(crate) struct Outcome(pub(crate) Printed);
+pub struct Outcome(pub Printed);
 
 impl Outcome {
     fn new(outcome: bool) -> Self {
@@ -86,7 +86,7 @@ impl Outcome {
 }
 
 /// Whether `run` follows the run to its end (`Some`), and what it then prints.
-pub(crate) struct Waiting(pub(crate) Option<Printed>);
+pub struct Waiting(pub Option<Printed>);
 
 impl Waiting {
     fn new(wait: bool, outcome: bool) -> Result<Self, String> {
@@ -100,7 +100,7 @@ impl Waiting {
 
 /// Where a command looks for runs: the directory that `--runs` names, or what the configuration
 /// and `--controller` say.
-pub(crate) enum Reach {
+pub enum Reach {
     Runs(String),
     Configured {
         config: Option<String>,
@@ -109,7 +109,7 @@ pub(crate) enum Reach {
 }
 
 impl Reach {
-    pub(crate) fn runs(self) -> Option<String> {
+    pub fn runs(self) -> Option<String> {
         match self {
             Self::Runs(runs) => Some(runs),
             Self::Configured { .. } => None,
@@ -137,7 +137,7 @@ fn path_of(name: &str, value: OsString) -> Result<String, String> {
     utf8(name, value, NAMED_NEXT)
 }
 
-pub(crate) fn one_of<T: Copy>(
+fn one_of<T: Copy>(
     name: &str,
     all: &[T],
     word: fn(T) -> &'static str,
@@ -155,7 +155,7 @@ pub(crate) fn one_of<T: Copy>(
     found.ok_or_else(|| format!("{name}: `{given}` isn't one of {words}: name one"))
 }
 
-pub(crate) fn needed<T>(name: &str, value: Option<T>, hint: &str) -> Result<T, String> {
+fn needed<T>(name: &str, value: Option<T>, hint: &str) -> Result<T, String> {
     value.ok_or_else(|| format!("{name}: {hint}"))
 }
 
@@ -210,24 +210,24 @@ fn reach(
 
 /// Its paths are UTF-8, so that a run's record keeps them, and a command that names them names the
 /// same files.
-pub(crate) struct Run {
-    pub(crate) entry: Entry,
-    pub(crate) args: TaskArgs,
-    pub(crate) recording: Recording,
-    pub(crate) config: Option<String>,
-    pub(crate) wait: Waiting,
+pub struct Run {
+    pub entry: Entry,
+    pub args: TaskArgs,
+    pub recording: Recording,
+    pub config: Option<String>,
+    pub wait: Waiting,
 }
 
 /// Where a run is recorded: in a directory of this machine's, which `--runs` may name, or by the
 /// controller that `--controller` names.
-pub(crate) enum Recording {
+pub enum Recording {
     Here(Option<String>),
     On(Controller),
 }
 
 impl Run {
     /// The path flags that were given, each as `(flag, value)`, in the order of the usage.
-    pub(crate) fn given(&self) -> impl Iterator<Item = (&'static str, &str)> {
+    pub fn given(&self) -> impl Iterator<Item = (&'static str, &str)> {
         let runs = match &self.recording {
             Recording::Here(runs) => runs.as_ref(),
             Recording::On(_) => None,
@@ -274,22 +274,22 @@ fn run_of(flags: flags::Run) -> Result<Run, String> {
 
 /// Its paths are UTF-8, as those of `ls`, `cancel` and `reap` are, so that a command that names
 /// them names the same files.
-pub(crate) struct Wait {
-    pub(crate) run: RunName,
-    pub(crate) reach: Reach,
-    pub(crate) printed: Outcome,
+pub struct Wait {
+    pub run: RunName,
+    pub reach: Reach,
+    pub printed: Outcome,
 }
 
-pub(crate) struct View {
-    pub(crate) reach: Reach,
-    pub(crate) port: Option<u16>,
+pub struct View {
+    pub reach: Reach,
+    pub port: Option<u16>,
 }
 
-pub(crate) struct Ls {
-    pub(crate) reach: Reach,
-    pub(crate) all: bool,
-    pub(crate) json: bool,
-    pub(crate) prefixes: Vec<String>,
+pub struct Ls {
+    pub reach: Reach,
+    pub all: bool,
+    pub json: bool,
+    pub prefixes: Vec<String>,
 }
 
 fn ls_of(flags: flags::Ls) -> Result<Ls, String> {
@@ -320,16 +320,16 @@ fn ls_of(flags: flags::Ls) -> Result<Ls, String> {
     })
 }
 
-pub(crate) struct Cancel {
-    pub(crate) run: RunName,
-    pub(crate) reach: Reach,
-    pub(crate) any_member: bool,
+pub struct Cancel {
+    pub run: RunName,
+    pub reach: Reach,
+    pub any_member: bool,
 }
 
-pub(crate) struct Check {
-    pub(crate) entries: Vec<Entry>,
-    pub(crate) args: TaskArgs,
-    pub(crate) config: Option<String>,
+pub struct Check {
+    pub entries: Vec<Entry>,
+    pub args: TaskArgs,
+    pub config: Option<String>,
 }
 
 fn check_of(flags: flags::Check) -> Result<Check, String> {
@@ -345,27 +345,27 @@ fn check_of(flags: flags::Check) -> Result<Check, String> {
     })
 }
 
-pub(crate) struct Fmt {
-    pub(crate) paths: Vec<String>,
-    pub(crate) check: bool,
+pub struct Fmt {
+    pub paths: Vec<String>,
+    pub check: bool,
 }
 
-pub(crate) struct Job {
-    pub(crate) id: RunTag,
-    pub(crate) tree: Sha256Digest,
-    pub(crate) run: Run,
+pub struct Job {
+    pub id: RunTag,
+    pub tree: Sha256Digest,
+    pub run: Run,
 }
 
-pub(crate) struct Driver {
-    pub(crate) run_pid: u32,
-    pub(crate) id: RunTag,
-    pub(crate) reader: Reader,
-    pub(crate) run: Vec<OsString>,
+pub struct Driver {
+    pub run_pid: u32,
+    pub id: RunTag,
+    pub reader: Reader,
+    pub run: Vec<OsString>,
 }
 
 /// A run named by its record's path, which has a `/`, or by its id or a prefix of it.
 #[derive(Clone)]
-pub(crate) enum RunName {
+pub enum RunName {
     Record(String),
     Prefix(String),
 }
@@ -391,22 +391,22 @@ fn job_tag(id: Option<String>) -> Result<RunTag, String> {
 }
 
 /// A command line that is refused.
-pub(crate) struct Refusal {
-    pub(crate) message: String,
+pub struct Refusal {
+    pub message: String,
     /// The command line that prints the help of the command that was refused.
-    pub(crate) help: String,
+    pub help: String,
 }
 
 /// The first word of a command line that isn't a flag, the command it names, and the command's
 /// action that the next word names.
-pub(crate) struct Asked {
+struct Asked {
     first: Option<usize>,
-    pub(crate) command: Option<&'static Page>,
+    command: Option<&'static Page>,
     action: Option<&'static Page>,
 }
 
 impl Asked {
-    pub(crate) fn of(program: &Program, args: &[OsString]) -> Self {
+    fn of(program: &Program, args: &[OsString]) -> Self {
         let first = args
             .iter()
             .position(|arg| !arg.as_bytes().starts_with(b"-"));
@@ -427,7 +427,7 @@ impl Asked {
 /// Reads `args`, which leave out the program's name, into the command that they ask for.
 /// `-h` or `--help` before `--` is answered as [`Command::Print`], and `-V` or `--version` before
 /// the command, not refused.
-pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusal> {
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusal> {
     let args: Vec<OsString> = args.into_iter().collect();
     let asked = Asked::of(&PUMPKIN, &args);
     if let Some(print) = printed(&PUMPKIN, &args, &asked) {
@@ -448,7 +448,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
 }
 
 /// Refuses a first word that names no command of `program`, which no flag came before.
-pub(crate) fn named(program: &Program, args: &[OsString], asked: &Asked) -> Result<(), String> {
+fn named(program: &Program, args: &[OsString], asked: &Asked) -> Result<(), String> {
     let Some(word) = asked.first.filter(|at| *at == 0).map(|at| &args[at]) else {
         return Ok(());
     };
@@ -466,7 +466,7 @@ pub(crate) fn named(program: &Program, args: &[OsString], asked: &Asked) -> Resu
 /// `args` are empty or name only a command that has actions, the help of the command that `asked`
 /// names, for `-h` or `--help` before `--`, or the version, for `-V` or `--version` before the
 /// command.
-pub(crate) fn printed(program: &Program, args: &[OsString], asked: &Asked) -> Option<Command> {
+fn printed(program: &Program, args: &[OsString], asked: &Asked) -> Option<Command> {
     let bare = match (args.len(), asked.command) {
         (0, _) => Some(program.top),
         (1, Some(command)) if command.has_actions() => Some(command),

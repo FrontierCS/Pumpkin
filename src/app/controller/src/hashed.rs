@@ -12,13 +12,13 @@ use schema::ir::Sha256Digest;
 use stdx::Context as _;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Source {
+pub enum Source {
     File(PathBuf),
     Text(Vec<u8>),
 }
 
 impl Source {
-    pub(crate) fn at(&self, from: u64, expected_bytes: u64) -> Result<Box<dyn Read + '_>, String> {
+    pub fn at(&self, from: u64, expected_bytes: u64) -> Result<Box<dyn Read + '_>, String> {
         let changed = || {
             format!(
                 "{} changed since the task was hashed: send the task again",
@@ -42,18 +42,18 @@ impl Source {
     }
 }
 
-pub(crate) struct Hashed {
-    pub(crate) manifest: Manifest,
-    pub(crate) sources: BTreeMap<Sha256Digest, Source>,
+pub struct Hashed {
+    pub manifest: Manifest,
+    pub sources: BTreeMap<Sha256Digest, Source>,
 }
 
 impl Hashed {
-    pub(crate) fn shown(&self, digest: &Sha256Digest) -> String {
+    pub fn shown(&self, digest: &Sha256Digest) -> String {
         (self.sources.get(digest)).map_or_else(|| format!("the blob {}", digest.hex()), shown)
     }
 }
 
-pub(crate) fn hash(top: &Path, files: &[u8]) -> Result<Hashed, String> {
+pub fn hash(top: &Path, files: &[u8]) -> Result<Hashed, String> {
     let mut entries = Vec::new();
     let mut sources = BTreeMap::new();
     let mut seen = BTreeSet::new();

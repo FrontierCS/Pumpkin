@@ -28,39 +28,39 @@ mod installs;
 mod records;
 mod release;
 mod start;
-pub(crate) mod store;
+pub mod store;
 mod volumes;
 
-pub(crate) use records::mark_copied;
-pub(crate) use start::start;
-pub(crate) use volumes::{EngineMount, Volumes};
+pub use records::mark_copied;
+pub use start::start;
+pub use volumes::{EngineMount, Volumes};
 
-pub(crate) const TREES: &str = "trees";
+const TREES: &str = "trees";
 
-pub(crate) const STORE: &str = "store";
+pub const STORE: &str = "store";
 
 pub fn unit_name(id: &RunTag) -> String {
     format!("{UNIT_PREFIX}{}", id.as_str())
 }
 
-pub(crate) const SENT_CONFIG: &str = "config.toml";
+const SENT_CONFIG: &str = "config.toml";
 
-pub(crate) fn credentials_file(kind: ClientPartKind) -> String {
+fn credentials_file(kind: ClientPartKind) -> String {
     format!("{}.credentials", kind.name())
 }
 
 const HELD: &str = "held";
 
-pub(crate) struct DrainStatus {
-    pub(crate) named: String,
-    pub(crate) envelopes: Envelopes,
-    pub(crate) drain: Result<Option<Drain>, String>,
+pub struct DrainStatus {
+    named: String,
+    envelopes: Envelopes,
+    pub drain: Result<Option<Drain>, String>,
 }
 
 const DRAIN_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) fn drain_status(call: &'static aws::Call) -> Option<DrainStatus> {
-    let target = crate::host::target_if_present().ok()??;
+pub fn drain_status(call: &'static aws::Call) -> Option<DrainStatus> {
+    let target = crate::host::target().ok()?;
     let source = target.settings();
     let value = source.read_within(call, DRAIN_CHECK_TIMEOUT).ok()?;
     let named = format!("the controller's settings, {source},");
@@ -218,7 +218,7 @@ fn point(link: &Path, staged: &Path) -> Result<(), String> {
 }
 
 fn assemble(
-    target: &crate::host::Target,
+    target: &crate::Target,
     sent: &Path,
 ) -> Result<(String, config::controller::Name), String> {
     let settings = target.settings();
@@ -251,7 +251,6 @@ fn assemble(
         .map(|kind| (kind, sent.join(credentials_file(kind))))
         .collect();
     upstreams.keys_in(sent);
-    let upstreams = toml::Value::try_from(upstreams).map_err(|error| settings::written(&error))?;
     let assembled = settings::configuration(
         Settings {
             tables,
