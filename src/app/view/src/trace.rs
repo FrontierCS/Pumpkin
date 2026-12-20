@@ -1,23 +1,12 @@
-//! A run's model requests read as conversations.
-//!
-//! A request's body, as the record keeps it, is a list of items. A request whose list extends an
-//! earlier request's, the items that its answer gave included, continues it: a [`Trace`] derives
-//! from that each request's parent, its thread (the root request that its ancestors lead to) and
-//! its turn (the request at which a user's item began). The derivation reads each request once, as
-//! it arrives, and again from the start if a request with a lower number arrives later. A tool
-//! call of an answer is paired by its id with its first output, in a later request of the thread.
-//!
-//! A request in flight shows the answer so far, read again at each extension, and is in no thread
-//! until it is answered, as the log names which parts the record keeps apart in the answer. A
-//! request whose files can't be read is a step with what the log says of it, and a note.
-//!
-//! [`Exchanges`] holds what a run's log says of each request, for every caller; a `Trace` is one
-//! caller's.
+//! Reconstruct conversations from the exchanges of one caller. A request continues
+//! an earlier exchange when its conversation extends the earlier request and answer.
+//! Requests can finish out of order, so an earlier answer can change the ancestry
+//! of steps already on the page.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use route::read::{self, Item};
+use route::Item;
 use runtime::{CallerName, KeptPart, KeptRequest, Record};
 use schema::ir::Api;
 use serde::Deserialize as _;
@@ -32,12 +21,12 @@ mod json;
 mod ops;
 mod stats;
 
-pub(super) use ask::{Answer, Asked, asked};
-pub(super) use ops::Ops;
+pub use ask::{Answer, Asked, asked};
+pub use ops::Ops;
 
 /// How many traces `View::trace` keeps of runs that it no longer holds live; the one read longest
 /// ago goes first. A page shows one, and a person opens a few side by side.
-pub(super) const TRACE_PASSES: usize = 3;
+const TRACE_PASSES: usize = 3;
 
 /// How many ancestors up a request's chain `pair` looks for the call that an output answers, past
 /// its own parent: a harness sends a call's output in the request after the call's answer.
@@ -45,7 +34,7 @@ const CALL_LOOKUP_STEPS: usize = 64;
 
 /// What a run's log says of its model requests so far, for every caller.
 #[derive(Default)]
-pub(super) struct Exchanges {
+pub struct Exchanges {
     by_request: BTreeMap<u64, Said>,
     /// The request of each start or answer taken, in log order, which a trace reads from where it
     /// left off.
@@ -72,7 +61,7 @@ impl Said {
 impl Exchanges {
     /// Adds the request that `record`, the log line that starts at `byte`, starts or answers; any
     /// other record is ignored.
-    pub(super) fn take(&mut self, byte: u64, record: &Value) {
+    pub fn take(&mut self, byte: u64, record: &Value) {
         let event = &record["event"];
         let answered = match event["kind"].as_str() {
             Some("model_request_started") => false,
@@ -130,7 +119,7 @@ struct Part {
 }
 
 /// One request of a trace. Indexes are into the trace's `steps`, parts and tool lists.
-struct Step {
+pub struct Step {
     request: u64,
     /// Whether its answer has been taken and its request read.
     placed: bool,
@@ -192,7 +181,7 @@ struct Derived {
 /// `<request>/out/<part>`, the same in every reply, as a request's list and answer never change
 /// once read.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) enum Address {
+pub enum Address {
     Head(String, usize),
     In(usize, usize),
     Out(usize),
@@ -229,7 +218,7 @@ struct Tools {
 
 /// What the view has read of one caller's model requests in one run, made from the log's
 /// [`Exchanges`] and the record, and extended as the log grows.
-pub(super) struct Trace {
+pub struct Trace {
     run: String,
     caller: CallerName,
     /// The log epoch and the fold's number that this was read from; a trace of another is made
@@ -343,7 +332,7 @@ impl Trace {
         let step = &mut self.steps[index];
         step.api = Some(api);
         if let Ok(bytes) = record.model_response(step.request) {
-            let reply = read::answer(api, &bytes);
+            let reply = route::answer(api, &bytes);
             (step.answer, step.stop, step.whole) = (reply.items, reply.stop, reply.whole);
         }
     }
@@ -376,7 +365,7 @@ impl Trace {
             Value::Null => step.notes.push("its response was not kept".to_owned()),
             _ => match record.model_response(request) {
                 Ok(bytes) => {
-                    let reply = read::answer(api, &bytes);
+                    let reply = route::answer(api, &bytes);
                     (step.answer, step.stop, step.whole) = (reply.items, reply.stop, reply.whole);
                 }
                 Err(error) => step
@@ -411,7 +400,7 @@ impl Trace {
                 (field, part)
             })
             .collect();
-        let tools_part = fields.get(read::tools_field(api)).copied();
+        let tools_part = fields.get(route::tools_field(api)).copied();
         let tools = tools_part.map(|part| self.tools(part));
         let list = conversation.map(|(_, items)| {
             (items.into_iter())
@@ -475,6 +464,29 @@ impl Trace {
         step.list = list;
         (step.parent, step.same_as, step.thread) = (parent, same_as, Some(thread));
         self.add(index, from, byte);
+    }
+
+    // In (retry_of, repeat_of), only a known failure makes the next attempt a retry.
+    fn same(&self, exchanges: &Exchanges, step: &Step) -> (Option<u64>, Option<u64>) {
+        match step.same_as {
+            Some(other) if self.answered_ok(exchanges, other) == Some(false) => {
+                (Some(self.steps[other].request), None)
+            }
+            Some(other) => (None, Some(self.steps[other].request)),
+            None => (None, None),
+        }
+    }
+
+    fn answered_ok(&self, exchanges: &Exchanges, index: usize) -> Option<bool> {
+        let said = exchanges.by_request.get(&self.steps[index].request)?;
+        said.answered.as_ref()?;
+        let event = said.event();
+        let status = event["upstream_status"].as_u64();
+        Some(
+            event["answer"]["kind"] == "forwarded"
+                && status.is_some_and(|status| (200..300).contains(&status))
+                && event["failed"].is_null(),
+        )
     }
 
     /// Whether `part`, the first item that a request sent past step `other`'s list, continues
@@ -674,25 +686,25 @@ impl Trace {
         let index = u32::try_from(self.parts.len()).unwrap_or(u32::MAX);
         let same = match (field, &value) {
             (None, Ok(item)) => {
-                let unmarked = read::unmarked(api, item).to_string();
+                let unmarked = route::unmarked(api, item).to_string();
                 let digest = Sha256::digest(unmarked.as_bytes()).into();
                 *self.unmarked.entry(digest).or_insert(index)
             }
             _ => index,
         };
-        let is_tools = field == Some(read::tools_field(api));
+        let is_tools = field == Some(route::tools_field(api));
         let tools = is_tools.then(|| match &value {
-            Ok(tools) => read::config(api, &json!({ "tools": tools })).tools,
+            Ok(tools) => route::config(api, &json!({ "tools": tools })).tools,
             Err(_) => Vec::new(),
         });
         let entries = value.map(|value| match field {
-            None => read::item(api, &value),
+            None => route::item(api, &value),
             // Its tools are read as a list of tools ([`Self::tools`]), and are no item.
             Some(_) if is_tools => Vec::new(),
             Some(field) => {
                 let mut body = Map::new();
                 body.insert(field.to_owned(), value);
-                read::items(api, &Value::Object(body))
+                route::items(api, &Value::Object(body))
             }
         });
         self.parts.push(Part {

@@ -14,7 +14,7 @@ const MAX_CODE_BYTES: usize = 64;
 
 /// How an API's response reports its usage: the usage after one value of it, a response that is
 /// one JSON value or an event of its stream, given the usage before it, if any.
-pub(crate) type Reported = fn(Option<Usage>, &Value) -> Option<Usage>;
+pub type Reported = fn(Option<Usage>, &Value) -> Option<Usage>;
 
 /// Where an API of OpenAI's gives its input and output tokens in a usage, and the pointers to
 /// its cached and reasoning tokens.
@@ -35,18 +35,17 @@ const CHAT_FIELDS: Fields = [
 ];
 
 /// The Responses API's usage: a response's, or that of the last event that holds one.
-pub(crate) const RESPONSES: Reported =
-    |before, value| Usage::of(value, RESPONSES_FIELDS).or(before);
+pub const RESPONSES: Reported = |before, value| Usage::of(value, RESPONSES_FIELDS).or(before);
 
 /// The Chat Completions API's usage: a response's, or that of the last chunk that holds one.
-pub(crate) const CHAT: Reported = |before, value| Usage::of(value, CHAT_FIELDS).or(before);
+pub const CHAT: Reported = |before, value| Usage::of(value, CHAT_FIELDS).or(before);
 
 /// The Messages API's usage: a message's, or a stream's, whose `message_start` gives the counts
 /// so far in its message's `usage`, and each `message_delta` in its own, of those it gives.
 // The counts of a `message_delta` are the stream's so far, not added to those before, and one may
 // give the input's counts again as well as the output's:
 // https://platform.claude.com/docs/en/build-with-claude/streaming#event-types
-pub(crate) fn messages(before: Option<Usage>, value: &Value) -> Option<Usage> {
+pub fn messages(before: Option<Usage>, value: &Value) -> Option<Usage> {
     let usage = match value["type"].as_str() {
         Some("message_start") => &value["message"]["usage"],
         Some("message" | "message_delta") => &value["usage"],
@@ -85,7 +84,7 @@ pub(crate) fn messages(before: Option<Usage>, value: &Value) -> Option<Usage> {
 /// `usageMetadata`.
 // The prompt's count holds the cached tokens, and the candidates' leaves the thoughts out:
 // https://ai.google.dev/api/generate-content#UsageMetadata
-pub(crate) fn generate_content(before: Option<Usage>, value: &Value) -> Option<Usage> {
+pub fn generate_content(before: Option<Usage>, value: &Value) -> Option<Usage> {
     let usage = &value["usageMetadata"];
     let count = |field: &str| usage.get(field).and_then(Value::as_u64);
     let Some(input_tokens) = count("promptTokenCount") else {
@@ -105,11 +104,11 @@ pub(crate) fn generate_content(before: Option<Usage>, value: &Value) -> Option<U
 
 /// Whether an event of an API's stream is the model's output: the first that is marks the
 /// stream's first token.
-pub(crate) type Output = fn(&Value) -> bool;
+pub type Output = fn(&Value) -> bool;
 
 /// How a response's body is framed: as a stream of server-sent events, or as one JSON value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Framing {
+pub enum Framing {
     Stream,
     Whole,
 }
@@ -120,7 +119,7 @@ impl Framing {
     // By the body, not its `content-type`, which a proxy may give a stream as `application/json`:
     // every API's answer that is one JSON value is an object, and a stream begins with a field's
     // name, a comment's `:` or an empty line.
-    pub(crate) fn of(start: &[u8]) -> Option<Self> {
+    pub fn of(start: &[u8]) -> Option<Self> {
         let first = start.iter().find(|byte| !byte.is_ascii_whitespace())?;
         Some(if *first == b'{' {
             Self::Whole
@@ -132,7 +131,7 @@ impl Framing {
 
 /// The event that `line`, one line of a server-sent stream without its end, holds: the JSON of
 /// its `data:` field, if it holds one.
-pub(crate) fn event(line: &[u8]) -> Option<Value> {
+pub fn event(line: &[u8]) -> Option<Value> {
     let data = line.strip_prefix(b"data:")?.trim_ascii();
     serde_json::from_slice(data).ok()
 }
@@ -214,7 +213,7 @@ impl Failure {
 /// Reads a response's usage from its body as the body goes by, framed as [`Framing`] says: from
 /// the last event of a stream that holds one, or from a response that is one JSON value; the
 /// failure that a stream states ([`Failure`]), and where a stream's output begins ([`Output`]).
-pub(crate) struct Scan {
+pub struct Scan {
     usage_of: Reported,
     /// The field of a failure's error that gives its code.
     code: &'static str,
@@ -231,7 +230,7 @@ pub(crate) struct Scan {
 }
 
 impl Scan {
-    pub(crate) fn new(usage_of: Reported, code: &'static str, output: Output) -> Self {
+    pub fn new(usage_of: Reported, code: &'static str, output: Output) -> Self {
         Self {
             usage_of,
             code,
@@ -246,7 +245,7 @@ impl Scan {
 
     /// Reads `bytes`, the body's next, and returns whether the stream's output began in them:
     /// whether a line they end holds its first event of output.
-    pub(crate) fn feed(&mut self, mut bytes: &[u8]) -> bool {
+    pub fn feed(&mut self, mut bytes: &[u8]) -> bool {
         if self.framing.is_none() {
             self.framing = Framing::of(bytes);
         }
@@ -264,7 +263,7 @@ impl Scan {
         !began && self.began
     }
 
-    pub(crate) fn finish(mut self) -> (Option<Usage>, Option<Failure>) {
+    pub fn finish(mut self) -> (Option<Usage>, Option<Failure>) {
         match self.framing {
             Some(Framing::Stream) | None => self.line(),
             Some(Framing::Whole) => {

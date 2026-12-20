@@ -1,9 +1,9 @@
 //! The JSON forms of a trace's answers: its steps, entries, searches, exchanges and the parts of a
 //! request as the record kept them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use route::read::{self, Item};
+use route::Item;
 use runtime::Record;
 use schema::ir::Api;
 use serde::{Deserialize, Serialize};
@@ -78,7 +78,7 @@ impl Trace {
     /// row is sent again only once a line answers it. Column `tools` indexes `tool_lists` in the
     /// order this view read the lists, so it is stable within one session only: one view's process
     /// and `log_epoch`.
-    pub(super) fn steps_json(&self, exchanges: &Exchanges, since: Option<u64>) -> Value {
+    pub fn steps_json(&self, exchanges: &Exchanges, since: Option<u64>) -> Value {
         let mut columns: Vec<Vec<Value>> = vec![Vec::new(); STEP_COLUMNS.len()];
         let mut threads = BTreeSet::new();
         for &index in self.at.values() {
@@ -121,6 +121,30 @@ impl Trace {
             "steps": steps,
             "tool_lists": tools,
         })
+    }
+
+    // Include the entire thread, even when only its latest steps are in the reply.
+    fn thread_spans(&self, exchanges: &Exchanges, threads: &BTreeSet<u64>) -> Value {
+        let mut bounds: BTreeMap<u64, (Option<u64>, Option<u64>)> = threads
+            .iter()
+            .map(|&thread| (thread, (None, None)))
+            .collect();
+        for step in &self.steps {
+            let Some((first, last)) = step.thread.and_then(|thread| bounds.get_mut(&thread)) else {
+                continue;
+            };
+            let Some(said) = exchanges.by_request.get(&step.request) else {
+                continue;
+            };
+            let start = said.started.and_then(|(_, ns)| ns);
+            let end = said.answered.as_ref().and_then(|(_, ns, _)| *ns);
+            *first = (*first).into_iter().chain(start).min();
+            *last = (*last).max(end);
+        }
+        let (threads, spans): (Vec<u64>, Vec<Option<u64>>) = (bounds.into_iter())
+            .map(|(thread, (first, last))| (thread, stats::span(first, last)))
+            .unzip();
+        json!({ "thread": threads, "span_ns": spans })
     }
 
     fn row(&self, exchanges: &Exchanges, step: &Step, said: &Said) -> [Value; STEP_COLUMNS.len()] {
@@ -194,18 +218,6 @@ impl Trace {
         ]
     }
 
-    /// The earlier request that sent `step`'s list last before it, as `(retry_of, repeat_of)`: a
-    /// retry if that request did not succeed, else a repeat.
-    pub(super) fn same(&self, exchanges: &Exchanges, step: &Step) -> (Option<u64>, Option<u64>) {
-        match step.same_as {
-            Some(other) if self.answered_ok(exchanges, other) == Some(false) => {
-                (Some(self.steps[other].request), None)
-            }
-            Some(other) => (None, Some(self.steps[other].request)),
-            None => (None, None),
-        }
-    }
-
     /// Which retry `step` is, counting from 1, of the first of the requests it retries, each a
     /// retry of the one before; `None` for a step that is no retry.
     fn retry_count(&self, exchanges: &Exchanges, step: &Step) -> Option<u64> {
@@ -230,20 +242,6 @@ impl Trace {
                 .filter(|(differs, _)| *differs)
                 .map(|(_, part)| part)
                 .collect(),
-        )
-    }
-
-    /// Whether step `index`'s request was answered by a forwarded 2xx with no failure, or `None`
-    /// if it has no answer yet.
-    pub(super) fn answered_ok(&self, exchanges: &Exchanges, index: usize) -> Option<bool> {
-        let said = exchanges.by_request.get(&self.steps[index].request)?;
-        said.answered.as_ref()?;
-        let event = said.event();
-        let status = event["upstream_status"].as_u64();
-        Some(
-            event["answer"]["kind"] == "forwarded"
-                && status.is_some_and(|status| (200..300).contains(&status))
-                && event["failed"].is_null(),
         )
     }
 
@@ -291,12 +289,7 @@ impl Trace {
 
     /// The places, in the entries of the steps of `thread` (every thread if `None`) and of `kind`
     /// (every kind if `None`), where `query` is found with the case ignored.
-    pub(super) fn search_json(
-        &self,
-        query: &str,
-        kind: Option<EntryKind>,
-        thread: Option<u64>,
-    ) -> Value {
+    pub fn search_json(&self, query: &str, kind: Option<EntryKind>, thread: Option<u64>) -> Value {
         let query = searchable(query);
         let (mut count, mut hits) = (0_usize, Vec::new());
         for step in self.at.values().map(|&index| &self.steps[index]) {
@@ -329,7 +322,7 @@ impl Trace {
 
     /// The entries of the requests `from` to `to`, starting at entry `entry` of the first, with
     /// each string cut ([`cut`]).
-    pub(super) fn entries_json(
+    pub fn entries_json(
         &self,
         from: u64,
         to: u64,
@@ -362,7 +355,7 @@ impl Trace {
     }
 
     /// The entry at `address` of `request`, whole up to [`ENTRY_TEXT_BYTES`].
-    pub(super) fn entry_json(&self, request: u64, address: &Address) -> Result<Value, Failed> {
+    pub fn entry_json(&self, request: u64, address: &Address) -> Result<Value, Failed> {
         let step = self.at.get(&request).map(|&index| &self.steps[index]);
         let found =
             step.and_then(|step| (self.entries_of(step)).find(|(_, other, ..)| other == address));
@@ -433,7 +426,7 @@ fn address_side(address: &str) -> &str {
 /// What an entry of a trace is: its item's kind, or `unread` for an item that can't be read.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum EntryKind {
+pub enum EntryKind {
     System,
     User,
     Assistant,
@@ -486,7 +479,7 @@ fn item_json(item: &Item) -> Value {
 }
 
 /// What the log says of request `request`, and its configuration read from the record.
-pub(super) fn exchange_json(record: &Record, exchanges: &Exchanges, request: u64) -> Value {
+pub fn exchange_json(record: &Record, exchanges: &Exchanges, request: u64) -> Value {
     let said = &exchanges.by_request[&request];
     let event = &said.event();
     let api = api_of(event);
@@ -523,13 +516,13 @@ fn config_json(
         (Some(api), true) => match record.model_request(request) {
             Ok(body) => {
                 let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                let read::Config {
+                let route::Config {
                     reasoning_effort,
                     temperature,
                     max_tokens,
                     stop,
                     tools,
-                } = read::config(api, &body);
+                } = route::config(api, &body);
                 // The route read the model and the stream where the API names them, in the body
                 // or the path, and the event names both.
                 json!({

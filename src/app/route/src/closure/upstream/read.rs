@@ -18,13 +18,7 @@ impl Default for ReadIdle {
     }
 }
 
-impl ReadIdle {
-    pub(super) fn duration(self) -> Duration {
-        Duration::from_secs(self.0.get().into())
-    }
-}
-
-pub(super) fn agent(config: ureq::config::Config) -> ureq::Agent {
+pub fn agent(config: ureq::config::Config) -> ureq::Agent {
     // Observe the TCP wait only. Reading one HTTP chunk can require many TLS records.
     let connector = TcpConnector::default()
         .chain(SocketReads)
@@ -39,7 +33,7 @@ pub struct ReadWait {
 }
 
 impl ReadWait {
-    pub(super) fn new(now: Duration, timeout: NextTimeout) -> Self {
+    pub fn new(now: Duration, timeout: NextTimeout) -> Self {
         let timeout = timeout.for_read();
         Self {
             until: now.saturating_add(*timeout.after),
@@ -65,24 +59,6 @@ pub enum Cut {
     Cancelled,
     Upstream,
     Downstream,
-}
-
-impl Cut {
-    pub(super) fn preempted(now: Duration, by: Duration, cancelled: bool) -> Option<Self> {
-        if cancelled {
-            Some(Self::Cancelled)
-        } else {
-            (now >= by).then_some(Self::Deadline)
-        }
-    }
-
-    pub(super) fn read(error: &ureq::Error, idle: ReadIdle) -> Self {
-        match error {
-            ureq::Error::Timeout(ureq::Timeout::PerRead) => Self::IdleRead { seconds: idle.0 },
-            ureq::Error::Timeout(ureq::Timeout::Global) => Self::Deadline,
-            _ => Self::Upstream,
-        }
-    }
 }
 
 impl fmt::Display for Cut {

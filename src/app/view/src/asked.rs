@@ -4,9 +4,9 @@ use voice::next;
 use super::http::{self, Method, Request, Response, Status};
 use super::trace;
 
-pub(super) const START: &str = "/api/controller/start";
+pub const START: &str = "/api/controller/start";
 
-pub(super) enum Asked {
+pub enum Asked {
     Runs {
         before: Option<String>,
     },
@@ -36,7 +36,7 @@ pub(super) enum Asked {
     },
 }
 
-pub(super) fn asked(request: &Request) -> Result<Asked, Response> {
+pub fn asked(request: &Request) -> Result<Asked, Response> {
     let path = request.path.as_str();
     let not_found = || {
         let message = format!(
@@ -94,12 +94,7 @@ pub(super) fn asked(request: &Request) -> Result<Asked, Response> {
     }
 }
 
-pub(super) fn allowed(
-    asked: &Asked,
-    request: &Request,
-    port: u16,
-    at: &next::At,
-) -> Result<(), Response> {
+pub fn allowed(asked: &Asked, request: &Request, port: u16, at: &next::At) -> Result<(), Response> {
     let refused = |status, message: String| Err(Response::refused(status, &message));
     let (what, instead) = match asked {
         Asked::Cancel { id } => (

@@ -152,7 +152,7 @@ const FILES: [(&str, ContentType, &[u8]); 26] = [
 const CLASSIC_SCRIPT: &str = "/scheme.js";
 
 /// The page's files, each with its form deflated ([`http::deflated`]).
-pub(super) struct Page {
+pub struct Page {
     /// The directory that the files but `/` are served below: `/` and the SHA-256 of their paths
     /// and bodies.
     dir: String,
@@ -162,7 +162,7 @@ pub(super) struct Page {
 
 impl Page {
     /// The page, each file deflated once, so at the level that makes it shortest.
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         let mut digest = Sha256::new();
         for (path, _, body) in FILES.iter().filter(|(path, ..)| *path != "/") {
             digest.update(format!("{path}\0{}\0", body.len()));
@@ -184,7 +184,7 @@ impl Page {
     }
 
     /// The page's file at `path`, if it is one.
-    pub(super) fn file(&self, path: &str) -> Option<Response> {
+    pub fn file(&self, path: &str) -> Option<Response> {
         let at = match path {
             "/" => "/",
             _ => path.strip_prefix(&self.dir).filter(|at| *at != "/")?,

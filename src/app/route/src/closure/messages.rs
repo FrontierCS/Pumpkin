@@ -13,7 +13,7 @@ const HEADERS: [&str; 3] = ["content-type", "accept", "anthropic-version"];
 
 const RESPONSE_HEADERS: [&str; 3] = ["content-type", "request-id", "retry-after"];
 
-pub(super) const RULES: Rules = Rules {
+pub const RULES: Rules = Rules {
     // With the API's beta namespace, to which Anthropic's SDKs send a request through their beta
     // client: the features a beta turns on, the rules refuse by their fields.
     endpoint: Endpoint::Fixed(&["/v1/messages", "/v1/messages?beta=true"]),

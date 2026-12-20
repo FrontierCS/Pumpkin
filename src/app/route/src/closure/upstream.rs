@@ -10,7 +10,7 @@ use std::{fmt, fs};
 
 use gateway::IncomingModelRequest;
 use schema::frame;
-use schema::ir::{Api, ModelBudget, ModelName, Name};
+use schema::ir::{Api, ModelName, Name};
 use serde_json::{Map, Value};
 use stdx::time::{self, Clock};
 use ureq::http::header::{AUTHORIZATION, CONTENT_ENCODING};
@@ -18,22 +18,17 @@ use ureq::http::{HeaderMap, HeaderName, HeaderValue, Uri};
 
 mod read;
 mod response;
-pub use read::{Cut, ReadIdle, ReadWait};
-pub use response::{BodyEnd, BodyStep, ResponseBody};
+pub use read::{Cut, ReadIdle};
+use response::{BodyEnd, BodyStep, ResponseBody};
 
-use super::Keep;
-use super::closure::{Closed, Headers, Refusal, Route, Status, parsed, refusal};
-use super::usage::{Failure, Usage};
+use super::{Admission, Closed, Headers, Refusal, Route, Status, parsed, refusal};
+use crate::Keep;
+use crate::usage::{Failure, Usage};
 
-/// How long the upstream may take to resolve the provider's host name.
-// Resolving the name and connecting to it (`CONNECT_TIMEOUT`) are the waits that the read limit
-// does not bound, and the harness waits for a response's head without a bound of its own. A lookup
-// or a connection this slow has failed: its client hears so, and may try again, rather than wait
-// for whatever bound the host's resolver or kernel sets.
+// Bound DNS and connection setup separately so a stalled lookup or
+// handshake cannot hold a request open.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long the upstream may take to take a connection once the name is resolved, its TLS
-/// handshake included.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -252,6 +247,30 @@ impl Key {
     }
 }
 
+impl ReadIdle {
+    fn duration(self) -> Duration {
+        Duration::from_secs(self.0.get().into())
+    }
+}
+
+impl Cut {
+    fn preempted(now: Duration, by: Duration, cancelled: bool) -> Option<Self> {
+        if cancelled {
+            Some(Self::Cancelled)
+        } else {
+            (now >= by).then_some(Self::Deadline)
+        }
+    }
+
+    fn read(error: &ureq::Error, idle: ReadIdle) -> Self {
+        match error {
+            ureq::Error::Timeout(ureq::Timeout::PerRead) => Self::IdleRead { seconds: idle.0 },
+            ureq::Error::Timeout(ureq::Timeout::Global) => Self::Deadline,
+            _ => Self::Upstream,
+        }
+    }
+}
+
 impl Upstream {
     /// The endpoint of `api` at `url`, which takes `key` in the header that `api` names, with
     /// connections of its own.
@@ -304,13 +323,6 @@ impl Upstream {
         }
     }
 
-    /// Sends `closed` upstream and streams the response back to `client` by its deadline, with
-    /// only the headers its entry passes back, keeping both bodies ([`Keep`]), giving up at it or
-    /// once the upstream stalls. The client hears 504 if it gives up before the head, the route's
-    /// end if shut down by then ([`Refusal::ended`]), 502 for no answer or a coded body, 400 if
-    /// the key or the request is refused, and else the response, cut short if it breaks off.
-    /// It calls `forwarding` just before it sends the request. Fails if the head is too long for
-    /// a frame or the deadline passes.
     fn forward(
         &self,
         closed: &Closed<'_>,
@@ -349,7 +361,7 @@ impl Upstream {
             return replaced(refusal, upstream, closed, &mut body, client, self, answered);
         }
         let headers = returned(&head.headers, closed);
-        let stream = closed.response(status, request_id, self.read_idle, client.by.1);
+        let stream = ResponseBody::new(closed, status, request_id, self.read_idle, client.by.1);
         self.relay(client, headers, &mut body, stream, answered)
     }
 
@@ -511,43 +523,10 @@ impl Upstream {
     }
 }
 
-/// Whether the caller still takes a role's model requests through an entry of its route.
-#[derive(Clone, Copy, Debug)]
-pub enum Admission<'b> {
-    Open,
-    /// The caller has stopped taking them: the route's end.
-    Ended,
-    /// The entry's `budget` is spent ([`ModelBudget`]).
-    Spent {
-        budget: &'b ModelBudget,
-    },
-}
-
-impl Admission<'_> {
-    pub(super) fn admit<T>(
-        self,
-        route: &Route,
-        open: impl FnOnce() -> Result<T, Refusal>,
-    ) -> Result<T, (Bar, Refusal)> {
-        match self {
-            Self::Ended => Err((Bar::Ended, Refusal::ended())),
-            Self::Spent { budget } => Err((Bar::Budget, Refusal::spent(budget, route))),
-            Self::Open => open().map_err(|refusal| (Bar::Rules, refusal)),
-        }
-    }
-}
-
-/// Answers `request` for its sandbox by `by`, a time on `clock`, through an entry of `entries`.
+/// Forward one request through the entry matching its endpoint and model.
 ///
-/// Each is a route's entry and its upstream. The one whose endpoint the request names takes it,
-/// and of several, the one that allows the model it names; else it is refused with a 404 or a 400
-/// that names what they serve. The entry's upstream refuses it unless `admission` of the entry's
-/// index is open, or once it has shut down ([`Upstream::shutdown`]) or its key was refused, and
-/// else forwards it closed, giving up at `by` too, calling `forwarding` just before it sends it.
-/// It gives `keep` the exchange ([`Keep`]), and tells `answered` how it answered ([`Answer`]) and
-/// through which entry's index, once `keep` has the whole answer and before its end is written.
-// Whether the answer reached the sandbox isn't told: writing it fails only for a response's head
-// too long for a frame, or as the sandbox's session ends.
+/// `forwarding` runs immediately before sending. `answered` runs after the
+/// exchange has been recorded, even if delivery to the sandbox fails.
 pub fn serve<'b, C: Clock>(
     entries: &[(Route, Upstream)],
     request: IncomingModelRequest,
@@ -828,3 +807,6 @@ fn returned(headers: &HeaderMap, closed: &Closed<'_>) -> Vec<(String, String)> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

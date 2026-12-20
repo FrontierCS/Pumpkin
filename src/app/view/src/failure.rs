@@ -79,7 +79,7 @@ impl Failure {
 
 /// The failures of one run, to which each record of its log is `take`n in order.
 #[derive(Default)]
-pub(super) struct Failures {
+pub struct Failures {
     /// The failures of calls, agents, leases and shared sandboxes.
     ended: Vec<Failure>,
     requests: VecDeque<Failure>,
@@ -90,7 +90,7 @@ pub(super) struct Failures {
 
 impl Failures {
     /// Adds one log `record`, which starts at `byte`, after `talk` took it.
-    pub(super) fn take(&mut self, byte: u64, record: &Value, talk: &Talk) {
+    pub fn take(&mut self, byte: u64, record: &Value, talk: &Talk) {
         for action in record["actions"].as_array().into_iter().flatten() {
             if let (Some("stop_call"), Some(job)) =
                 (action["kind"].as_str(), action["job"].as_u64())
@@ -169,7 +169,7 @@ impl Failures {
     }
 
     /// The failure of each lane that failed, by the lane's name.
-    pub(super) fn of_lanes(&self) -> BTreeMap<&str, Value> {
+    pub fn of_lanes(&self) -> BTreeMap<&str, Value> {
         let ended = self.ended.iter().filter_map(|failure| {
             let lane = failure.lane.as_deref()?;
             Some((lane, failure.json("failed")))
@@ -178,7 +178,7 @@ impl Failures {
     }
 
     /// The failures the log states, in the log's order.
-    pub(super) fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         let mut stated: Vec<&Failure> = self.ended.iter().chain(&self.requests).collect();
         stated.sort_by_key(|failure| failure.record);
         stated
@@ -217,7 +217,7 @@ fn request(byte: u64, record: &Value, talk: &Talk) -> Option<Failure> {
 /// The failure that a run that ended as `ending` at `end` ended with: its final call's, if it
 /// finished without a result and `stated` holds that call's failure, else the run's own, whose
 /// subject is the run; `null` for a run with a result, and for one whose record states no ending.
-pub(super) fn ended_json(ending: &Ending, end: Option<f64>, stated: &Failures) -> Value {
+pub fn ended_json(ending: &Ending, end: Option<f64>, stated: &Failures) -> Value {
     let run = |subject: Value, reason: Option<String>| Failure {
         subject,
         reason,

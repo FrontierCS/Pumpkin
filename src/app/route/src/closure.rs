@@ -1,16 +1,5 @@
-//! The rules of a route: which model requests it admits, and the form in which it sends them on.
-//!
-//! An entry admits a request only if it is a `POST` to its API's endpoint, passes on only the
-//! headers of its API's own and those the entry lists, holds a JSON object, and names a model
-//! the route allows, in that object or in its path as its API has it. Nowhere in that object may
-//! it keep state on the provider's side, run a tool there or have the provider fetch a URL that
-//! isn't inline data, nor pick a feature of the provider's beyond the models and tools: each
-//! API's `Rules` name the fields. Any other request is answered with a [`Refusal`] that says
-//! what to send instead.
-//!
-//! The rules refuse the forms they name and pass every other field. They read the body's JSON
-//! fields, never the text of its context, and the body that goes upstream is the one they read.
-//! The request that goes upstream names its model as the upstream takes it.
+//! Only forward the JSON and headers that the route checked. A request must not
+//! let a sandbox delegate work to provider tools or reuse provider-side state.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -23,12 +12,13 @@ use serde_json::{Map, Value, json};
 use stdx::time::Clock;
 use ureq::http::{HeaderName, HeaderValue};
 
-use super::upstream::{Answer, Bar};
+use self::upstream::{Answer, Bar};
 use super::{read, usage};
 use crate::Apart;
 
 mod generate_content;
 mod messages;
+pub mod upstream;
 
 // The request headers of each API's own: the form of the request and of its answer. A client's
 // product adds its own, which its entry lists ([`Headers`]). Any other could reach more of the
@@ -88,7 +78,7 @@ enum Endpoint {
 }
 
 /// What a request's target names, as its API's endpoint reads it.
-pub(crate) struct Target<'p> {
+struct Target<'p> {
     query: Option<&'static str>,
     /// The model and the method that the path names, of an endpoint that has a path for each, and
     /// whether the method answers with a stream.
@@ -172,9 +162,35 @@ pub struct Headers {
     pub response: Vec<schema::ir::HeaderName>,
 }
 
+/// Whether the caller still takes a role's model requests through an entry of its route.
+#[derive(Clone, Copy, Debug)]
+pub enum Admission<'b> {
+    Open,
+    /// The caller has stopped taking them: the route's end.
+    Ended,
+    /// The entry's `budget` is spent ([`ModelBudget`]).
+    Spent {
+        budget: &'b ModelBudget,
+    },
+}
+
+impl Admission<'_> {
+    fn admit<T>(
+        self,
+        route: &Route,
+        open: impl FnOnce() -> Result<T, Refusal>,
+    ) -> Result<T, (Bar, Refusal)> {
+        match self {
+            Self::Ended => Err((Bar::Ended, Refusal::ended())),
+            Self::Spent { budget } => Err((Bar::Budget, Refusal::spent(budget, route))),
+            Self::Open => open().map_err(|refusal| (Bar::Rules, refusal)),
+        }
+    }
+}
+
 /// A model request admitted for forwarding upstream.
 #[derive(Debug)]
-pub struct Closed<'r> {
+struct Closed<'r> {
     /// What the upstream's URL takes after the endpoint's, of an API whose path names the model:
     /// the model, as the upstream takes it, and the method.
     path: Option<String>,
@@ -193,7 +209,7 @@ pub struct Closed<'r> {
 /// Why the route answers a model request with an error: a rule broken, the route's end, or an
 /// upstream's answer missing or not passed on.
 #[derive(Debug)]
-pub struct Refusal {
+struct Refusal {
     status: Status,
     message: String,
 }
@@ -202,7 +218,7 @@ pub struct Refusal {
 /// not `POST`, 502 and 504 for an upstream that gave no answer, or none in time, and 400 for any
 /// other.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Status {
+enum Status {
     BadRequest,
     NotFound,
     MethodNotAllowed,
@@ -240,17 +256,17 @@ impl Route {
         }
     }
 
-    pub(crate) fn api(&self) -> Api {
+    fn api(&self) -> Api {
         self.rules.api
     }
 
     /// Whether `name`, a response header in lowercase, reaches the client.
-    pub(crate) fn returns(&self, name: &str) -> bool {
+    fn returns(&self, name: &str) -> bool {
         self.response_headers.iter().any(|listed| listed == name)
     }
 
     /// Whether `request` is addressed to one of this route's endpoints, whatever else it holds.
-    pub(crate) fn takes(&self, request: &ModelRequest) -> bool {
+    fn takes(&self, request: &ModelRequest) -> bool {
         match self.rules.endpoint {
             Endpoint::Fixed(_) => self.target(&request.path).is_some(),
             Endpoint::Models { prefix, .. } => request.path.starts_with(prefix),
@@ -287,7 +303,7 @@ impl Route {
     }
 
     /// What `path` names, or the refusal of one below the endpoint that names no method of it.
-    pub(crate) fn addressed<'p>(&self, path: &'p str) -> Result<Target<'p>, Refusal> {
+    fn addressed<'p>(&self, path: &'p str) -> Result<Target<'p>, Refusal> {
         self.target(path).ok_or_else(|| {
             bad(format!(
                 "`{}` is not a method of the endpoint: send {}",
@@ -299,7 +315,7 @@ impl Route {
 
     /// The model that `request` names, where its API has it: in its path, or in `body`, its
     /// body's object.
-    pub(crate) fn named<'a>(
+    fn named<'a>(
         &self,
         request: &'a ModelRequest,
         body: Option<&'a Map<String, Value>>,
@@ -311,16 +327,16 @@ impl Route {
     }
 
     /// Applies this endpoint's rules before forwarding any request bytes.
-    pub fn prepare(
+    fn prepare(
         &self,
         request: &ModelRequest,
-        admission: crate::Admission<'_>,
+        admission: Admission<'_>,
     ) -> Result<Closed<'_>, (Bar, Refusal)> {
         admission.admit(self, || self.close(request, parsed(&request.body)))
     }
 
     /// Reuses the parsed body when several routes share an endpoint.
-    pub(crate) fn close(
+    fn close(
         &self,
         request: &ModelRequest,
         body: Result<Map<String, Value>, Refusal>,
@@ -397,18 +413,18 @@ impl Route {
 
     /// The model that requests may name as `named`, with the name that its upstream takes for it,
     /// if they may.
-    pub(crate) fn allows(&self, named: &str) -> Option<(&ModelName, &ModelName)> {
+    fn allows(&self, named: &str) -> Option<(&ModelName, &ModelName)> {
         (self.models.iter()).find(|(model, _)| model.as_str() == named)
     }
 
     /// Each model that requests may name.
-    pub(crate) fn models(&self) -> impl Iterator<Item = &ModelName> {
+    fn models(&self) -> impl Iterator<Item = &ModelName> {
         self.models.keys()
     }
 }
 
 /// `body`, a request's, as the JSON object it holds, or the refusal of a body that holds none.
-pub(crate) fn parsed(body: &[u8]) -> Result<Map<String, Value>, Refusal> {
+fn parsed(body: &[u8]) -> Result<Map<String, Value>, Refusal> {
     serde_json::from_slice(body).map_err(|error| {
         let error = error.to_string();
         bad(format!(
@@ -419,54 +435,54 @@ pub(crate) fn parsed(body: &[u8]) -> Result<Map<String, Value>, Refusal> {
 }
 
 impl Closed<'_> {
-    pub(crate) fn route(&self) -> &Route {
+    fn route(&self) -> &Route {
         self.route
     }
 
-    pub(crate) fn dropped_headers(&self) -> &[String] {
+    fn dropped_headers(&self) -> &[String] {
         &self.dropped_headers
     }
 
     /// What the upstream's URL takes after the endpoint's, before its query, if anything.
-    pub(crate) fn path(&self) -> Option<&str> {
+    fn path(&self) -> Option<&str> {
         self.path.as_deref()
     }
 
     /// The query that the upstream's URL takes, as the request's target carried it.
-    pub(crate) fn query(&self) -> Option<&'static str> {
+    fn query(&self) -> Option<&'static str> {
         self.query
     }
 
-    pub(crate) fn headers(&self) -> &[(HeaderName, HeaderValue)] {
+    fn headers(&self) -> &[(HeaderName, HeaderValue)] {
         &self.headers
     }
 
-    pub(crate) fn model(&self) -> &ModelName {
+    fn model(&self) -> &ModelName {
         &self.model.0
     }
 
-    pub(crate) fn stream(&self) -> bool {
+    fn stream(&self) -> bool {
         self.stream
     }
 
     /// The bytes the route forwards after applying the model mapping.
-    pub fn body(&self) -> &[u8] {
+    fn body(&self) -> &[u8] {
         &self.body
     }
 
-    pub(crate) fn apart(&self) -> Apart {
+    fn apart(&self) -> Apart {
         self.route.rules.apart
     }
 
-    pub(crate) fn scan(&self) -> usage::Scan {
+    fn scan(&self) -> usage::Scan {
         let rules = self.route.rules;
-        let output = read::dialect(rules.api).output;
+        let output = read::output(rules.api);
         usage::Scan::new(rules.usage, rules.failure_code, output)
     }
 
     /// `answered`, the model that a response says answered the request, as the request named it,
     /// if it is the name that the upstream takes for it, and else as it is.
-    pub(super) fn named<'a>(&'a self, answered: &'a str) -> &'a str {
+    fn named<'a>(&'a self, answered: &'a str) -> &'a str {
         let (model, upstream_name) = &self.model;
         // A harness compares the model that answered with the one it asked for, ASCII case
         // aside, and would take the upstream's name for it as another model.
@@ -496,7 +512,7 @@ impl Endpoint {
 
 impl Refusal {
     /// The refusal of a request to none of `routes`' endpoints, which names each.
-    pub(crate) fn unserved<'a>(path: &str, routes: impl Iterator<Item = &'a Route>) -> Self {
+    fn unserved<'a>(path: &str, routes: impl Iterator<Item = &'a Route>) -> Self {
         let mut targets: Vec<String> = Vec::new();
         for route in routes {
             // Several entries may be for one API.
@@ -515,10 +531,7 @@ impl Refusal {
     }
 
     /// The refusal of a request that names `named`, or no model, which none of `allowed` is.
-    pub(crate) fn unallowed<'a>(
-        named: Option<&str>,
-        allowed: impl Iterator<Item = &'a ModelName>,
-    ) -> Self {
+    fn unallowed<'a>(named: Option<&str>, allowed: impl Iterator<Item = &'a ModelName>) -> Self {
         let allowed: Vec<String> = allowed.map(|model| format!("`{model}`")).collect();
         let named = named.map_or("no model".to_owned(), |named| format!("`{}`", shown(named)));
         bad(format!(
@@ -527,7 +540,7 @@ impl Refusal {
         ))
     }
 
-    pub(crate) fn ended() -> Self {
+    fn ended() -> Self {
         // A 400, which a harness takes as final, where it would retry a 403. The message names
         // no cause, as the route knows no run.
         let message = "the model route has ended: make no more model requests";
@@ -536,7 +549,7 @@ impl Refusal {
 
     /// The refusal of a request once the model provider has refused the route's key, which ends
     /// the route.
-    pub(crate) fn key_refused() -> Self {
+    fn key_refused() -> Self {
         // A 400, as for the route's end, so that the harness ends its turn rather than try
         // again with the same key, which every later request would carry.
         let message = "the model provider refused the route's key, which ends the model route: \
@@ -545,7 +558,7 @@ impl Refusal {
     }
 
     /// The refusal of a request through `route`, whose `budget` is spent.
-    pub(crate) fn spent(budget: &ModelBudget, route: &Route) -> Self {
+    fn spent(budget: &ModelBudget, route: &Route) -> Self {
         let models: Vec<String> = route.models().map(|model| format!("`{model}`")).collect();
         // A 400, as for the route's end, which a harness takes as final.
         let message = format!(
@@ -558,7 +571,7 @@ impl Refusal {
 
     /// The refusal of a request that the model provider refused with a 403, which names
     /// `reason`, the provider's, unless it is empty.
-    pub(crate) fn forbidden(reason: &str) -> Self {
+    fn forbidden(reason: &str) -> Self {
         let reason = if reason.is_empty() {
             String::new()
         } else {
@@ -574,7 +587,7 @@ impl Refusal {
 
     /// How [`Refusal::answer`] answers its client, in place of the upstream's response to `closed`
     /// with the status `upstream_status`, if one came.
-    pub(crate) fn answered(
+    fn answered(
         &self,
         closed: &Closed<'_>,
         upstream_status: Option<u16>,
@@ -593,7 +606,7 @@ impl Refusal {
     }
 
     /// The answer for a request that never reached the upstream, barred for `bar`.
-    pub(crate) fn barred(&self, bar: Bar) -> Answer {
+    fn barred(&self, bar: Bar) -> Answer {
         Answer::Barred {
             bar,
             status: self.status.code(),
@@ -603,7 +616,7 @@ impl Refusal {
 
     /// Answers `request`, of `api`, with the refusal: its status, with `allow: POST` for a 405, and
     /// its [`body`](Refusal::body). Fails if `by`, a time on `clock`, passes first.
-    pub(crate) fn answer(
+    fn answer(
         self,
         api: Api,
         request: IncomingModelRequest,
@@ -621,7 +634,7 @@ impl Refusal {
     }
 
     /// The body that answers its client, of `api`: its message in a JSON error of `api`'s form.
-    pub(crate) fn body(&self, api: Api) -> String {
+    fn body(&self, api: Api) -> String {
         if api == Api::Messages {
             // As the Messages API's own errors are, of the types its documentation gives for
             // each status: https://platform.claude.com/docs/en/api/errors
@@ -683,7 +696,7 @@ impl Status {
     }
 }
 
-pub(super) fn refusal(status: Status, message: String) -> Refusal {
+fn refusal(status: Status, message: String) -> Refusal {
     Refusal { status, message }
 }
 

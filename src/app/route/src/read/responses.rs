@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use super::{Config, Dialect, Item, Streamed, config_of, joined, string, text};
 
-pub(super) const DIALECT: Dialect = Dialect {
+pub const DIALECT: Dialect = Dialect {
     output,
     item: |item| vec![entry(item)],
     // Its API marks no item for one request alone.

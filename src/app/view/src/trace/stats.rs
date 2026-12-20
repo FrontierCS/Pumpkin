@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use route::read::Item;
+use route::Item;
 use runtime::{TokenPrices, Tokens};
 use serde_json::{Map, Value, json};
 
@@ -22,7 +22,7 @@ const TOKENS: [&str; 5] = ["input", "cached", "cache_write", "output", "reasonin
 
 /// What the rows of `stats_json` group the steps by.
 #[derive(Clone, Copy)]
-pub(crate) enum By {
+pub enum By {
     Step,
     Turn,
     Thread,
@@ -65,13 +65,13 @@ struct Measured {
 }
 
 /// The time from `from` to `to`, or `None` if either is unknown or `to` is earlier.
-pub(super) fn span(from: Option<u64>, to: Option<u64>) -> Option<u64> {
+pub fn span(from: Option<u64>, to: Option<u64>) -> Option<u64> {
     to?.checked_sub(from?)
 }
 
 impl Trace {
     /// One row for each step, turn or thread of the trace, as columns, and the totals of all.
-    pub(super) fn stats_json(
+    pub fn stats_json(
         &self,
         exchanges: &Exchanges,
         prices: &BTreeMap<String, TokenPrices>,
@@ -213,7 +213,7 @@ impl Trace {
     }
 
     /// The row of step `index`, or `null` if the log has nothing of it.
-    pub(super) fn step_stats(
+    pub fn step_stats(
         &self,
         exchanges: &Exchanges,
         prices: &BTreeMap<String, TokenPrices>,
@@ -223,30 +223,6 @@ impl Trace {
             .map_or(Value::Null, |step| {
                 Value::Object(step_row(&step).into_iter().collect())
             })
-    }
-
-    /// For each thread of `threads`, the time from the first start to the last end of its steps.
-    pub(super) fn thread_spans(&self, exchanges: &Exchanges, threads: &BTreeSet<u64>) -> Value {
-        let mut bounds: BTreeMap<u64, (Option<u64>, Option<u64>)> = threads
-            .iter()
-            .map(|&thread| (thread, (None, None)))
-            .collect();
-        for step in &self.steps {
-            let Some((first, last)) = step.thread.and_then(|thread| bounds.get_mut(&thread)) else {
-                continue;
-            };
-            let Some(said) = exchanges.by_request.get(&step.request) else {
-                continue;
-            };
-            let start = said.started.and_then(|(_, ns)| ns);
-            let end = said.answered.as_ref().and_then(|(_, ns, _)| *ns);
-            *first = (*first).into_iter().chain(start).min();
-            *last = (*last).max(end);
-        }
-        let (threads, spans): (Vec<u64>, Vec<Option<u64>>) = (bounds.into_iter())
-            .map(|(thread, (first, last))| (thread, span(first, last)))
-            .unzip();
-        json!({ "thread": threads, "span_ns": spans })
     }
 }
 
@@ -284,7 +260,7 @@ fn rates(steps: &[&Measured]) -> Rates {
     reason = "a share: tokens past 2^52 are past any run"
 )]
 /// `part` of `whole`, or `None` if `whole` is zero.
-pub(super) fn share(part: u64, whole: u64) -> Option<f64> {
+pub fn share(part: u64, whole: u64) -> Option<f64> {
     (whole > 0).then(|| part as f64 / whole as f64)
 }
 
