@@ -95,8 +95,7 @@ if [ -e "$n.json" ]; then cat "$n.json"; else echo '{{}}'; fi
 
 #[expect(
     unsafe_code,
-    reason = "nextest runs each test in a process of its own, whose only other thread, libtest's \
-              main thread, waits for the test without reading the environment"
+    reason = "one test runs at a time, and libtest's main thread doesn't read the environment"
 )]
 fn on_path(dir: &Path) {
     let path = std::env::var_os("PATH").unwrap_or_default();
