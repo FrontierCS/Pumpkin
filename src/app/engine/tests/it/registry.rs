@@ -144,7 +144,7 @@ impl MockHttps {
                 let mut s = tls
                     .accept(tcp, Deadline::after(Duration::from_secs(10)))
                     .unwrap();
-                let seen = read_request(&mut BufReader::new(s.try_clone().unwrap()));
+                let seen = read_request(&mut BufReader::new(&s));
                 log.push(seen);
                 let head = format!(
                     "HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nConnection: close\r\n{hdrs}\r\n",

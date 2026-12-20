@@ -158,7 +158,7 @@ impl Stage {
         Self::try_from(name.to_ascii_lowercase())
     }
 
-    pub fn as_str(&self) -> &str {
+    fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -282,16 +282,16 @@ fn read(text: &str, named: &mut Named<'_>) -> Result<(), (usize, String)> {
     Ok(())
 }
 
-pub(crate) fn at_line(name: &str, index: usize, error: &str) -> String {
+fn at_line(name: &str, index: usize, error: &str) -> String {
     format!("{name}:{}: {error}", index + 1)
 }
 
-pub(crate) enum Line<'t> {
+enum Line<'t> {
     Leading(usize, &'t str),
     Instruction(usize, String),
 }
 
-pub(crate) fn lines(text: &str) -> Vec<Line<'_>> {
+fn lines(text: &str) -> Vec<Line<'_>> {
     let mut read = Vec::new();
     let mut started = false;
     let mut open: Option<(usize, String)> = None;
@@ -712,7 +712,7 @@ fn digest(text: &str) -> bool {
     })
 }
 
-pub(crate) fn name(word: &str) -> Result<(), String> {
+fn name(word: &str) -> Result<(), String> {
     plain(word)?;
     if word.contains('$') {
         return Err(format!(

@@ -17,13 +17,13 @@ mod policy;
 mod simulate;
 
 /// The AWS partition, such as `aws`.
-pub(crate) const PARTITION: Placeholder = Placeholder::new("partition");
+const PARTITION: Placeholder = Placeholder::new("partition");
 
 /// The AWS region of the deployment.
-pub(crate) const REGION: Placeholder = Placeholder::new("region");
+const REGION: Placeholder = Placeholder::new("region");
 
 /// The ID of the deployment's account.
-pub(crate) const ACCOUNT: Placeholder = Placeholder::new("account");
+const ACCOUNT: Placeholder = Placeholder::new("account");
 
 /// A string that a deployment fills in, named `name`.
 #[derive(Debug)]
@@ -208,7 +208,7 @@ impl Call {
         Self { also, ..self }
     }
 
-    pub(crate) fn command(&self) -> [&'static str; 2] {
+    pub fn command(&self) -> [&'static str; 2] {
         self.command
     }
 

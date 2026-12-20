@@ -298,11 +298,10 @@ pub enum Bound {
 #[derive(Debug)]
 pub struct Cli {
     region: Region,
-    version: String,
 }
 
 impl Cli {
-    /// The command line, run in `region`, with the version `aws --version` printed.
+    /// The command line, run in `region`, once `aws --version` succeeds.
     pub fn connect(region: Region) -> Result<Self, String> {
         Self::connect_bounded(region, Bound::Call)
     }
@@ -310,7 +309,7 @@ impl Cli {
     /// As [`connect`](Self::connect), killing `aws --version` at `bound`.
     pub fn connect_bounded(region: Region, bound: Bound) -> Result<Self, String> {
         let how = bounded(bound).named("aws --version");
-        let output = process::run(aws().arg("--version"), how).map_err(|failure| {
+        process::run(aws().arg("--version"), how).map_err(|failure| {
             match failure {
                 // Version 1, which some package managers install, takes none of the options that
                 // every other command gives, such as `--no-cli-pager`.
@@ -325,13 +324,7 @@ impl Cli {
             }
             .to_string()
         })?;
-        let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        Ok(Self { region, version })
-    }
-
-    /// What `aws --version` printed, such as `aws-cli/2.38.1 Python/3.14.6 Linux/…`.
-    pub fn version(&self) -> &str {
-        &self.version
+        Ok(Self { region })
     }
 
     /// Runs `call` with `args`, its options, killed at `bound`, and parses the JSON it prints.

@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use simple_dns::rdata::{CNAME, RData};
 use simple_dns::{CLASS, Name, Packet, PacketFlag, RCODE, ResourceRecord, TYPE};
-use stdx::net::dns::{Lookup, Query, Resolver};
-use stdx::net::wait_readable;
-use stdx::reactor::Interest;
+
+use super::{Lookup, Query, configured};
+use crate::net::wait_readable;
+use crate::reactor::Interest;
 
 const NOW: Duration = Duration::from_secs(13);
 const BY: Duration = Duration::from_secs(60);
@@ -17,9 +18,9 @@ const V6: Ipv6Addr = Ipv6Addr::LOCALHOST;
 
 #[test]
 fn literals_and_hosts_need_no_nameserver() {
-    let resolver = Resolver::new(
+    let resolver = configured(
         "::1 alias Models.Example # ignore\n192.0.2.12 alias localhost\n",
-        &[],
+        [].into_iter(),
     );
     for (name, addresses) in [
         (
@@ -43,9 +44,8 @@ fn literals_and_hosts_need_no_nameserver() {
     );
 }
 
-#[expect(clippy::panic, reason = "a test helper fails the test that calls it")]
 fn start(servers: &[SocketAddr], by: Duration) -> Query {
-    let resolver = Resolver::new("", servers);
+    let resolver = configured("", servers.iter().copied());
     let Lookup::Pending(query) = resolver.start(HOST, 443, NOW, by).unwrap() else {
         panic!("expected a network query")
     };
@@ -263,7 +263,7 @@ fn a_long_address_list_cannot_hide_the_other_family() {
         writeln!(hosts, "192.0.2.{n} mixed").unwrap();
     }
     hosts.push_str("2001:db8::1 mixed\n2001:db8::2 mixed\n");
-    let resolver = Resolver::new(&hosts, &[]);
+    let resolver = configured(&hosts, [].into_iter());
     let Lookup::Ready(addresses) = resolver.start("mixed", 443, NOW, BY).unwrap() else {
         panic!("a hosts entry must be immediately available")
     };

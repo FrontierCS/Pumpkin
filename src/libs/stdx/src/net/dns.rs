@@ -65,11 +65,6 @@ impl Resolver {
         Ok(configured(&read("/etc/hosts")?, servers))
     }
 
-    /// Use a supplied hosts file and recursive servers, in preference order.
-    pub fn new(hosts: &str, servers: &[SocketAddr]) -> Self {
-        configured(hosts, servers.iter().copied())
-    }
-
     /// IP literals and hosts entries resolve without a socket. All times are absolute
     /// readings of the caller's monotonic clock.
     pub fn start(&self, host: &str, port: u16, now: Duration, by: Duration) -> io::Result<Lookup> {
@@ -238,3 +233,6 @@ impl Query {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests;

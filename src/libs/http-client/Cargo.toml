@@ -4,7 +4,6 @@ description = "Makes HTTP/1.1 requests on a connection that its caller owns."
 edition.workspace = true
 
 [lib]
-test = false
 doctest = false
 
 [dependencies]

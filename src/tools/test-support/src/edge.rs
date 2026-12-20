@@ -181,15 +181,13 @@ fn relay(stream: TcpStream, target: SocketAddr) {
     let Ok(sandbox) = TcpStream::connect(target) else {
         return;
     };
-    let (Ok(from_sandbox), Ok(to_gateway)) = (sandbox.try_clone(), secured.try_clone()) else {
-        return;
-    };
-    let up = thread::spawn(move || {
-        let _ = io::copy(&mut &secured, &mut &sandbox);
-        let _ = sandbox.shutdown(Shutdown::Write);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = io::copy(&mut &secured, &mut &sandbox);
+            let _ = sandbox.shutdown(Shutdown::Write);
+        });
+        let _ = io::copy(&mut &sandbox, &mut &secured);
+        let _ = secured.shutdown();
+        let _ = sandbox.shutdown(Shutdown::Both);
     });
-    let _ = io::copy(&mut &from_sandbox, &mut &to_gateway);
-    let _ = to_gateway.shutdown();
-    let _ = from_sandbox.shutdown(Shutdown::Both);
-    let _ = up.join();
 }

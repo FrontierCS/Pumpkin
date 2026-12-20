@@ -1,18 +1,6 @@
-//! A [`Transport`] lets one event loop drive TCP and TLS directly.
-//!
-//! TLS 1.3 below a session whose connection crosses the Internet: a [`Client`]'s end, which
-//! trusts a server only by its certificate, checked against the roots it trusts and the name it
-//! dialed, and a [`Server`]'s, which shows its certificate chain. A client may also run TLS within
-//! another connection's [`Stream`], to a server that the stream's far end carries it to
-//! ([`Client::connect_within`]).
-//!
-//! Each end hands its session a [`Stream`]: a Unix socket of its own, whose other end a relay
-//! thread carries to and from the TLS connection, so the session reads, writes, times out and
-//! shuts down as on any socket, from as many threads as it likes, and the relay never waits on
-//! one way while the other has bytes to move. The session's end of its socket closes the TLS
-//! connection, with TLS's `close_notify`, and the connection below it; the peer's
-//! `close_notify` ends the session's reads, and any other end of the connection below, or a break
-//! in its TLS, fails them, saying why ([`Stream`]).
+//! [`Stream`] gives each session a socket backed by a TLS relay. A peer's
+//! `close_notify` ends reads cleanly. A broken connection fails them.
+//! Use [`streams`] to drive connections from a readiness loop.
 
 use std::io::{self, IoSlice, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -34,7 +22,7 @@ use stdx::Deadline;
 
 pub mod streams;
 mod transport;
-pub use transport::Transport;
+use transport::Transport;
 
 /// The most bytes the relay reads from the session's socket at once: a TLS record's most
 /// plaintext.
@@ -219,28 +207,18 @@ fn tls(error: &rustls::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("TLS failed: {error}"))
 }
 
-/// The session's end of a TLS connection, a Unix socket, read and written as one.
-///
-/// A read that would give the socket's end fails instead, with why, once the TLS connection has
-/// ended other than by the peer's `close_notify`. Its clones share the socket and that reason.
+/// A session can read and write concurrently through shared references.
+/// Reads report a broken TLS connection as an error, reserving EOF for a clean shutdown.
 #[derive(Debug)]
 pub struct Stream {
     socket: UnixStream,
-    /// Why the TLS connection ended, set before the relay ends the socket, unset if by the
-    /// peer's `close_notify`. Shared with the relay's thread, which sets it.
+    // Publish the error before closing the relay's socket so a reader can distinguish
+    // a truncated stream from an orderly TLS shutdown.
     ended: Arc<OnceLock<(io::ErrorKind, String)>>,
 }
 
 impl Stream {
-    pub fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            socket: self.socket.try_clone()?,
-            ended: Arc::clone(&self.ended),
-        })
-    }
-
-    /// Ends the session's stream both ways, for every clone, which closes the TLS connection, as
-    /// the [crate doc](crate) says.
+    /// Shuts down both directions and tells the relay to close the TLS connection.
     pub fn shutdown(&self) -> io::Result<()> {
         self.socket.shutdown(Shutdown::Both)
     }

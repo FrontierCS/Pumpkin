@@ -62,12 +62,9 @@ pub struct Imds {
 impl Imds {
     /// Client for this EC2 instance's link-local metadata endpoint.
     pub fn ec2() -> Self {
-        Self::at(BASE)
-    }
-
-    /// Client targeting a custom metadata root URL.
-    pub fn at(base: impl Into<String>) -> Self {
-        Self { base: base.into() }
+        Self {
+            base: BASE.to_owned(),
+        }
     }
 
     /// Private IPv4 address of the instance.
@@ -133,3 +130,6 @@ fn failed(url: &Uri, error: impl Display) -> String {
         "{url}: {error}: expected the instance metadata service to answer, as on an EC2 instance"
     )
 }
+
+#[cfg(test)]
+mod tests;

@@ -7,7 +7,7 @@ use rustix::rand::{GetRandomFlags, getrandom};
 use super::Questions;
 use crate::reactor::Interest;
 
-pub(super) fn ids() -> io::Result<[u16; 2]> {
+pub fn ids() -> io::Result<[u16; 2]> {
     let mut bytes = [0; 4];
     if getrandom(&mut bytes, GetRandomFlags::NONBLOCK)? != bytes.len() {
         return Err(ErrorKind::UnexpectedEof.into());
@@ -18,7 +18,7 @@ pub(super) fn ids() -> io::Result<[u16; 2]> {
     Ok([first, if second == first { !first } else { second }])
 }
 
-pub(super) struct Transport {
+pub struct Transport {
     socket: Socket,
     sent: usize,
     buffer: Vec<u8>,
@@ -40,7 +40,7 @@ impl AsFd for Transport {
 }
 
 impl Transport {
-    pub(super) fn udp(server: SocketAddr) -> io::Result<Self> {
+    pub fn udp(server: SocketAddr) -> io::Result<Self> {
         let socket = if server.is_ipv4() {
             UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?
         } else {
@@ -58,7 +58,7 @@ impl Transport {
         })
     }
 
-    pub(super) fn tcp(&self) -> io::Result<Self> {
+    pub fn tcp(&self) -> io::Result<Self> {
         let Socket::Datagram(udp) = &self.socket else {
             return Err(ErrorKind::InvalidData.into());
         };
@@ -71,7 +71,7 @@ impl Transport {
         })
     }
 
-    pub(super) fn interest(&self) -> Interest {
+    pub fn interest(&self) -> Interest {
         if self.sent < 2 {
             Interest::Write
         } else {
@@ -79,7 +79,7 @@ impl Transport {
         }
     }
 
-    pub(super) fn exchange(&mut self, questions: &Questions) -> io::Result<Option<&[u8]>> {
+    pub fn exchange(&mut self, questions: &Questions) -> io::Result<Option<&[u8]>> {
         if let Some(packet) = questions.requests.get(self.sent) {
             match &mut self.socket {
                 Socket::Datagram(socket) => {

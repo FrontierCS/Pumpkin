@@ -23,9 +23,6 @@ use stdx::Deadline;
 use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
 use stdx::terminal::{Relay, Text};
 
-#[path = "it/dns.rs"]
-mod dns;
-
 /// How long a stand-in that hangs first runs before its bound, which [`check`] doubles until the
 /// stand-in has started its process by then.
 // The floor: the doubling finds the bound by which `sh` starts on this machine.
@@ -881,13 +878,11 @@ fn escapes_text_for_a_terminal() {
     let quoted = "a\u{1b}]0;title\u{7}\r\u{202e}b\nc\td\u{9b}1m\u{7f}";
     // Text that code styled, beside a screen cleared and a style that its end cuts.
     let styled = "\u{1b}[1;31merror:\u{1b}[0m \u{1b}[2J\u{1b}[31";
-    let message = Text::escaped("failed:\n  as indented\npumpkin: forged\n\nlast\n");
     let shown = [
         Text::escaped(quoted),
         Text::escaped("a line that ends with CRLF\r\nand one that returns\r"),
         Text::line(quoted),
         Text::styled(styled),
-        Text::said("pumpkin", &message),
     ];
     let shown: Vec<String> = (shown.iter())
         .map(|text| format!("{:?}", text.as_str()))
@@ -896,8 +891,7 @@ fn escapes_text_for_a_terminal() {
         "a\\u{1b}]0;title\\u{7}\\r\\u{202e}b\nc\td\\u{9b}1m\\u{7f}"
         "a line that ends with CRLF\r\nand one that returns\\r"
         "a\\u{1b}]0;title\\u{7}\\r\\u{202e}b\\nc\td\\u{9b}1m\\u{7f}"
-        "\u{1b}[1;31merror:\u{1b}[0m \\u{1b}[2J\\u{1b}[31"
-        "pumpkin: failed:\n    as indented\n  pumpkin: forged\n\n  last\n""#]]
+        "\u{1b}[1;31merror:\u{1b}[0m \\u{1b}[2J\\u{1b}[31""#]]
     .assert_eq(&shown.join("\n"));
 }
 

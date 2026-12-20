@@ -59,13 +59,9 @@ impl Text {
         Self(shown)
     }
 
-    /// `message` after `<prefix>: `, each later line indented by two spaces, so that only the first
-    /// reads as `prefix`'s. One newline ends it, in place of any it ends with.
-    // journalctl indents each later line of a message beneath its prefix, and Git writes each line
-    // of a remote's text after `remote: `:
-    // https://github.com/systemd/systemd/blob/ca78951bd398e191ebc4550710e33ef34190514e/src/shared/logs-show.c#L242
-    // https://github.com/git/git/blob/fb255012acbcbe81189cb8014da0280b09c66ecc/sideband.c#L300-L320
-    pub fn said(prefix: &str, message: &Self) -> Self {
+    // An untrusted message may contain lines that look like new diagnostics.
+    // Indent continuations so only the real prefix can start in column one.
+    fn said(prefix: &str, message: &Self) -> Self {
         let mut said = format!("{prefix}: ");
         let lines = message.0.trim_end_matches('\n').split('\n');
         for (index, line) in lines.enumerate() {
@@ -92,7 +88,7 @@ impl fmt::Display for Text {
     }
 }
 
-/// Writes `message` to the standard error as `prefix` says it, as [`Text::said`] lays it out.
+/// Write a diagnostic to stderr, indenting continuation lines.
 pub fn say(prefix: &str, message: &Text) -> io::Result<()> {
     show(&Text::said(prefix, message))
 }
@@ -209,5 +205,19 @@ fn style_len(text: &str) -> usize {
         "\u{1b}[".len() + digits + 1
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Text;
+
+    #[test]
+    fn continuation_lines_cannot_impersonate_a_new_diagnostic() {
+        let message = Text::escaped("failed:\n  as indented\npumpkin: forged\n\nlast\n");
+        assert_eq!(
+            Text::said("pumpkin", &message).as_str(),
+            "pumpkin: failed:\n    as indented\n  pumpkin: forged\n\n  last\n"
+        );
     }
 }
