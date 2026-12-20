@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use prost::Message;
 
-pub(crate) const TYPE_URL_OCI_SPEC: &str = "types.containerd.io/opencontainers/runtime-spec/1/Spec";
+pub const TYPE_URL_OCI_SPEC: &str = "types.containerd.io/opencontainers/runtime-spec/1/Spec";
 pub const TYPE_URL_OCI_REGISTRY: &str = "containerd.types.transfer.OCIRegistry";
 pub const TYPE_URL_IMAGE_STORE: &str = "containerd.types.transfer.ImageStore";
 pub const TYPE_URL_STREAM_INIT: &str = "containerd.services.streaming.v1.StreamInit";

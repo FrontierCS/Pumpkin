@@ -4,7 +4,6 @@ description = "Runs sandboxes as containers on local containerd."
 edition.workspace = true
 
 [lib]
-test = false
 doctest = false
 
 [dependencies]
@@ -18,7 +17,6 @@ serde_json.workspace = true
 sha2.workspace = true
 stdx.workspace = true
 tls.workspace = true
-workspace.workspace = true
 
 [dev-dependencies]
 carrier.workspace = true

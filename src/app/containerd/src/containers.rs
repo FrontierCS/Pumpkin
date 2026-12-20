@@ -220,11 +220,7 @@ fn remove_snapshot(
     }
 }
 
-pub(crate) fn create_and_start(
-    socket: &Path,
-    namespace: &str,
-    config: &RunConfig,
-) -> Result<(), String> {
+pub fn create_and_start(socket: &Path, namespace: &str, config: &RunConfig) -> Result<(), String> {
     if config.id.is_empty() {
         return Err("the container ID is empty: name a unique container ID".to_owned());
     }
@@ -380,7 +376,7 @@ fn rollback(socket: &Path, namespace: &str, id: &str, message: String) -> String
 /// [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986.html#section-2.3) unreserved characters so
 /// `url.Parse` in `containerd-shim-runc-v2` recovers the exact filesystem path:
 /// <https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/cmd/containerd-shim-runc-v2/process/io.go#L110-L122>.
-pub fn file_stdio_uri(path: &AbsolutePath) -> String {
+fn file_stdio_uri(path: &AbsolutePath) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let utf8 = path.as_str();
     let mut uri = String::with_capacity("file://".len() + utf8.len());
@@ -397,7 +393,7 @@ pub fn file_stdio_uri(path: &AbsolutePath) -> String {
     uri
 }
 
-pub(crate) fn remove_checked(
+pub fn remove_checked(
     socket: &Path,
     namespace: &str,
     id: &str,
@@ -450,7 +446,7 @@ pub(crate) fn remove_checked(
     )
 }
 
-pub(crate) fn list_containers(
+pub fn list_containers(
     socket: &Path,
     namespace: &str,
     filter: &str,
@@ -481,11 +477,7 @@ pub(crate) fn list_containers(
         .collect())
 }
 
-pub(crate) fn task_status(
-    socket: &Path,
-    namespace: &str,
-    id: &str,
-) -> Result<Option<TaskStatus>, String> {
+pub fn task_status(socket: &Path, namespace: &str, id: &str) -> Result<Option<TaskStatus>, String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("inspecting task `{id}`"), &status))?;
@@ -517,7 +509,7 @@ fn task_status_on(
     }))
 }
 
-pub(crate) fn wait_task(
+pub fn wait_task(
     socket: &Path,
     namespace: &str,
     id: &str,
@@ -539,7 +531,7 @@ pub(crate) fn wait_task(
     Ok(response.exit_status)
 }
 
-pub(crate) fn kill_and_remove(socket: &Path, namespace: &str, id: &str) -> Result<(), String> {
+pub fn kill_and_remove(socket: &Path, namespace: &str, id: &str) -> Result<(), String> {
     let deadline = Deadline::after(REMOVE_TIMEOUT);
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("inspecting task `{id}`"), &status))?;
@@ -653,5 +645,58 @@ fn delete_container(session: &mut Session<'_>, id: &str, deadline: Deadline) -> 
             &format!("deleting container `{id}`"),
             &status,
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use schema::ir::AbsolutePath;
+
+    use super::file_stdio_uri;
+
+    fn percent_decode(input: &str) -> Result<String, String> {
+        let bytes = input.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let (Some(&b1), Some(&b2)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                    return Err(format!("truncated percent escape in {input}"));
+                };
+                let hi = char::from(b1)
+                    .to_digit(16)
+                    .ok_or_else(|| format!("invalid hex digit {b1} in {input}"))?;
+                let lo = char::from(b2)
+                    .to_digit(16)
+                    .ok_or_else(|| format!("invalid hex digit {b2} in {input}"))?;
+                let decoded = u8::try_from((hi << 4) | lo).map_err(|err| err.to_string())?;
+                out.push(decoded);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn file_stdio_uri_encodes_uri_unsafe_path_bytes() {
+        let plain = AbsolutePath::from_static("/run/pumpkin/logs/run-1.box_0~a.log");
+        assert_eq!(file_stdio_uri(&plain), format!("file://{plain}"));
+
+        let tricky = "/tmp/dir #1/query?a=1&b=2/100% done/caf\u{00e9}\tline.log";
+        let uri = file_stdio_uri(&AbsolutePath::try_from(tricky.to_owned()).unwrap());
+        let encoded_path = uri.strip_prefix("file://").unwrap();
+        assert!(!encoded_path.contains('#'), "unescaped `#` in {uri}");
+        assert!(!encoded_path.contains('?'), "unescaped `?` in {uri}");
+        assert!(!encoded_path.contains(' '), "unescaped space in {uri}");
+        assert!(!encoded_path.contains('\t'), "unescaped tab in {uri}");
+        assert!(encoded_path.is_ascii(), "non-ASCII byte in {uri}");
+        assert_eq!(
+            uri,
+            "file:///tmp/dir%20%231/query%3Fa%3D1%26b%3D2/100%25%20done/caf%C3%A9%09line.log"
+        );
+        assert_eq!(percent_decode(encoded_path).unwrap(), tricky);
     }
 }

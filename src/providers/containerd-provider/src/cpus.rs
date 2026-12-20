@@ -35,7 +35,7 @@ const CPUINFO: &str = "/proc/cpuinfo";
 /// Linux CPU list syntax (e.g. `0-3,8`); non-empty when deserialized.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
-pub(crate) struct CpuList(BTreeSet<u32>);
+pub struct CpuList(BTreeSet<u32>);
 
 impl TryFrom<String> for CpuList {
     type Error = String;
@@ -98,14 +98,14 @@ impl fmt::Display for CpuList {
 }
 
 #[derive(Debug)]
-pub(crate) struct Cpus {
+pub struct Cpus {
     cores: Vec<Vec<u32>>,
     cpu_millis: NonZeroU64,
     ledger: PathBuf,
 }
 
 impl Cpus {
-    pub(crate) fn of_machine(ledger: &str) -> Result<Self, String> {
+    pub fn of_machine(ledger: &str) -> Result<Self, String> {
         let read = |path: &Path| {
             let list = fs::read_to_string(path).context(path.display())?;
             CpuList::parse(&list).context(path.display())
@@ -133,12 +133,12 @@ impl Cpus {
         })
     }
 
-    pub(crate) fn cpu_millis(&self) -> NonZeroU64 {
+    pub fn cpu_millis(&self) -> NonZeroU64 {
         self.cpu_millis
     }
 }
 
-pub(crate) fn flags() -> Result<BTreeSet<CpuFlag>, String> {
+pub fn flags() -> Result<BTreeSet<CpuFlag>, String> {
     let text = fs::read_to_string(CPUINFO).context(CPUINFO)?;
     let lines = text.lines().filter_map(|line| line.split_once(':'));
     let listed = lines.filter(|(key, _)| key.trim_end() == "flags");
@@ -201,11 +201,14 @@ struct EntryJson {
     roles: BTreeMap<String, CpuList>,
 }
 
-/// Returns peak whole cores needed by `phases`, failing if they exceed host capacity.
-pub(crate) fn fits(cpus: &Cpus, phases: &[Vec<Role>]) -> Result<usize, String> {
-    let all: Vec<&Vec<u32>> = cpus.cores.iter().collect();
-    let Some((_, needed)) = lay_out(&all, phases) else {
-        let cpus_count: usize = cpus.cores.iter().map(Vec::len).sum();
+pub fn fits(cpus: &Cpus, phases: &[Vec<Role>]) -> Result<(), String> {
+    let all: Vec<_> = cpus.cores.iter().collect();
+    peak_cores(&all, phases).map(|_| ())
+}
+
+fn peak_cores(all: &[&Vec<u32>], phases: &[Vec<Role>]) -> Result<usize, String> {
+    let Some((_, needed)) = lay_out(all, phases) else {
+        let cpus_count: usize = all.iter().map(|core| core.len()).sum();
         return Err(format!(
             "the roles that run at once need more whole cores than the {} that sandboxes get, \
              {cpus_count} CPUs in all, as each sandbox holds whole cores for its CPUs ({}): \
@@ -217,14 +220,10 @@ pub(crate) fn fits(cpus: &Cpus, phases: &[Vec<Role>]) -> Result<usize, String> {
     Ok(needed)
 }
 
-pub(crate) fn reserve(
-    cpus: &Cpus,
-    run: &RunTag,
-    phases: &[Vec<Role>],
-) -> Result<Reservation, String> {
+pub fn reserve(cpus: &Cpus, run: &RunTag, phases: &[Vec<Role>]) -> Result<Reservation, String> {
     // Check total machine capacity before contention so impossible runs report a clear error.
-    let needed = fits(cpus, phases)?;
-    let all: Vec<&Vec<u32>> = cpus.cores.iter().collect();
+    let all: Vec<_> = cpus.cores.iter().collect();
+    let needed = peak_cores(&all, phases)?;
     let count = all.len();
     let ledger = open_ledger(&cpus.ledger)?;
     let held = held(&ledger)?;
@@ -275,12 +274,7 @@ fn needs(phases: &[Vec<Role>]) -> String {
     needs.join(", ")
 }
 
-pub(crate) fn share(
-    cpus: &Cpus,
-    run: &RunTag,
-    role: &Name,
-    instance: u32,
-) -> Result<CpuList, String> {
+pub fn share(cpus: &Cpus, run: &RunTag, role: &Name, instance: u32) -> Result<CpuList, String> {
     let path = entry_path(&cpus.ledger, run);
     let text = fs::read_to_string(&path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => format!(

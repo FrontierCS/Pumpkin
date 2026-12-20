@@ -1160,7 +1160,7 @@ fn ensure_busybox() {
             "--platform",
             "linux/amd64",
             "--snapshotter",
-            containerd::SNAPSHOTTER,
+            "overlayfs",
             test_support::BUSYBOX_IMAGE,
         ])
         .output()

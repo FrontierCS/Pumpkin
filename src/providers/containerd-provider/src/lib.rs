@@ -6,7 +6,7 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use assets::AssetCache;
+use assets::AssetCache;
 use containerd::{
     BindMount, Client, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, ImageInfo, NetworkMode,
     Platform, RunConfig, TaskState, Version, check_cgroup_v2, check_seccomp,
@@ -22,7 +22,6 @@ use schema::workflow::{Class, Offers, StartupSeconds};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
-use workspace::Workspace;
 
 use crate::cpus::Cpus;
 
@@ -65,8 +64,7 @@ pub struct Containerd {
 }
 
 impl Containerd {
-    pub fn connect(client: Arc<Client>, workspace: &Workspace) -> Result<Self, String> {
-        let dir = workspace.provider("containerd");
+    pub fn connect(client: Arc<Client>, dir: &Path) -> Result<Self, String> {
         let assets = AssetCache::new(&dir.join("assets"));
         let logs_dir = dir.join("logs");
         check_cgroup_v2(true)?;
@@ -128,7 +126,7 @@ impl Provider for Containerd {
     }
 
     fn fits(&self, phases: &[Vec<Role>]) -> Result<(), String> {
-        cpus::fits(&self.cpus, phases).map(|_| ())
+        cpus::fits(&self.cpus, phases)
     }
 
     fn publish_image(

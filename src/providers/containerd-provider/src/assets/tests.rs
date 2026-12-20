@@ -11,13 +11,14 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::{fs, thread};
 
-use containerd_provider::AssetCache;
 use expect_test::{Expect, expect};
 use provider::{AssetDigest, Assets as _, PublishError, PublishedAsset, RunTag};
 use schema::ir::{AssetFiles, AssetPath, Sha256Digest};
 use serde_json::json;
 use test_support::asset::{B, CONFIG, SHARD};
 use test_support::{TestDir, edge, http};
+
+use super::AssetCache;
 
 /// Any digest, as the cache only names an entry by it.
 const DIGEST: &str = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
@@ -63,7 +64,10 @@ fn publish(
     files: &AssetFiles,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PublishedAsset, PublishError> {
-    let cache = AssetCache::trusting(dir, edge::root()).unwrap();
+    let cache = AssetCache {
+        dir: dir.to_owned(),
+        tls: tls::Client::trusting(&edge::root()).unwrap(),
+    };
     let run = RunTag::try_from("run-1".to_owned()).unwrap();
     cache.publish_asset(&run, &digest(), files, cancelled)
 }

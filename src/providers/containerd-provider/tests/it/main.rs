@@ -9,8 +9,6 @@
 )]
 #![expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 
-mod assets;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::unix::fs::PermissionsExt;
@@ -49,7 +47,6 @@ use stdx::time::{Clock as _, Machine};
 use stdx::{Context, Deadline};
 use test_support::suite::{Locals, Subject, asked, from_now, ids, reserve_with_room, suite_role};
 use test_support::{BUSYBOX, CTL, TestDir, ctr, hung};
-use workspace::Workspace;
 
 const ROLES: [&str; 8] = [
     "confined", "first", "leaver", "model", "ops", "refused", "stand-in", "turns",
@@ -232,12 +229,12 @@ fn connected() -> &'static Result<Containerd, String> {
     static PROVIDER: OnceLock<Result<Containerd, String>> = OnceLock::new();
     PROVIDER.get_or_init(|| {
         let client = reached().as_ref().map_err(String::clone)?.clone();
-        Containerd::connect(client, &workspace())
+        Containerd::connect(client, &provider_dir())
     })
 }
 
-fn workspace() -> Workspace {
-    Workspace::at(Path::new(env!("CARGO_TARGET_TMPDIR")).join("containerd/.pumpkin"))
+fn provider_dir() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("containerd/.pumpkin/containerd")
 }
 
 fn buildkit_dir() -> PathBuf {
@@ -634,7 +631,7 @@ fn cpus() {
             ));
             let socket = test_support::containerd_socket();
             let elsewhere = Client::connect(&socket, "pumpkin-elsewhere").unwrap();
-            let elsewhere = Containerd::connect(Arc::new(elsewhere), &workspace()).unwrap();
+            let elsewhere = Containerd::connect(Arc::new(elsewhere), &provider_dir()).unwrap();
             let elsewhere = elsewhere.reserve(&wide, &past);
             lines.push(format!(
                 "the same in another namespace: refused: {}",
@@ -705,7 +702,7 @@ impl Subject for Platform {
     fn connect(&self) -> Result<Box<dyn Provider + '_>, String> {
         Ok(Box::new(Containerd::connect(
             client().clone(),
-            &workspace(),
+            &provider_dir(),
         )?))
     }
 

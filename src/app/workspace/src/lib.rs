@@ -59,10 +59,6 @@ pub fn home(instead: &str) -> Result<PathBuf, String> {
 }
 
 impl Workspace {
-    pub fn at(dir: PathBuf) -> Self {
-        Self(dir)
-    }
-
     pub fn find() -> Result<Self, String> {
         if let Some(dir) = env::var_os("PUMPKIN_WORKSPACE") {
             let dir = PathBuf::from(dir);

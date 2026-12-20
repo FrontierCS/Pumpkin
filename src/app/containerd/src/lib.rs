@@ -8,34 +8,27 @@ use std::{fmt, fs};
 
 use proto::{Empty, ServerResponse, VersionResponse};
 use stdx::Deadline;
-pub use transport::CALL_TIMEOUT;
-use transport::{Session, format_status, parse_namespace};
+use transport::{Session, format_status};
 
 mod containers;
 mod h2;
 mod hpack;
 mod images;
-pub mod proto;
+mod proto;
 mod seccomp;
 mod spec;
 mod transport;
 
-pub use containers::{ContainerSummary, RunConfig, TaskState, TaskStatus, file_stdio_uri};
-pub use hpack::format_grpc_timeout;
-pub use images::{ImageInfo, ListedImage, MANIFEST_MEDIA_TYPES, PullAuth, chain_id};
+pub use containers::{ContainerSummary, RunConfig, TaskState, TaskStatus};
+pub use images::{ImageInfo, ListedImage, PullAuth};
 pub use spec::{
-    BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode, PUMPKIN_TMPFS_BYTES,
-    READ_ONLY_TMP, build_oci_spec_json,
+    BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode, READ_ONLY_TMP,
 };
+pub use transport::{CALL_TIMEOUT, parse_namespace};
 
 pub const DEFAULT_SOCKET: &str = "/run/containerd/containerd.sock";
-pub const DEFAULT_NAMESPACE: &str = "pumpkin";
-pub const SNAPSHOTTER: &str = "overlayfs";
-pub(crate) const RUNTIME: &str = "io.containerd.runc.v2";
-
-pub fn validate_namespace(namespace: &str) -> Result<(), String> {
-    parse_namespace(namespace).map(|_| ())
-}
+const SNAPSHOTTER: &str = "overlayfs";
+const RUNTIME: &str = "io.containerd.runc.v2";
 
 const PATH_VERSION: &str = "/containerd.services.version.v1.Version/Version";
 const PATH_SERVER: &str = "/containerd.services.introspection.v1.Introspection/Server";
@@ -222,8 +215,7 @@ pub fn check_cgroup_v2(require_cpuset: bool) -> Result<(), String> {
     check_cgroup_v2_in(Path::new(CGROUP_ROOT), &self_cgroup, require_cpuset)
 }
 
-/// Path-injected [`check_cgroup_v2`] for tests.
-pub fn check_cgroup_v2_in(
+fn check_cgroup_v2_in(
     cgroup_root: &Path,
     self_cgroup_text: &str,
     require_cpuset: bool,
@@ -291,8 +283,7 @@ pub fn check_seccomp() -> Result<(), String> {
     check_seccomp_in(&status)
 }
 
-/// Input-injected [`check_seccomp`] for tests.
-pub fn check_seccomp_in(proc_status: &str) -> Result<(), String> {
+fn check_seccomp_in(proc_status: &str) -> Result<(), String> {
     let has_seccomp = proc_status.lines().any(|line| {
         line.strip_prefix("Seccomp:")
             .is_some_and(|rest| !rest.trim().is_empty())
@@ -306,3 +297,6 @@ pub fn check_seccomp_in(proc_status: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
