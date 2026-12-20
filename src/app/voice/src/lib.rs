@@ -18,7 +18,7 @@ pub use exit::Exit;
 
 /// Whether the standard output is styled, and how many columns a line there may take.
 ///
-/// It is styled as anstream decides it for clap's help. A line may take as many columns as
+/// It is styled as anstream decides it. A line may take as many columns as
 /// `COLUMNS` says, else as many as its terminal has, else no bound.
 // `COLUMNS` comes first, as POSIX has it override the terminal's width, and as git reads it:
 // https://github.com/git/git/blob/73876f4861cd3d187a4682290ab75c9dccadbc56/pager.c#L158-L187

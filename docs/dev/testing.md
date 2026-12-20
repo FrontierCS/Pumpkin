@@ -8,8 +8,8 @@ Test behavior a caller relies on through its public interface, from the package'
 
 Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. `cargo xtask update snapshots --package <crate> [filter]` rewrites each snapshot that differs. Inspect the diff afterward. A snapshot takes one of three forms:
 
-- An inline expectation, `expect![[...]]`, sits in the test's source. For example, `cargo xtask update snapshots --package schema whole_mib_memory` updates the memory-limit errors.
-- CLI help snapshots are SVG files in `src/app/pumpkin/tests/it/help/`, which `cargo xtask update snapshots --package pumpkin help::` rewrites. When one differs, the test fails with that file and the command that updates it.
+- An inline expectation, `expect![[...]]`, sits in the test's source. For example, `cargo xtask update snapshots --package schema whole_mib_memory` updates the memory-limit errors, and `--package pumpkin help::` updates each command's help.
+- Styled terminal output is an SVG file in `src/app/pumpkin/tests/it/ls/` or `run/`, which `cargo xtask update snapshots --package pumpkin ls::` rewrites. When one differs, the test fails with that file and the command that updates it.
 - A `snapshot` block holds a test's expected output directly in a guide. To find the test, search for the block's name, as in `git grep --line-number '"hello-summary"'`. When the output differs, the failing test prints the command that updates the block. For example, `cargo xtask update snapshots --package lang language_reference` updates the tables in the language guide.
 
 The Hello summary in the README, its verdict in the record guide, and the inline expectation of `run::writes_only_in_its_workspace` come from a test that needs containerd and BuildKit. CI uses neither, so it cannot tell when a change to `docs/examples/hello/` leaves them stale. After such a change, refresh them on a local containerd and BuildKit setup:

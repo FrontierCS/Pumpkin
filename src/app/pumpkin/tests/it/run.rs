@@ -68,13 +68,19 @@ fn usage() {
         pumpkin(&["--version=x", "run", "a.star"]),
         pumpkin(&["run", "--unknown-option", "nowhere"]),
         pumpkin(&["run"]),
-        pumpkin(&["run", "--runs=a", "--runs", "b", "a.star"]),
+        pumpkin(&["run", "--runs", "a", "--runs", "b", "a.star"]),
+        pumpkin(&["run", "--runs=a", "a.star"]),
+        pumpkin(&["run", "--controller", "c", "--runs", "r", "a.star"]),
         pumpkin(&["run", "a.json"]),
         pumpkin(&["run", "a.star", "--arg", "model"]),
         pumpkin(&["run", "a.star", "--arg", "a=1", "--arg", "a=2"]),
         pumpkin(&["run", "--outcome", "a.star"]),
         pumpkin(&["cancel", "--any-member=yes", "6a"]),
         pumpkin(&["reap", "6a"]),
+        pumpkin(&["wait", "--config", "c", "--runs", "r", "6a"]),
+        pumpkin(&["ls", "--all", "6a"]),
+        pumpkin(&["ls", "--controller", "-x"]),
+        pumpkin(&["controller"]),
         not_utf8("wait $'\\xff'", &[b"wait", b"\xff"]),
         not_utf8("wait $'\\xff/x'", &[b"wait", b"\xff/x"]),
         not_utf8(
@@ -91,8 +97,11 @@ fn usage() {
         pumpkin(&["controller", "install", "--settings", "arn"]),
         admin(&["install", "ec2", "--settings", "/pumpkin-alice/settings"]),
         admin(&["install", "containerd", "--settings", "settings.toml"]),
+        admin(&["install", "--settings", "arn"]),
+        admin(&["policy", "bogus"]),
         admin(&["check", "--help"]),
         admin(&["run", "a.star"]),
+        admin(&[]),
     ];
     let this = format!("pumpkin {}\n", runtime::BUILD);
     check(
@@ -143,123 +152,135 @@ fn usage() {
 
             Docs:
               docs/running.md
-            pumpkin: to read how to use it: pumpkin help
             $ pumpkin bogus
             exit status: Some(2)
-            error: unrecognized subcommand 'bogus'
-
-            Usage: pumpkin <command>
+            pumpkin: `bogus` is no command: name one of `check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `help`, `reap`, `controller`
             pumpkin: to read how to use it: pumpkin help
             $ pumpkin --bogus run
             exit status: Some(2)
-            error: unexpected argument '--bogus' found
-
-            Usage: pumpkin <command>
+            pumpkin: unexpected flag: `--bogus`
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin --version=x run a.star
             exit status: Some(2)
-            error: unexpected value 'x' for '--version' found; no more were expected
-
-            Usage: pumpkin --version <command>
+            pumpkin: unexpected flag: `--version=x`
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin run --unknown-option nowhere
             exit status: Some(2)
-            error: unexpected argument '--unknown-option' found
-
-              tip: to pass '--unknown-option' as a value, use '-- --unknown-option'
-
-            Usage: pumpkin run [OPTIONS] <entry>
+            pumpkin: unexpected flag: `--unknown-option`
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin run
             exit status: Some(2)
-            error: the following required arguments were not provided:
-              <entry>
-
-            Usage: pumpkin run <entry>
+            pumpkin: <entry>: name a task's entry file
             pumpkin: to read how to use it: pumpkin help run
-            $ pumpkin run --runs=a --runs b a.star
+            $ pumpkin run --runs a --runs b a.star
             exit status: Some(2)
-            error: the argument '--runs <dir>' cannot be used multiple times
-
-            Usage: pumpkin run [OPTIONS] <entry>
+            pumpkin: flag specified more than once: `--runs`
+            pumpkin: to read how to use it: pumpkin help run
+            $ pumpkin run --runs=a a.star
+            exit status: Some(2)
+            pumpkin: unexpected flag: `--runs=a`
+            pumpkin: to read how to use it: pumpkin help run
+            $ pumpkin run --controller c --runs r a.star
+            exit status: Some(2)
+            pumpkin: --runs can't be used with --controller: the controller records the run, not a directory of this machine's
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin run a.json
             exit status: Some(2)
-            error: invalid value 'a.json' for '<entry>': `a.json` names no `.star` file: name a task's entry file, whose name ends in `.star`
+            pumpkin: <entry>: `a.json` names no `.star` file: name a task's entry file, whose name ends in `.star`
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin run a.star --arg model
             exit status: Some(2)
-            error: `--arg model` has no `=`: give it as `--arg <name>=<value>`
-
-            Usage: pumpkin run [OPTIONS] <entry>
+            pumpkin: `--arg model` has no `=`: give it as `--arg <name>=<value>`
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin run a.star --arg a=1 --arg a=2
             exit status: Some(2)
-            error: `--arg a=2` names an arg given already: give each arg once
-
-            Usage: pumpkin run [OPTIONS] <entry>
+            pumpkin: `--arg a=2` names an arg given already: give each arg once
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin run --outcome a.star
             exit status: Some(2)
-            error: the following required arguments were not provided:
-              --wait
-
-            Usage: pumpkin run --wait --outcome <entry>
+            pumpkin: --outcome needs --wait: give both, or neither
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin cancel --any-member=yes 6a
             exit status: Some(2)
-            error: unexpected value 'yes' for '--any-member' found; no more were expected
-
-            Usage: pumpkin cancel --any-member <run>
+            pumpkin: unexpected flag: `--any-member=yes`
             pumpkin: to read how to use it: pumpkin help cancel
             $ pumpkin reap 6a
             exit status: Some(2)
-            error: unexpected argument '6a' found
-
-            Usage: pumpkin reap [OPTIONS]
+            pumpkin: unexpected argument: "6a"
             pumpkin: to read how to use it: pumpkin help reap
+            $ pumpkin wait --config c --runs r 6a
+            exit status: Some(2)
+            pumpkin: --runs can't be used with --config or --controller: they reach a controller's runs, and --runs a directory of this machine's
+            pumpkin: to read how to use it: pumpkin help wait
+            $ pumpkin ls --all 6a
+            exit status: Some(2)
+            pumpkin: --all can't be used with a prefix: it lists every run, not those that a prefix matches
+            pumpkin: to read how to use it: pumpkin help ls
+            $ pumpkin ls --controller -x
+            exit status: Some(2)
+            pumpkin: --controller: `-x` is not a controller's name: give the `name` of its settings' `[deployment]`, 1 to 16 of a-z, 0-9 and `-`, starting with a letter and ending with no `-`
+            pumpkin: to read how to use it: pumpkin help ls
+            $ pumpkin controller
+            exit status: Some(2)
+            Run the controller's own commands
+
+            Usage: pumpkin controller <action>
+
+            Actions:
+              job    Run a client's `run` as a job
+              serve  Answer a client on the standard input and output
+
+            Options:
+              -h, --help  Print help
+
+            Docs:
+              docs/providers.md (#the-controller)
             $ pumpkin wait $'\xff'
             exit status: Some(2)
-            error: invalid value '�' for '<run>': it isn't UTF-8, as every id is: name an id, a prefix of one, or a record's path, which has a `/`
+            pumpkin: <run>: it isn't UTF-8, as every id is: name an id, a prefix of one, or a record's path, which has a `/`
             pumpkin: to read how to use it: pumpkin help wait
             $ pumpkin wait $'\xff/x'
             exit status: Some(2)
-            error: invalid value '�/x' for '<run>': it isn't UTF-8, as the commands that `pumpkin` says to run next name it: name a record with a UTF-8 path
+            pumpkin: <run>: it isn't UTF-8, as the commands that `pumpkin` says to run next name it: name a record with a UTF-8 path
             pumpkin: to read how to use it: pumpkin help wait
             $ pumpkin cancel --runs $'\xff' 6a
             exit status: Some(2)
-            error: invalid value '�' for '--runs <dir>': it isn't UTF-8, as the commands that `pumpkin` says to run next name it: name a directory with a UTF-8 path
+            pumpkin: --runs: it isn't UTF-8, as the commands that `pumpkin` says to run next name it: name a directory with a UTF-8 path
             pumpkin: to read how to use it: pumpkin help cancel
             $ pumpkin reap --runs $'\xff'
             exit status: Some(2)
-            error: invalid value '�' for '--runs <dir>': it isn't UTF-8, as the commands that `pumpkin` says to run next name it: name a directory with a UTF-8 path
+            pumpkin: --runs: it isn't UTF-8, as the commands that `pumpkin` says to run next name it: name a directory with a UTF-8 path
             pumpkin: to read how to use it: pumpkin help reap
             $ pumpkin run --config $'\xff' a.star
             exit status: Some(2)
-            error: invalid value '�' for '--config <file>': it isn't UTF-8, as a run's record keeps each path that `run` is given: name one that is
+            pumpkin: --config: it isn't UTF-8, as a run's record keeps each path that `run` is given: name one that is
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin help bogus
             exit status: Some(2)
-            error: there is no help for `bogus`: name a command (`check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `help`, `reap`, `controller`), or read the docs at docs/running.md
-
-            Usage: pumpkin help [command]
+            pumpkin: there is no help for `bogus`: name a command (`check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `help`, `reap`, `controller`), or read the docs at docs/running.md
             pumpkin: to read how to use it: pumpkin help help
             $ pumpkin help controller
             does what `pumpkin controller --help` does: true
             $ pumpkin controller install --settings arn
             exit status: Some(2)
-            error: unrecognized subcommand 'install'
-
-            Usage: pumpkin controller <action>
+            pumpkin: unexpected argument: "install"
             pumpkin: to read how to use it: pumpkin help controller
             $ pumpkin-admin install ec2 --settings /pumpkin-alice/settings
             exit status: Some(2)
-            error: invalid value for '--settings <settings>': `/pumpkin-alice/settings` is not an SSM parameter's ARN: use one such as `arn:aws:ssm:us-west-1:123456789012:parameter/pumpkin-alice/settings`
+            pumpkin: --settings: `/pumpkin-alice/settings` is not an SSM parameter's ARN: use one such as `arn:aws:ssm:us-west-1:123456789012:parameter/pumpkin-alice/settings`
             pumpkin: to read how to use it: pumpkin-admin install --help
             $ pumpkin-admin install containerd --settings settings.toml
             exit status: Some(2)
-            error: invalid value for '--settings <settings>': `settings.toml` is no absolute path: name the file of the controller's settings by one
+            pumpkin: --settings: `settings.toml` is no absolute path: name the file of the controller's settings by one
             pumpkin: to read how to use it: pumpkin-admin install --help
+            $ pumpkin-admin install --settings arn
+            exit status: Some(2)
+            pumpkin: <target>: name one of `ec2`, `containerd`
+            pumpkin: to read how to use it: pumpkin-admin install --help
+            $ pumpkin-admin policy bogus
+            exit status: Some(2)
+            pumpkin: <principal>: `bogus` isn't one of `controller`, `timer`, `sandbox`, `modal-pull`, `client`, `check`: name one
+            pumpkin: to read how to use it: pumpkin-admin policy --help
             $ pumpkin-admin check --help
             exit status: Some(0)
             printed:
@@ -275,10 +296,32 @@ fn usage() {
                 docs/controller.md (#checking-a-deployment)
             $ pumpkin-admin run a.star
             exit status: Some(2)
-            error: unrecognized subcommand 'run'
+            pumpkin: `run` is no command: name one of `install`, `check`, `policy`, `idle`, `members`, `release`, `active`, `check-members`, `help`
+            pumpkin: to read how to use it: pumpkin-admin --help
+            $ pumpkin-admin
+            exit status: Some(2)
+            Administer a Pumpkin controller
 
             Usage: pumpkin-admin <command>
-            pumpkin: to read how to use it: pumpkin-admin --help"#]],
+
+            Commands:
+              install        Install the controller host's software, as root
+              check          Check the controller's deployment, with read-only calls on AWS
+              policy         Print the IAM policy of a principal of the controller's deployment
+              idle           Stop the controller once it has been idle for 30 minutes
+              members        Copy the members' keys, which sshd admits, from the settings' list
+              release        Sync the controller's release from the pin in its settings, as root
+              active         List active jobs, printing nothing when none, or wait until none remain, as root
+              check-members  Check a directory of the members' keys, as a team's repository keeps them, saying
+                             where each refused name or key is
+              help           Print the help of a command
+
+            Options:
+              -V, --version  Print version
+              -h, --help     Print help
+
+            Docs:
+              docs/controller.md"#]],
     );
 }
 

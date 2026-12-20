@@ -1,52 +1,69 @@
-//! The help of each command, one test each: what `pumpkin` prints with its colour
-//! forced is drawn as an SVG and compared with a file in `help/`.
-//! Run `cargo xtask update snapshots --package pumpkin help::` to rewrite these files.
+//! The help of each command, one test each.
 
 use std::fs;
 use std::process::Command;
+use std::time::Duration;
 
-use super::{PUMPKIN, Scratch, assert_svg};
+use aws_host::iam::Principal;
+use controller_host::host::Kind;
+use expect_test::{Expect, expect};
 
-// Each command has a file of its own, as in cargo and rustup. A test asserts what
+use super::{PUMPKIN, Scratch};
+
+// Each command has a test of its own, as in cargo and rustup. A test asserts what
 // both assert: a success, and an empty standard error.
 // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/tests/testsuite/cargo_build/help/mod.rs#L5-L14
 // https://github.com/rust-lang/rustup/blob/08f60b0a9f445bf25153692139700a2cbc1a869b/tests/suite/cli_rustup_ui.rs#L6-L26
-//
-// The help's colour is forced, as cargo's tests force cargo's. The help is drawn as an SVG with
-// anstyle-svg, which snapbox uses for cargo's `.term.svg` files. A pipe gets the text unstyled.
-// https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/tests/testsuite/utils/ext.rs#L41-L48
-// https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/tests/testsuite/cargo_build/help/mod.rs#L12
-// https://github.com/assert-rs/snapbox/blob/62b0cda401c0d8a49bedb4f1f727eb762775f354/crates/snapbox/src/data/mod.rs#L735-L738
 #[track_caller]
-fn check(args: &[&str], expected: &str) {
-    drawn(Scratch::pumpkin, args, expected);
+fn check(args: &[&str], expected: &Expect) {
+    printed(Scratch::pumpkin, args, expected);
 }
 
 #[track_caller]
-fn admin(args: &[&str], expected: &str) {
-    drawn(Scratch::admin, args, expected);
+fn admin(args: &[&str], expected: &Expect) {
+    printed(Scratch::admin, args, expected);
 }
 
 #[track_caller]
-fn drawn(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expected: &str) {
+fn printed(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expected: &Expect) {
     let scratch = Scratch::new();
-    let print = |colour: Option<&str>| {
-        let mut pumpkin = program(&scratch, args);
-        pumpkin.envs(colour.map(|forced| ("CLICOLOR_FORCE", forced)));
-        let output = pumpkin.output().unwrap();
-        assert_eq!(output.status.code(), Some(0));
-        assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let styled = print(Some("1"));
-    let plain = print(None);
-    assert_eq!(plain, anstream::adapter::strip_str(&styled).to_string());
-    assert_svg(expected, &styled);
+    let output = program(&scratch, args).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+    expected.assert_eq(&String::from_utf8(output.stdout).unwrap());
 }
 
 #[test]
 fn pumpkin_help() {
-    check(&["--help"], "help/pumpkin.svg");
+    check(
+        &["--help"],
+        &expect![[r#"
+            Run workflows of agents in sandboxes
+
+            Usage: pumpkin <command>
+
+            Commands:
+              check   Check tasks without building or running them
+              fmt     Format `.star` files, going on past one that fails
+              run     Build a task and start a run of it
+              wait    Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
+              ls      List runs and their states
+              cancel  Stop a run and remove what it left; ending `cancel` doesn't end the stop
+              view    Serve the runs to this machine's browser until a signal stops it
+              help    Print the help of a command
+
+            Options:
+              -V, --version  Print version
+              -h, --help     Print help
+
+            Rarely needed:
+              reap        Remove what ended runs left, printing the ids of the runs it cleaned
+              controller  Run the controller's own commands
+
+            Docs:
+              docs/running.md
+        "#]],
+    );
 }
 
 #[test]
@@ -88,57 +105,317 @@ fn pumpkin_help_names_the_docs_that_ship() {
 
 #[test]
 fn check_help() {
-    check(&["check", "--help"], "help/check.svg");
+    check(
+        &["check", "--help"],
+        &expect![[r#"
+            Check tasks without building or running them
+
+            Usage: pumpkin check [OPTIONS] <entry>...
+
+            Arguments:
+              <entry>...  A task's entry file
+
+            Options:
+                  --arg <name>=<value>  Set the arg that an `arg()` call declares as <name>
+                  --config <file>       The configuration, if any, instead of the machine's
+              -h, --help                Print help
+
+            Docs:
+              docs/running.md (#checking-a-task)
+        "#]],
+    );
 }
 
 #[test]
 fn fmt_help() {
-    check(&["fmt", "--help"], "help/fmt.svg");
+    check(
+        &["fmt", "--help"],
+        &expect![[r#"
+            Format `.star` files, going on past one that fails
+
+            Usage: pumpkin fmt [OPTIONS] [path]...
+
+            Arguments:
+              [path]...  A `.star` file or directory, skipping `.`-names and symlinks below (default: `.`)
+
+            Options:
+                  --check  Name each file that isn't formatted, change none, and fail if there is one
+              -h, --help   Print help
+
+            Docs:
+              docs/language.md (#formatting-and-the-lint)
+        "#]],
+    );
 }
 
 #[test]
 fn run_help() {
-    check(&["run", "--help"], "help/run.svg");
+    check(
+        &["run", "--help"],
+        &expect![[r#"
+            Build a task and start a run of it
+
+            Usage: pumpkin run [OPTIONS] <entry>
+
+            Arguments:
+              <entry>  A task's entry file
+
+            Options:
+                  --arg <name>=<value>  Set the arg that an `arg()` call declares as <name>
+                  --runs <dir>          Where to record the run, refused whenever a controller is configured
+                                        (default: `runs` in `$PUMPKIN_WORKSPACE`, or in the .pumpkin directory
+                                        above this executable)
+                  --config <file>       The configuration to read instead of the machine's
+                  --controller <name>   The configured controller to reach (default: the only one)
+                  --wait                Follow the run to its end and exit as `pumpkin wait` does
+                  --outcome             Print the run's outcome.json on standard output once it ends, even if it
+                                        never started
+              -h, --help                Print help
+
+            Docs:
+              docs/running.md (#running)
+        "#]],
+    );
 }
 
 #[test]
 fn wait_help() {
-    check(&["wait", "--help"], "help/wait.svg");
+    check(
+        &["wait", "--help"],
+        &expect![[r#"
+            Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
+
+            Usage: pumpkin wait [OPTIONS] <run>
+
+            Arguments:
+              <run>  A unique prefix of its id or random digits, or a record's path with a `/`
+
+            Options:
+                  --runs <dir>         Where runs are (default: where `run` records them)
+                  --config <file>      The configuration to read instead of the machine's
+                  --controller <name>  The configured controller to reach (default: the only one)
+                  --outcome            Print the run's outcome.json on standard output once it ends, even if it
+                                       never started
+              -h, --help               Print help
+
+            Docs:
+              docs/running.md (#following-and-listing-runs)
+        "#]],
+    );
 }
 
 #[test]
 fn ls_help() {
-    check(&["ls", "--help"], "help/ls.svg");
+    check(
+        &["ls", "--help"],
+        &expect![[r#"
+            List runs and their states
+
+            Usage: pumpkin ls [OPTIONS] [prefix]...
+
+            Arguments:
+              [prefix]...  A prefix of runs' ids, listing every run it matches; an id is its UTC time and random
+                           digits, as 20261110-142233-9f3a2c1d
+
+            Options:
+                  --runs <dir>         Where runs are (default: where `run` records them)
+                  --config <file>      The configuration to read instead of the machine's
+                  --controller <name>  The configured controller to reach (default: the only one)
+                  --all                List every run, not just the live and the newest 5 that ended within a
+                                       day
+                  --json               Print the listing as JSON: `runs`, each run's row with its whole result,
+                                       newest first; `older`, the ids of the runs that ended over a day ago,
+                                       which aren't read; and `unlisted`, those that can't be read
+              -h, --help               Print help
+
+            Docs:
+              docs/running.md (#following-and-listing-runs)
+        "#]],
+    );
 }
 
 #[test]
 fn cancel_help() {
-    check(&["cancel", "--help"], "help/cancel.svg");
+    check(
+        &["cancel", "--help"],
+        &expect![[r#"
+            Stop a run and remove what it left; ending `cancel` doesn't end the stop
+
+            Usage: pumpkin cancel [OPTIONS] <run>
+
+            Arguments:
+              <run>  A unique prefix of its id or random digits, or a record's path with a `/`
+
+            Options:
+                  --runs <dir>         Where runs are (default: where `run` records them)
+                  --config <file>      The configuration to read instead of the machine's
+                  --controller <name>  The configured controller to reach (default: the only one)
+                  --any-member         Match any member's runs on the controller, not only yours
+              -h, --help               Print help
+
+            Docs:
+              docs/running.md (#stopping-runs-and-cleaning-up)
+        "#]],
+    );
 }
 
 #[test]
 fn view_help() {
-    check(&["view", "--help"], "help/view.svg");
+    check(
+        &["view", "--help"],
+        &expect![[r#"
+            Serve the runs to this machine's browser until a signal stops it
+
+            Usage: pumpkin view [OPTIONS]
+
+            Options:
+                  --runs <dir>         Where runs are (default: where `run` records them)
+                  --config <file>      The configuration to read instead of the machine's
+                  --controller <name>  The configured controller to reach (default: the only one)
+                  --port <port>        The port on 127.0.0.1 to serve at (default: a free one)
+              -h, --help               Print help
+
+            Docs:
+              docs/record.md (#the-page)
+        "#]],
+    );
 }
 
 #[test]
 fn help_help() {
-    check(&["help", "--help"], "help/help.svg");
+    check(
+        &["help", "--help"],
+        &expect![[r#"
+            Print the help of a command
+
+            Usage: pumpkin help [command]
+
+            Arguments:
+              [command]  The command whose help to print
+
+            Options:
+              -h, --help  Print help
+
+            Docs:
+              docs/running.md
+        "#]],
+    );
 }
 
 #[test]
 fn reap_help() {
-    check(&["reap", "--help"], "help/reap.svg");
+    check(
+        &["reap", "--help"],
+        &expect![[r#"
+            Remove what ended runs left, printing the ids of the runs it cleaned
+
+            Usage: pumpkin reap [OPTIONS]
+
+            Options:
+                  --runs <dir>         Where runs are (default: where `run` records them)
+                  --config <file>      The configuration to read instead of the machine's
+                  --controller <name>  The configured controller to reach (default: the only one)
+              -h, --help               Print help
+
+            Docs:
+              docs/running.md (#stopping-runs-and-cleaning-up)
+        "#]],
+    );
 }
 
 #[test]
 fn controller_help() {
-    check(&["controller", "--help"], "help/controller.svg");
+    check(
+        &["controller", "--help"],
+        &expect![[r#"
+            Run the controller's own commands
+
+            Usage: pumpkin controller <action>
+
+            Actions:
+              job    Run a client's `run` as a job
+              serve  Answer a client on the standard input and output
+
+            Options:
+              -h, --help  Print help
+
+            Docs:
+              docs/providers.md (#the-controller)
+        "#]],
+    );
+}
+
+#[test]
+fn controller_job_help() {
+    check(
+        &["controller", "job", "--help"],
+        &expect![[r#"
+            Run a client's `run` as a job
+
+            Usage: pumpkin controller job --tree <sha256> <id> -- <command>...
+
+            Arguments:
+              <id>          The job's id, which its run takes
+              <command>...  `run` with its arguments, but not `--config`, which the job writes
+
+            Options:
+                  --tree <sha256>  The SHA-256 of the manifest of the job's tree in the controller's store
+              -h, --help           Print help
+
+            Docs:
+              docs/providers.md (#the-controller)
+        "#]],
+    );
+}
+
+#[test]
+fn controller_serve_help() {
+    check(
+        &["controller", "serve", "--help"],
+        &expect![[r#"
+            Answer a client on the standard input and output
+
+            Usage: pumpkin controller serve --member <member>
+
+            Options:
+                  --member <member>  The member that the controller's forced command names for the link
+              -h, --help             Print help
+
+            Docs:
+              docs/providers.md (#the-controller)
+        "#]],
+    );
 }
 
 #[test]
 fn admin_help() {
-    admin(&["--help"], "help/admin.svg");
+    admin(
+        &["--help"],
+        &expect![[r#"
+            Administer a Pumpkin controller
+
+            Usage: pumpkin-admin <command>
+
+            Commands:
+              install        Install the controller host's software, as root
+              check          Check the controller's deployment, with read-only calls on AWS
+              policy         Print the IAM policy of a principal of the controller's deployment
+              idle           Stop the controller once it has been idle for 30 minutes
+              members        Copy the members' keys, which sshd admits, from the settings' list
+              release        Sync the controller's release from the pin in its settings, as root
+              active         List active jobs, printing nothing when none, or wait until none remain, as root
+              check-members  Check a directory of the members' keys, as a team's repository keeps them, saying
+                             where each refused name or key is
+              help           Print the help of a command
+
+            Options:
+              -V, --version  Print version
+              -h, --help     Print help
+
+            Docs:
+              docs/controller.md
+        "#]],
+    );
 }
 
 #[test]
@@ -157,25 +434,240 @@ fn admin_help_command() {
 
 #[test]
 fn admin_install_help() {
-    admin(&["install", "--help"], "help/admin_install.svg");
+    admin(
+        &["install", "--help"],
+        &expect![[r#"
+            Install the controller host's software, as root
+
+            Usage: pumpkin-admin install --settings <settings> <target>
+
+            Arguments:
+              <target>  What the controller runs on, `ec2` with AWS CLI v2 [possible values: ec2, containerd]
+
+            Options:
+                  --settings <settings>  The settings' SSM parameter ARN, or absolute file path on `containerd`
+              -h, --help                 Print help
+
+            Docs:
+              docs/controller.md (#installing)
+        "#]],
+    );
 }
 
 #[test]
 fn admin_check_help() {
-    admin(&["check", "--help"], "help/admin_check.svg");
+    admin(
+        &["check", "--help"],
+        &expect![[r#"
+            Check the controller's deployment, with read-only calls on AWS
+
+            Usage: pumpkin-admin check --settings <arn>
+
+            Options:
+                  --settings <arn>  The ARN of the SSM parameter of the controller's settings
+              -h, --help            Print help
+
+            Docs:
+              docs/controller.md (#checking-a-deployment)
+        "#]],
+    );
 }
 
 #[test]
 fn admin_policy_help() {
-    admin(&["policy", "--help"], "help/admin_policy.svg");
+    admin(
+        &["policy", "--help"],
+        &expect![[r#"
+            Print the IAM policy of a principal of the controller's deployment
+
+            Usage: pumpkin-admin policy <principal>
+
+            Arguments:
+              <principal>  The principal whose policy to print [possible values: controller, timer, sandbox,
+                           modal-pull, client, check]
+
+            Options:
+              -h, --help  Print help
+
+            Docs:
+              docs/controller.md (#policies)
+        "#]],
+    );
 }
 
 #[test]
 fn admin_check_members_help() {
-    admin(&["check-members", "--help"], "help/admin_check_members.svg");
+    admin(
+        &["check-members", "--help"],
+        &expect![[r#"
+            Check a directory of the members' keys, as a team's repository keeps them, saying where each refused
+            name or key is
+
+            Usage: pumpkin-admin check-members <dir>
+
+            Arguments:
+              <dir>  A directory of `<member>.pub` files, a key a line, as key.pub holds it, blanks skipped
+
+            Options:
+              -h, --help  Print help
+
+            Docs:
+              docs/controller.md (#installing)
+        "#]],
+    );
 }
 
 #[test]
 fn admin_active_help() {
-    admin(&["active", "--help"], "help/admin_active.svg");
+    admin(
+        &["active", "--help"],
+        &expect![[r#"
+            List active jobs, printing nothing when none, or wait until none remain, as root
+
+            Usage: pumpkin-admin active [OPTIONS]
+
+            Options:
+                  --wait  Wait until no active jobs remain; Ctrl-C stops the wait, not the jobs
+              -h, --help  Print help
+
+            Docs:
+              docs/controller.md (#the-controllers-own-commands)
+        "#]],
+    );
+}
+
+#[test]
+fn admin_idle_help() {
+    admin(
+        &["idle", "--help"],
+        &expect![[r#"
+            Stop the controller once it has been idle for 30 minutes
+
+            Usage: pumpkin-admin idle
+
+            Options:
+              -h, --help  Print help
+
+            Docs:
+              docs/controller.md (#the-controllers-own-commands)
+        "#]],
+    );
+}
+
+#[test]
+fn admin_members_help() {
+    admin(
+        &["members", "--help"],
+        &expect![[r#"
+            Copy the members' keys, which sshd admits, from the settings' list
+
+            Usage: pumpkin-admin members
+
+            Options:
+              -h, --help  Print help
+
+            Docs:
+              docs/controller.md (#the-controllers-own-commands)
+        "#]],
+    );
+}
+
+#[test]
+fn admin_release_help() {
+    admin(
+        &["release", "--help"],
+        &expect![[r#"
+            Sync the controller's release from the pin in its settings, as root
+
+            Usage: pumpkin-admin release
+
+            Options:
+              -h, --help  Print help
+
+            Docs:
+              docs/controller.md (#the-controllers-own-commands)
+        "#]],
+    );
+}
+
+#[test]
+fn admin_help_help() {
+    admin(
+        &["help", "--help"],
+        &expect![[r#"
+            Print the help of a command
+
+            Usage: pumpkin-admin help [command]
+
+            Arguments:
+              [command]  The command whose help to print
+
+            Options:
+              -h, --help  Print help
+
+            Docs:
+              docs/controller.md
+        "#]],
+    );
+}
+
+fn raw(program: fn(&Scratch, &[&str]) -> Command, args: &[&str]) -> String {
+    let scratch = Scratch::new();
+    let output = program(&scratch, args).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{args:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn said(program: fn(&Scratch, &[&str]) -> Command, args: &[&str]) -> String {
+    raw(program, args)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn help_says_what_the_code_sets() {
+    assert_eq!(progress::LISTED_FOR, Duration::from_hours(24));
+    assert_eq!(aws_host::IDLE, Duration::from_mins(30));
+    let ls = said(Scratch::pumpkin, &["ls", "--help"]);
+    let shown = progress::ENDED_SHOWN;
+    assert!(ls.contains(&format!("the newest {shown} that ended within a day")));
+    assert!(said(Scratch::admin, &["idle", "--help"]).contains("idle for 30 minutes"));
+    let kinds: Vec<&str> = Kind::ALL.iter().map(|kind| kind.name()).collect();
+    let install = said(Scratch::admin, &["install", "--help"]);
+    assert!(install.contains(&format!("[possible values: {}]", kinds.join(", "))));
+    let principals: Vec<&str> = (Principal::ALL.iter())
+        .map(|principal| principal.name())
+        .collect();
+    let policy = said(Scratch::admin, &["policy", "--help"]);
+    assert!(policy.contains(&format!("[possible values: {}]", principals.join(", "))));
+}
+
+fn fits(page: &str) {
+    for line in page.lines() {
+        assert!(line.chars().count() <= 100, "{line}");
+    }
+}
+
+#[test]
+fn every_listed_command_has_help_that_fits() {
+    for action in ["job", "serve"] {
+        fits(&raw(Scratch::pumpkin, &["controller", action, "--help"]));
+    }
+    for program in [Scratch::pumpkin, Scratch::admin] {
+        let top = raw(program, &["--help"]);
+        fits(&top);
+        let mut listing = false;
+        for line in top.lines() {
+            if let Some(heading) = line.strip_suffix(':') {
+                listing = heading == "Commands" || heading == "Rarely needed";
+            } else if let Some(row) = line.strip_prefix("  ")
+                && listing
+                && !row.starts_with(' ')
+                && let Some(name) = row.split_whitespace().next()
+            {
+                fits(&raw(program, &[name, "--help"]));
+            }
+        }
+    }
 }

@@ -953,8 +953,6 @@ fn test_data() {
             file("src/app/lang/tests/conformance/suite/list.star"),
             file("src/app/lang/tests/fixtures/lib/parts.star"),
             file("src/app/lang/tests/fixtures/lib/parts.json"),
-            file("src/app/pumpkin/tests/it/help/run.svg"),
-            file("src/app/pumpkin/tests/it/help/run.txt"),
             file("src/app/pumpkin/tests/it/ls/styled.svg"),
             file("src/app/pumpkin/tests/it/records/run.svg"),
         ],
@@ -964,7 +962,6 @@ fn test_data() {
             crates/a/tests/fixtures/README.md: a file that isn't Rust, under a `tests/` directory: make what the test reads in the test, with Pumpkin's own writer where Pumpkin reads it
             crates/a/tests/it/records/outcome.json: a file that isn't Rust, under a `tests/` directory: make what the test reads in the test, with Pumpkin's own writer where Pumpkin reads it
             src/app/lang/tests/fixtures/lib/parts.json: a file that isn't Rust, under a `tests/` directory: make what the test reads in the test, with Pumpkin's own writer where Pumpkin reads it
-            src/app/pumpkin/tests/it/help/run.txt: a file that isn't Rust, under a `tests/` directory: make what the test reads in the test, with Pumpkin's own writer where Pumpkin reads it
             src/app/pumpkin/tests/it/records/run.svg: a file that isn't Rust, under a `tests/` directory: make what the test reads in the test, with Pumpkin's own writer where Pumpkin reads it"#]],
     );
 }
