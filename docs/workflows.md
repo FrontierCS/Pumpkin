@@ -1,8 +1,8 @@
 # Writing workflows
 
-A workflow sets out the roles, their grants, the work deadline, and the final call that receives the agents' outputs and returns the run's result. A task's entry file declares it with one `workflow()` call. This page is for task authors. It says how those parts fit together, and [the workflow language](language.md) covers their Starlark. [`examples/hello`](../examples/hello/task.star) is a complete workflow that needs no model.
+A workflow sets out the roles, their grants, the work deadline, and the final call that receives the agents' outputs and returns the run's result. A task's entry file declares it with one `workflow()` call. This page is for task authors. It says how those parts fit together, and [the workflow language](language.md) covers their Starlark. [`examples/hello`](examples/hello/task.star) is a complete workflow that needs no model.
 
-[`ir.rs`](../crates/schema/src/ir.rs) and its [modules](../crates/schema/src/ir/) document each key, its bounds, and its default. Tasks may rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON.
+[`ir.rs`](../src/app/schema/src/ir.rs) and its [modules](../src/app/schema/src/ir/) document each key, its bounds, and its default. Tasks may rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON.
 
 ## Roles
 
@@ -10,13 +10,13 @@ Each role is a template for sandboxes: an image, a non-root user, and the resour
 
 - An **agent** starts its command once. Its `grants` name the functions it can call, and its `egress` sets its [model route](models.md). Each agent ends when it exits, when its finalize grace ends, or at the shared work deadline (`deadline_seconds`), whichever comes first.
 - A **target** runs commands sent by a call's body. Its `lifetime` key says which calls share a sandbox. The default, `per_call`, gives each call a fresh sandbox. A [work target](glossary.md#work-target), `work_phase`, keeps one sandbox for all of work. That sandbox serves one body at a time and keeps files between calls. Commands on a work target cannot make ops or model requests. A work target's processes can outlive a call, so Pumpkin could not tell which job made a request.
-- A **runner** provides a fresh sandbox for each lease. Its holder can run commands and copy files, but the runner has no egress or grants. A runner may declare [companions](../crates/schema/src/ir.rs): containers beside its `main` container. [Providers](providers.md) says which support them. [`examples/companions`](../examples/companions/task.star) starts a service in each container.
+- A **runner** provides a fresh sandbox for each lease. Its holder can run commands and copy files, but the runner has no egress or grants. A runner may declare [companions](../src/app/schema/src/ir.rs): containers beside its `main` container. [Providers](providers.md) says which support them. [`examples/companions`](examples/companions/task.star) starts a service in each container.
 
-A role's [assets](../crates/schema/src/ir/asset.rs) are pinned files mounted read-only in each sandbox's `main` container. [Providers](providers.md) says which support them.
+A role's [assets](../src/app/schema/src/ir/asset.rs) are pinned files mounted read-only in each sandbox's `main` container. [Providers](providers.md) says which support them.
 
 A role's image is built from its [recipe](glossary.md#recipe), a Dockerfile. Pin base images by digest, downloaded files by checksum, and Git repositories by full commit. Otherwise the image's tag, a digest of its inputs, would not name what the image holds. `pumpkin check` refuses other fetches but cannot see what a `RUN` command downloads. So download files in a `FROM scratch AS <name>` stage with an `ADD --checksum` for each, and read them with `RUN --mount=type=bind,from=<name>` or `COPY --from=<name>`. An install from a lockfile that pins each package by checksum, such as `npm ci` or `pnpm install --frozen-lockfile`, pins its downloads too.
 
-Every sandbox has a [`/pumpkin` directory](../crates/schema/src/sandbox.rs). In it, `in/` holds the agent's standard input and `out/` holds files to collect in the record. Commands use `home/` as their `HOME`, and Pumpkin collects their output under `log/`.
+Every sandbox has a [`/pumpkin` directory](../src/app/schema/src/sandbox.rs). In it, `in/` holds the agent's standard input and `out/` holds files to collect in the record. Commands use `home/` as their `HOME`, and Pumpkin collects their output under `log/`.
 
 ## Grants
 
@@ -54,7 +54,7 @@ After locking, Pumpkin refuses further ops from that agent. The agent can wind d
 
 The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. It runs on a fresh sandbox of its target. The body receives a dict of agent outputs keyed by role in declaration order. Each value is a `Payload`, or `None` if the agent never saved an output. The final call runs even if every value is `None`.
 
-The dict the final body returns is the run's result, and Pumpkin shows its values in order. For example, [Hello](../examples/hello/task.star) returns `bytes` and `lines`. A failed final call leaves the run without a result.
+The dict the final body returns is the run's result, and Pumpkin shows its values in order. For example, [Hello](examples/hello/task.star) returns `bytes` and `lines`. A failed final call leaves the run without a result.
 
 ## Bodies
 
@@ -63,7 +63,7 @@ Define each body as a top-level function in a file loaded by the entry file. Giv
 Calls use the sources that Pumpkin recorded and checked at startup, so editing a file during a run doesn't change what its calls run. Declare parameters in this order.
 
 1. The sandbox handle, annotated `Target`.
-2. The caller's bytes as a `Payload`. For the final call, leave this parameter unannotated. Pumpkin passes the dict of agent outputs as the second positional argument, as in [Hello's `final_call(target: Target, outputs)`](../examples/hello/final.star).
+2. The caller's bytes as a `Payload`. For the final call, leave this parameter unannotated. Pumpkin passes the dict of agent outputs as the second positional argument, as in [Hello's `final_call(target: Target, outputs)`](examples/hello/final.star).
 3. Any caller parameters, each annotated `str`, `int`, or `bool`. The caller passes each as `--arg <name>=<value>` to `sandboxctl call`, and Pumpkin reads it as its declared type before running the body. A final call has no caller parameters.
 4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them. `keywords` must be JSON data: functions, NaN and infinities are refused, even inside a list or dict.
 
@@ -87,7 +87,7 @@ Return a dict with names as keys and JSON values, at most 1 MiB as JSON. An inva
 
 ## From inside a sandbox
 
-Agents, and commands in a `per_call` target that holds sessions, can make [ops](glossary.md#op) with `sandboxctl`, which comes first on `PATH`. Run `sandboxctl ops` to list the role's grants, help, limits, and parameters, including any runner companions. Use `sandboxctl ops --text` for shell usage. See `sandboxctl --help` for arguments and exit statuses, and [`sandbox::op`](../crates/schema/src/sandbox/op.rs) for reply fields.
+Agents, and commands in a `per_call` target that holds sessions, can make [ops](glossary.md#op) with `sandboxctl`, which comes first on `PATH`. Run `sandboxctl ops` to list the role's grants, help, limits, and parameters, including any runner companions. Use `sandboxctl ops --text` for shell usage. See `sandboxctl --help` for arguments and exit statuses, and [`sandbox::op`](../src/app/schema/src/sandbox/op.rs) for reply fields.
 
 ![An agent calls a job function with sandboxctl. The driver checks the grant, replies with the job number, and runs the body on its target. The agent reads the result through sandboxctl status.](figures/call.svg)
 

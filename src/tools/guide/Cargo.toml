@@ -1,0 +1,11 @@
+[package]
+name = "guide"
+description = "Keeps the guides' marked blocks in step with their sources."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[lints]
+workspace = true

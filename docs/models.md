@@ -6,13 +6,13 @@ This page is for task authors whose roles use models, and for operators who conf
 
 ## Harnesses
 
-The task repository owns its harness adapters and version pins. Copy the adapters you use from `examples/harness/` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory, and `harness/node/` for an adapter that loads it. Loads and image contexts then start with `//harness/`. For example, the [Codex task](../examples/codex/task.star) uses `load("//harness/codex/codex.star", "codex")`.
+The task repository owns its harness adapters and version pins. Copy the adapters you use from `docs/examples/harness/` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory, and `harness/node/` for an adapter that loads it. Loads and image contexts then start with `//harness/`. For example, the [Codex task](examples/codex/task.star) uses `load("//harness/codex/codex.star", "codex")`.
 
 ## A route
 
-List the route's entries under the role's `egress.model`. The [Codex harness](../examples/harness/codex/codex.star) lets its agent use the model that the workflow selects, through the Responses API.
+List the route's entries under the role's `egress.model`. The [Codex harness](examples/harness/codex/codex.star) lets its agent use the model that the workflow selects, through the Responses API.
 
-<!-- include: examples/harness/codex/codex.star#model-route -->
+<!-- include: docs/examples/harness/codex/codex.star#model-route -->
 
 <!-- prettier-ignore -->
 ```python
@@ -26,7 +26,7 @@ List the route's entries under the role's `egress.model`. The [Codex harness](..
 
 <!-- endinclude -->
 
-Choose an `api` from the schema's [`Api` values](../crates/schema/src/ir.rs). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
+Choose an `api` from the schema's [`Api` values](../src/app/schema/src/ir.rs). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
 
 The route refuses requests that use provider-side state, run provider-side tools, or ask the model provider to fetch external URLs.
 

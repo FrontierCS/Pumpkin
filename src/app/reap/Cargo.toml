@@ -1,0 +1,26 @@
+[package]
+name = "reap"
+description = "Stops runs and removes what they left on their providers."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+config.workspace = true
+containerd-provider.workspace = true
+ec2.workspace = true
+modal.workspace = true
+provider.workspace = true
+runtime.workspace = true
+rustix = { workspace = true, features = ["process"] }
+schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+stdx.workspace = true
+voice.workspace = true
+workspace.workspace = true
+
+[lints]
+workspace = true

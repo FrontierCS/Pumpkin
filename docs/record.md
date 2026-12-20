@@ -30,7 +30,7 @@ jq --compact-output 'select(.event.kind == "container_met")' log.jsonl
 jq --compact-output 'select(.event.kind == "asset_published")' log.jsonl
 ```
 
-The [record module](../crates/runtime/src/record.rs) lists each file, and the [log module](../crates/runtime/src/log.rs) lists each log line's fields. If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.
+The [record module](../src/app/runtime/src/record.rs) lists each file, and the [log module](../src/app/runtime/src/log.rs) lists each log line's fields. If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.
 
 ## Reading the outcome
 

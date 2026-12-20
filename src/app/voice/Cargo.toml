@@ -1,0 +1,18 @@
+[package]
+name = "voice"
+description = "Speaks to the person at the terminal."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+anstream.workspace = true
+anstyle.workspace = true
+rustix = { workspace = true, features = ["termios"] }
+schema.workspace = true
+stdx.workspace = true
+
+[lints]
+workspace = true

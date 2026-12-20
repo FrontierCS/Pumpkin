@@ -1,0 +1,26 @@
+[package]
+name = "ec2-boot"
+description = "Boots an EC2 sandbox's instance and runs its container."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "ec2-boot"
+test = false
+
+[dependencies]
+containerd.workspace = true
+schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+stdx.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+test-support.workspace = true
+
+[lints]
+workspace = true

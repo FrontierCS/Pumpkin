@@ -1,0 +1,20 @@
+[package]
+name = "decision"
+description = "Decides a run's next actions from what has happened."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+placement.workspace = true
+schema.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+test-support.workspace = true
+
+[lints]
+workspace = true

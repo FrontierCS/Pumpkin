@@ -1,0 +1,24 @@
+[package]
+name = "test-support"
+description = "Holds the test code that several crates share."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+carrier.workspace = true
+expect-test.workspace = true
+gateway.workspace = true
+provider.workspace = true
+rustls.workspace = true
+schema.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+stdx.workspace = true
+tls.workspace = true
+webpki-roots.workspace = true
+
+[lints]
+workspace = true

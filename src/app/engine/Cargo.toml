@@ -1,0 +1,30 @@
+[package]
+name = "engine"
+description = "Builds and publishes sandbox images with BuildKit and prunes old ones from containerd."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+base64.workspace = true
+containerd.workspace = true
+http-client.workspace = true
+recipe.workspace = true
+rustls.workspace = true
+schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+stdx.workspace = true
+tempfile.workspace = true
+tls.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+rcgen.workspace = true
+test-support.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,36 @@
+[package]
+name = "runtime"
+description = "Drives a run and writes its record."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+carrier.workspace = true
+decision.workspace = true
+gateway.workspace = true
+jiff.workspace = true
+placement.workspace = true
+provider.workspace = true
+route.workspace = true
+rustix = { workspace = true, features = ["process"] }
+schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+stdx.workspace = true
+
+[build-dependencies]
+stdx.workspace = true
+
+[dev-dependencies]
+controller-link.workspace = true
+expect-test.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+test-support.workspace = true
+tls.workspace = true
+
+[lints]
+workspace = true

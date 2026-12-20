@@ -1,0 +1,20 @@
+[package]
+name = "gateway"
+description = "Serves the host's end of the sessions that sandboxes open."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+carrier.workspace = true
+schema.workspace = true
+stdx.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+test-support.workspace = true
+
+[lints]
+workspace = true

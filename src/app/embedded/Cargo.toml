@@ -1,0 +1,23 @@
+[package]
+name = "embedded"
+description = "Embeds the files that `pumpkin` runs and extracts them on first use."
+edition.workspace = true
+build = "build/main.rs"
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+retention.workspace = true
+tempfile.workspace = true
+voice.workspace = true
+
+[build-dependencies]
+sha2.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+
+[lints]
+workspace = true

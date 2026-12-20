@@ -1,0 +1,11 @@
+[package]
+name = "install"
+description = "Lays out the files of a Pumpkin install."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[lints]
+workspace = true

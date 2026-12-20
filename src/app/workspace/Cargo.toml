@@ -1,0 +1,15 @@
+[package]
+name = "workspace"
+description = "Locates `pumpkin`'s files on this machine."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+stdx.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

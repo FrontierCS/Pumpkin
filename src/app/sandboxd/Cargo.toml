@@ -1,0 +1,28 @@
+[package]
+name = "sandboxd"
+description = "Supervises the commands in each sandbox."
+edition.workspace = true
+
+[[bin]]
+name = "sandboxd"
+test = false
+
+[dependencies]
+carrier.workspace = true
+libc.workspace = true
+rustix = { workspace = true, features = ["net", "process", "thread"] }
+schema.workspace = true
+serde_json.workspace = true
+stdx.workspace = true
+tls.workspace = true
+xflags.workspace = true
+
+[dev-dependencies]
+containerd.workspace = true
+expect-test.workspace = true
+gateway.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+test-support.workspace = true
+
+[lints]
+workspace = true

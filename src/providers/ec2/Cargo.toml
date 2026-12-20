@@ -1,0 +1,31 @@
+[package]
+name = "ec2"
+description = "Runs each sandbox on an EC2 instance of its own."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+aws.workspace = true
+base64.workspace = true
+ec2-boot.workspace = true
+embedded.workspace = true
+engine.workspace = true
+jiff.workspace = true
+placement.workspace = true
+provider.workspace = true
+ring.workspace = true
+schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+stdx.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+test-support.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,61 @@
+[package]
+name = "pumpkin"
+description = "Runs workflows as the `pumpkin` command."
+edition.workspace = true
+
+[[bin]]
+name = "pumpkin"
+test = false
+
+[dependencies]
+aws.workspace = true
+aws-host.workspace = true
+carrier.workspace = true
+clap.workspace = true
+config.workspace = true
+containerd.workspace = true
+containerd-provider.workspace = true
+controller.workspace = true
+controller-host.workspace = true
+ec2.workspace = true
+embedded.workspace = true
+engine.workspace = true
+install.workspace = true
+lang.workspace = true
+members.workspace = true
+modal.workspace = true
+placement.workspace = true
+progress.workspace = true
+provider.workspace = true
+reap.workspace = true
+route.workspace = true
+runtime.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "param", "process", "stdio", "thread", "time"] }
+schema.workspace = true
+stdx.workspace = true
+task.workspace = true
+tls.workspace = true
+view.workspace = true
+voice.workspace = true
+webpki-roots.workspace = true
+workspace.workspace = true
+
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { workspace = true, features = ["no_thp"] }
+
+[dev-dependencies]
+anstream.workspace = true
+anstyle-svg.workspace = true
+expect-test.workspace = true
+guide.workspace = true
+jiff.workspace = true
+libc.workspace = true
+miniz_oxide.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+test-support.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true
