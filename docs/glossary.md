@@ -64,7 +64,7 @@ The Starlark file of a [task](#task) that `pumpkin check` and `pumpkin run` take
 
 ### Envelope
 
-What a deployment makes for its [controller](#controller)'s jobs: their settings and, on AWS, what EC2 [sandboxes](#sandbox) need. The settings give its version, `envelope = "M.m"` ([versions on AWS](../deploy/aws/README.md#versions), [on containerd](../deploy/containerd/README.md#versions)).
+What a deployment makes for its [controller](#controller)'s jobs: their settings and, on AWS, what EC2 [sandboxes](#sandbox) need. The settings give its version ([versions on AWS](../deploy/aws/README.md#versions), [on containerd](../deploy/containerd/README.md#versions)).
 
 ### Event
 
@@ -112,7 +112,7 @@ The intermediate representation of a [workflow](#workflow): the JSON that evalua
 
 ### Job
 
-One [job function](#job-function) call or the [final call](#final-call), whose files a [record](#record) keeps in `jobs/<n>/`. On a [controller](#controller), a whole run in its own systemd unit.
+One [job function](#job-function) call or the [final call](#final-call). On a [controller](#controller), a whole run in its own systemd unit.
 
 ### Job function
 
@@ -184,7 +184,7 @@ Choosing for each [role](#role) the [provider](#provider) and the smallest [clas
 
 ### Provider
 
-Pumpkin's interface to a platform that creates, lists, and deletes [sandboxes](#sandbox). The providers are containerd, EC2, and Modal ([providers](providers.md)).
+Pumpkin's interface to a platform that creates, lists, and deletes [sandboxes](#sandbox) ([providers](providers.md)).
 
 ### Prune
 
