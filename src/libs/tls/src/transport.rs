@@ -48,10 +48,11 @@ impl Transport {
         })
     }
 
+    #[cfg(test)]
     /// Start another handshake within an open TLS connection. Bytes already
     /// accepted by the outer connection precede the handshake. Further writes
     /// wait for [`advance`](Self::advance) to authenticate the inner peer.
-    pub fn secure(&mut self, client: &Client, name: &str) -> io::Result<()> {
+    fn secure(&mut self, client: &Client, name: &str) -> io::Result<()> {
         let Some(session) = &mut self.tls else {
             return Err(ErrorKind::InvalidInput.into());
         };
@@ -237,3 +238,6 @@ fn receive(session: &mut ClientConnection, wire: &mut dyn Read) -> io::Result<()
 fn pending(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
 }
+
+#[cfg(test)]
+mod tests;

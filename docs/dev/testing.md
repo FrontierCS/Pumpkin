@@ -1,8 +1,12 @@
 # Testing
 
-This guide is for anyone adding or changing a test. Run a crate's tests with `cargo xtask test --package <crate> [filter]`. Like CI, it runs each test in its own process. Each package has at most one integration test binary, because each binary links the package again. It is a file or directory directly under `tests/`, such as `src/app/schema/tests/ir.rs` or `src/app/pumpkin/tests/it/`.
+Run a crate's tests with `cargo xtask test --package <crate> [filter]`. Like CI, it runs each test in its own process. Nextest sets time limits in `.config/nextest.toml`.
 
-Test behavior a caller relies on through its public interface, from the package's integration test binary rather than a `#[cfg(test)]` module. Keep each test quick: nextest kills a test that runs too long, as `.config/nextest.toml` sets. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
+Test behavior that a caller relies on. Use an integration test when the public interface lets you exercise that behavior. When a test needs private access, put a `#[cfg(test)]` module beside the code it exercises and remove `test = false` from the target in `Cargo.toml`. Keep test helpers out of the public API.
+
+Each integration test binary links the package again. Keep at most one per package, with a single entry point under `tests/`.
+
+A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
 
 ## Snapshots
 

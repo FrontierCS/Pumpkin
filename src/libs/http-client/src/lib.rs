@@ -1,5 +1,3 @@
-//! One HTTP/1.1 exchange. The caller owns the connection.
-
 use std::io::{self, ErrorKind};
 use std::mem;
 
@@ -19,7 +17,7 @@ const MAX_REQUEST_HEAD_BYTES: usize = 128 * 1024;
 // Bound each turn even during a large upload.
 const TRANSFER_BYTES: usize = 16 * 1024;
 
-pub struct Exchange {
+struct Exchange {
     phase: Phase,
     input: Vec<u8>,
     decoded: Vec<u8>,
@@ -43,7 +41,7 @@ struct Upload {
     sent: usize,
 }
 
-pub enum Step<'a> {
+enum Step<'a> {
     /// Send a prefix, then report its length with [`Exchange::written`].
     Write(&'a [u8]),
     /// Read at most this many bytes, then call [`Exchange::received`].
@@ -82,7 +80,7 @@ fn authority(uri: &http::Uri) -> bool {
 
 impl Exchange {
     /// Frames a POST or a bodyless GET or PUT to an absolute URL.
-    pub fn new(request: Request<Vec<u8>>) -> io::Result<Self> {
+    fn new(request: Request<Vec<u8>>) -> io::Result<Self> {
         let (mut parts, body) = request.into_parts();
         let length = match parts.method {
             Method::POST => Some(body.len()),
@@ -156,7 +154,7 @@ impl Exchange {
     ///
     /// # Panics
     /// Panics if the reported write exceeds the pending bytes or follows a final response.
-    pub fn written(&mut self, count: usize) {
+    fn written(&mut self, count: usize) {
         let Phase::Head { upload, .. } = &mut self.phase else {
             unreachable!("the final response ends the upload")
         };
@@ -169,7 +167,7 @@ impl Exchange {
     }
 
     /// The peer may also send an early response during [`Step::Write`].
-    pub fn read_limit(&self) -> usize {
+    fn read_limit(&self) -> usize {
         self.room()
     }
 
@@ -181,7 +179,7 @@ impl Exchange {
     ///
     /// # Panics
     /// Panics on input after EOF or in excess of the read limit.
-    pub fn received(&mut self, bytes: &[u8]) {
+    fn received(&mut self, bytes: &[u8]) {
         assert!(!self.eof && bytes.len() <= self.room());
         self.eof = bytes.is_empty();
         self.input.drain(..self.consumed);
@@ -190,7 +188,7 @@ impl Exchange {
     }
 
     /// Each head or body part is returned once. Stop stepping on completion or error.
-    pub fn step(&mut self) -> io::Result<Step<'_>> {
+    fn step(&mut self) -> io::Result<Step<'_>> {
         match &mut self.phase {
             Phase::Head { call, .. } => loop {
                 let input = &self.input[self.consumed..];
@@ -302,3 +300,6 @@ fn check_framing(head: &Response<()>) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

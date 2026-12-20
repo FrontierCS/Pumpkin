@@ -7,11 +7,11 @@ use simple_dns::{CLASS, Name, OPCODE, Packet, PacketFlag, Question, RCODE, TYPE}
 const TYPES: [TYPE; 2] = [TYPE::A, TYPE::AAAA];
 const MAX_ALIASES: usize = 16;
 
-pub(super) struct Questions {
+pub struct Questions {
     name: Name<'static>,
     port: u16,
     ids: [u16; 2],
-    pub(super) requests: [Vec<u8>; 2],
+    pub requests: [Vec<u8>; 2],
     replies: [Family; 2],
 }
 
@@ -21,7 +21,7 @@ enum Family {
     Answer(Vec<SocketAddr>),
 }
 
-pub(super) enum Reply {
+pub enum Reply {
     Ignore,
     Retry,
     Truncated,
@@ -30,7 +30,7 @@ pub(super) enum Reply {
 }
 
 impl Questions {
-    pub(super) fn new(host: &str, port: u16, ids: [u16; 2]) -> io::Result<Self> {
+    pub fn new(host: &str, port: u16, ids: [u16; 2]) -> io::Result<Self> {
         if host.len() > 253 || host.contains('\\') || host.split('.').any(str::is_empty) {
             return Err(ErrorKind::InvalidInput.into());
         }
@@ -62,7 +62,7 @@ impl Questions {
         })
     }
 
-    pub(super) fn receive(&mut self, bytes: &[u8]) -> Reply {
+    pub fn receive(&mut self, bytes: &[u8]) -> Reply {
         let Ok(packet) = Packet::parse(bytes) else {
             return Reply::Ignore;
         };
@@ -102,17 +102,17 @@ impl Questions {
         }
     }
 
-    pub(super) fn retry(&mut self) {
+    pub fn retry(&mut self) {
         self.replies = [Family::Waiting, Family::Waiting];
     }
 
-    pub(super) fn answered(&self) -> bool {
+    pub fn answered(&self) -> bool {
         self.replies
             .iter()
             .any(|reply| matches!(reply, Family::Answer(addrs) if !addrs.is_empty()))
     }
 
-    pub(super) fn finish(&mut self) -> io::Result<Vec<SocketAddr>> {
+    pub fn finish(&mut self) -> io::Result<Vec<SocketAddr>> {
         let mut addresses = Vec::new();
         for reply in &mut self.replies {
             if let Family::Answer(addrs) = reply {

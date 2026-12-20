@@ -32,7 +32,7 @@ const _: () = assert!(MAX_PAUSE.as_secs() == 0);
 
 /// Whose process group a run's child is in, which says what its end kills.
 #[derive(Clone, Copy)]
-pub(super) enum Group {
+pub enum Group {
     /// One that the child leads, killed whole.
     Own,
     /// This process's, in which the child alone is killed, and only at the bound.
@@ -54,10 +54,10 @@ impl Group {
     }
 }
 
-pub(super) struct Watched<I> {
+pub struct Watched<I> {
     child: Child,
     group: Group,
-    pub(super) by: Deadline,
+    pub by: Deadline,
     stdout: Reading,
     stderr: Reading,
     stdin: Feeding<I>,
@@ -65,7 +65,7 @@ pub(super) struct Watched<I> {
 }
 
 impl<I: AsRef<[u8]>> Watched<I> {
-    pub(super) fn new(mut child: Child, group: Group, by: Deadline, input: I) -> io::Result<Self> {
+    pub fn new(mut child: Child, group: Group, by: Deadline, input: I) -> io::Result<Self> {
         let watched = Self {
             stdout: Reading::new(child.stdout.take().map(OwnedFd::from), "output"),
             stderr: Reading::new(child.stderr.take().map(OwnedFd::from), "error"),
@@ -121,7 +121,7 @@ impl<I: AsRef<[u8]>> Watched<I> {
         .flatten()
     }
 
-    pub(super) fn finish(mut self, waited: io::Result<Waited>) -> io::Result<Option<Output>> {
+    pub fn finish(mut self, waited: io::Result<Waited>) -> io::Result<Option<Output>> {
         let exited = matches!(waited, Ok(Waited::Ended));
         let status = self.group.reap(&mut self.child, exited);
         self.reaped = true;
@@ -144,7 +144,7 @@ impl<I> Drop for Watched<I> {
 
 /// Why [`wait_one`] stopped waiting for a run.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Waited {
+pub enum Waited {
     /// Its child exited and each of its pipes closed.
     Ended,
     /// It reached its bound first.
@@ -153,9 +153,7 @@ pub(super) enum Waited {
 
 /// The index of the first run that has ended or reached its bound, with which it did. A failure to
 /// watch is given for the run it concerns, or for the first when waiting on them all fails.
-pub(super) fn wait_one<T, I: AsRef<[u8]>>(
-    runs: &mut [(T, Watched<I>)],
-) -> (usize, io::Result<Waited>) {
+pub fn wait_one<T, I: AsRef<[u8]>>(runs: &mut [(T, Watched<I>)]) -> (usize, io::Result<Waited>) {
     let mut pause = FIRST_PAUSE;
     loop {
         let mut timeout = pause;

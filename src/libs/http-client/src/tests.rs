@@ -1,10 +1,9 @@
-#![expect(clippy::unwrap_used, reason = "a failed exchange fails the test")]
-
 use std::io::ErrorKind;
 
-use http_client::http::Request;
-use http_client::{Exchange, Step, redirect};
 use ureq_proto::parser::try_parse_request;
+
+use crate::http::Request;
+use crate::{Exchange, Step, redirect};
 
 const URL: &str = "https://api.example:8443/v1/responses?stream=true";
 const CHUNKED: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n";

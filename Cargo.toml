@@ -80,7 +80,6 @@ xflags = "0.3.2"
 # Denied, not forbidden, so that `stdx`'s signal helper and its `env::take` can expect it. A system
 # call that `std` lacks goes through `rustix`, which needs no `unsafe` of its caller.
 unsafe_code = "deny"
-unreachable_pub = "warn"
 
 [workspace.lints.cargo]
 unused_dependencies = "deny"

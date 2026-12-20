@@ -66,10 +66,6 @@ impl<S: AsFd> Poll<S> {
         Ok(())
     }
 
-    pub fn get(&self, token: u64) -> Option<&S> {
-        self.sources.get(&token)
-    }
-
     pub fn interest(&mut self, token: u64, interest: Interest) -> io::Result<()> {
         let source = self.sources.get(&token).ok_or(ErrorKind::NotFound)?;
         epoll::modify(

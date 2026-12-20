@@ -41,7 +41,7 @@ impl Watch for Poll<Rc<dyn AsFd>> {
 pub struct Dns(Rc<std::cell::OnceCell<Resolver>>);
 
 impl Dns {
-    pub fn system(&self) -> io::Result<&Resolver> {
+    fn system(&self) -> io::Result<&Resolver> {
         if let Some(loaded) = self.0.get() {
             return Ok(loaded);
         }
@@ -115,10 +115,6 @@ impl Streams {
         self
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.peers.is_empty()
-    }
-
     pub fn open(
         &mut self,
         poll: &mut impl Watch,
@@ -168,13 +164,6 @@ impl Streams {
         Ok(())
     }
 
-    pub fn secure(&mut self, id: u64, client: &Client, name: &str) -> io::Result<()> {
-        let stream = self.stream(id)?;
-        stream.transport.secure(client, name)?;
-        stream.requested = Some(Interest::Read);
-        Ok(())
-    }
-
     pub fn read(&mut self, id: u64, bytes: &mut [u8]) -> io::Result<usize> {
         self.stream(id)?.transport.read(bytes)
     }
@@ -193,13 +182,6 @@ impl Streams {
             Peer::Open(stream) => Ok(stream),
             Peer::Resolving { .. } | Peer::Connecting { .. } => Err(ErrorKind::WouldBlock.into()),
         }
-    }
-
-    pub fn close(&mut self, poll: &mut impl Watch, id: u64) -> io::Result<()> {
-        if self.peers.remove(&id).is_some() {
-            poll.close(self.tokens.start + id)?;
-        }
-        Ok(())
     }
 
     pub fn prepare(

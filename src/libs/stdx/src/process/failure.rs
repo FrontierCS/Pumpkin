@@ -46,7 +46,7 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub(super) fn unstarted(command: &Command, name: String, error: io::Error) -> Self {
+    pub fn unstarted(command: &Command, name: String, error: io::Error) -> Self {
         let expected = expected(command, &error);
         Self::Unstarted {
             name,

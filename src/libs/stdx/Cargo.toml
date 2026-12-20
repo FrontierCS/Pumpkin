@@ -3,9 +3,6 @@ name = "stdx"
 description = "Extends the standard library for every Pumpkin crate."
 edition.workspace = true
 
-[lib]
-test = false
-
 [dependencies]
 libc.workspace = true
 rustix = { workspace = true, features = ["event", "net", "process", "rand", "time"] }

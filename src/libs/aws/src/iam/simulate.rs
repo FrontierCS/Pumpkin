@@ -85,7 +85,7 @@ impl Filling {
 
     /// Builds the ARN of `resource` in `service` and `region`, as [`arn`](Self::arn) does in the
     /// deployment's region.
-    pub fn arn_in(&self, service: &str, region: &str, resource: &str) -> String {
+    fn arn_in(&self, service: &str, region: &str, resource: &str) -> String {
         let Self {
             partition, account, ..
         } = self;

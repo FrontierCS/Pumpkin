@@ -63,7 +63,7 @@ pub fn shown(command: &Command) -> String {
 
 /// The name that a failure gives `command`: its program and the words after it, up to two, before
 /// the first option, as options can be long.
-pub(super) fn name(command: &Command) -> String {
+pub fn name(command: &Command) -> String {
     let args =
         (command.get_args().take(2)).take_while(|arg| !arg.as_encoded_bytes().starts_with(b"-"));
     joined(command.get_program(), args)
