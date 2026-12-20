@@ -13,14 +13,14 @@ use crate::Result;
 /// takes seconds or minutes. One that outlasts it counts as hung, and xtask kills it.
 // TigerBeetle's default bound of each command that its scripts run:
 // https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L462-L469
-pub(crate) const STEP_TIMEOUT: Duration = Duration::from_mins(10);
+pub const STEP_TIMEOUT: Duration = Duration::from_mins(10);
 
-pub(crate) struct Repo<'a> {
-    pub(crate) root: &'a Path,
+pub struct Repo<'a> {
+    pub root: &'a Path,
 }
 
 impl Repo<'_> {
-    pub(crate) fn command<I: AsRef<OsStr>>(&self, args: impl IntoIterator<Item = I>) -> Command {
+    pub fn command<I: AsRef<OsStr>>(&self, args: impl IntoIterator<Item = I>) -> Command {
         // Git reads no variable of its own, such as the `GIT_DIR` that `git rebase --exec` sets,
         // and no configuration or attributes but the repository's, so a check reads the checkout
         // alike on every machine, as Git's own tests run it:
@@ -35,7 +35,7 @@ impl Repo<'_> {
         git
     }
 
-    pub(crate) fn git<I: AsRef<OsStr>>(&self, args: impl IntoIterator<Item = I>) -> Result<String> {
+    pub fn git<I: AsRef<OsStr>>(&self, args: impl IntoIterator<Item = I>) -> Result<String> {
         let mut git = self.command(args);
         let how = Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent);
         let output = process::run(&mut git, how).map_err(|failure| failure.to_string())?;
@@ -43,13 +43,13 @@ impl Repo<'_> {
         Ok(printed(output).context(format_args!("reading what `{shown}` printed failed"))?)
     }
 
-    pub(crate) fn read(&self, path: impl AsRef<Path>) -> Result<String> {
+    pub fn read(&self, path: impl AsRef<Path>) -> Result<String> {
         let path = path.as_ref();
         let read = fs::read_to_string(self.root.join(path));
         Ok(read.context(format_args!("reading {} failed", path.display()))?)
     }
 
-    pub(crate) fn has(&self, path: impl AsRef<Path>) -> bool {
+    pub fn has(&self, path: impl AsRef<Path>) -> bool {
         self.root.join(path).exists()
     }
 }

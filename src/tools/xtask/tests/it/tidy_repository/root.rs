@@ -23,7 +23,7 @@ const ROOT: [&str; 15] = [
     "src",
 ];
 
-pub(crate) fn check(repo: &Repo<'_>) -> Result<Vec<String>> {
+pub fn check(repo: &Repo<'_>) -> Result<Vec<String>> {
     let tracked = repo.git(["ls-files", "-z", "--cached"])?;
     let entries: BTreeSet<&str> = (tracked.split_terminator('\0'))
         .map(|path| path.split_once('/').map_or(path, |(entry, _)| entry))

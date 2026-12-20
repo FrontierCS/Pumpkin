@@ -10,7 +10,7 @@ use proc_macro2::{TokenStream, TokenTree};
 use crate::markdown;
 
 /// Adds to `literals` the text of each string literal in `tokens` and the groups in them.
-pub(super) fn literals(tokens: TokenStream, literals: &mut BTreeSet<String>) {
+pub fn literals(tokens: TokenStream, literals: &mut BTreeSet<String>) {
     for token in tokens {
         match token {
             TokenTree::Literal(literal) => {
@@ -30,10 +30,7 @@ pub(super) fn literals(tokens: TokenStream, literals: &mut BTreeSet<String>) {
 
 /// The problems of `documents`: each snapshot block, outside fenced code, whose name isn't among
 /// `literals`.
-pub(super) fn unclaimed(
-    documents: &[(String, String)],
-    literals: &BTreeSet<String>,
-) -> Vec<String> {
+pub fn unclaimed(documents: &[(String, String)], literals: &BTreeSet<String>) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, text) in documents {
         for (line, content) in markdown::prose_lines(text) {

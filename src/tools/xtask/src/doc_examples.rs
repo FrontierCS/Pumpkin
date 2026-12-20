@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::repo::Repo;
 use crate::{Result, tidy};
 
-pub(crate) fn check(repo: &Repo<'_>) -> Result<()> {
+pub fn check(repo: &Repo<'_>) -> Result<()> {
     let files = tracked(repo)?;
     let changes = stale_excerpts(repo, &files)?;
     if changes.is_empty() {
@@ -18,7 +18,7 @@ pub(crate) fn check(repo: &Repo<'_>) -> Result<()> {
     .into())
 }
 
-pub(crate) fn write_excerpts(repo: &Repo<'_>) -> Result<()> {
+pub fn write_excerpts(repo: &Repo<'_>) -> Result<()> {
     let files = tracked(repo)?;
     for path in stale_excerpts(repo, &files)? {
         guide::edit(&repo.root.join(path), |original| {

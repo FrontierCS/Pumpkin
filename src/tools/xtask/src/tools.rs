@@ -22,14 +22,14 @@ use crate::{Result, ran, root, step, target_dir};
 
 mod replace;
 
-pub(crate) use replace::replace;
+pub use replace::replace;
 
 /// `.rustfmt.toml` sets nightly-only options.
-pub(crate) const RUSTFMT_TOOLCHAIN: &str = "nightly-2026-12-17";
+pub const RUSTFMT_TOOLCHAIN: &str = "nightly-2026-12-17";
 
 /// A Linux x86-64 tool release fetched by [`fetched`].
 #[derive(Clone, Copy)]
-pub(crate) struct Release {
+pub struct Release {
     name: &'static str,
     version: &'static str,
     url: &'static str,
@@ -47,7 +47,7 @@ const BSDTAR: Release = Release {
     member: None,
 };
 
-pub(crate) const BUILDIFIER: Release = Release {
+pub const BUILDIFIER: Release = Release {
     name: "buildifier",
     version: "10.2.0",
     url: "https://github.com/bazel-contrib/buildtools/releases/download/v10.2.0/buildifier-linux-amd64",
@@ -56,7 +56,7 @@ pub(crate) const BUILDIFIER: Release = Release {
 };
 
 /// The digest comes from the release's `SHASUMS256.txt`, beside the archive on nodejs.org.
-pub(crate) const NODE: Release = Release {
+pub const NODE: Release = Release {
     name: "node",
     version: "24.22.3",
     url: "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz",
@@ -67,7 +67,7 @@ pub(crate) const NODE: Release = Release {
 /// The npm package's CLI requires [`NODE`]. npm publishes no SHA-256, so the digest is the
 /// download's, once its SHA-512 matches the `dist.integrity` that `npm view prettier@<version>`
 /// gives.
-pub(crate) const PRETTIER: Release = Release {
+pub const PRETTIER: Release = Release {
     name: "prettier",
     version: "3.10.1",
     url: "https://registry.npmjs.org/prettier/-/prettier-3.10.1.tgz",
@@ -75,7 +75,7 @@ pub(crate) const PRETTIER: Release = Release {
     member: Some("package/bin/prettier.cjs"),
 };
 
-pub(crate) const TSC: Release = Release {
+pub const TSC: Release = Release {
     name: "tsc",
     version: "7.0.2",
     url: "https://github.com/microsoft/TypeScript/releases/download/v7.0.2/typescript-linux-x64.tgz",
@@ -92,7 +92,7 @@ const ZIG: Release = Release {
 };
 
 /// The digest comes from nextest's published `.sha256` file.
-pub(crate) const NEXTEST: Release = Release {
+pub const NEXTEST: Release = Release {
     name: "cargo-nextest",
     version: "0.9.151",
     url: "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/cargo-nextest-0.9.151-x86_64-unknown-linux-musl.tar.gz",
@@ -102,7 +102,7 @@ pub(crate) const NEXTEST: Release = Release {
 
 /// CI tests the minimum Terraform version in `deploy/aws/versions.tf`. The digest comes from
 /// the release's signed `SHA256SUMS`.
-pub(crate) const TERRAFORM: Release = Release {
+pub const TERRAFORM: Release = Release {
     name: "terraform",
     version: "1.15.9",
     url: "https://releases.hashicorp.com/terraform/1.15.9/terraform_1.15.9_linux_amd64.zip",
@@ -135,7 +135,7 @@ const RELEASES: [Release; 9] = [
 const HOST_CC: &str = "host-cc";
 const MUSL_CC: &str = "musl-cc";
 
-pub(crate) fn run_compiler_driver() -> Result<()> {
+pub fn run_compiler_driver() -> Result<()> {
     let mut args = env::args_os();
     let invoked = args.next().map(PathBuf::from);
     let flags: &[&str] = match invoked
@@ -158,7 +158,7 @@ pub(crate) fn run_compiler_driver() -> Result<()> {
 }
 
 /// Uses the pinned Zig C compiler and Rust linker for the static release binaries.
-pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
+pub fn musl_build(build: &mut Command) -> Result<()> {
     let zig = fetched(ZIG)?;
     let target = target_dir()?;
     musl_rustflags(build, &target)?;
@@ -194,7 +194,7 @@ pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn rustc(args: &[&str]) -> Result<String> {
+pub fn rustc(args: &[&str]) -> Result<String> {
     let mut command = stdx::process::command("rustc", Environment::Inherited);
     crate::read(command.current_dir(root()).args(args), STEP_TIMEOUT)
 }
@@ -247,7 +247,7 @@ fn musl_rustflags(build: &mut Command, target: &Path) -> Result<()> {
 }
 
 /// Prepares a `-plugin-dir` for registry-free `terraform init`.
-pub(crate) fn terraform_plugins() -> Result<PathBuf> {
+pub fn terraform_plugins() -> Result<PathBuf> {
     let provider = fetched(AWS_PROVIDER)?;
     let plugins = target_dir()?.join("terraform-plugins");
     let dir = plugins
@@ -269,7 +269,7 @@ pub(crate) fn terraform_plugins() -> Result<PathBuf> {
     Ok(plugins)
 }
 
-pub(crate) fn install() -> Result<()> {
+pub fn install() -> Result<()> {
     rustfmt()?;
     for release in RELEASES {
         let path = fetched(release)?;
@@ -283,7 +283,7 @@ pub(crate) fn install() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn rustfmt() -> Result<()> {
+pub fn rustfmt() -> Result<()> {
     let mut which = rustup(&["which", "--toolchain", RUSTFMT_TOOLCHAIN, "rustfmt"]);
     which.env("RUSTUP_AUTO_INSTALL", "0");
     let quiet = Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent)
@@ -307,7 +307,7 @@ fn rustup(args: &[&str]) -> Command {
 }
 
 /// Returns the executable in the shared cache, verifying the download on the first fetch.
-pub(crate) fn fetched(release: Release) -> Result<PathBuf> {
+pub fn fetched(release: Release) -> Result<PathBuf> {
     let Release {
         name,
         version,
@@ -431,7 +431,7 @@ fn fetch(release: Release, to: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn sha256(bytes: &[u8]) -> String {
+pub fn sha256(bytes: &[u8]) -> String {
     let mut hex = String::new();
     for byte in Sha256::digest(bytes) {
         let _ = write!(hex, "{byte:02x}");
@@ -439,7 +439,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
     hex
 }
 
-pub(crate) fn bsdtar() -> Result<Command> {
+pub fn bsdtar() -> Result<Command> {
     Ok(stdx::process::command(
         fetched(BSDTAR)?,
         Environment::Only(&[]),
@@ -448,7 +448,7 @@ pub(crate) fn bsdtar() -> Result<Command> {
 
 /// Unpacks `archive` into `dir`, as a zip if its name ends in `.zip` and as a tar otherwise, then
 /// removes the archive.
-pub(crate) fn unpack(archive: &Path, dir: &Path) -> Result<()> {
+fn unpack(archive: &Path, dir: &Path) -> Result<()> {
     let mut unpack = if archive.extension() == Some(OsStr::new("zip")) {
         // Info-ZIP's unzip has no long options.
         let mut unzip = stdx::process::command("unzip", Environment::Inherited);

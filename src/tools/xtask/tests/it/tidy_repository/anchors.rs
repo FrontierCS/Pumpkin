@@ -6,7 +6,7 @@ use crate::markdown::{attribute, code_spans, item, prose_lines, unquoted};
 
 /// The anchors of a Markdown document: those GitHub gives its headings, and the `id` or `name`
 /// of each `<a>` tag.
-pub(super) struct Anchors {
+pub struct Anchors {
     /// Each anchor, but for those of the headings in `unsure`.
     known: BTreeSet<String>,
     /// The anchor of each heading not in `unsure`, before a repeat's suffix.
@@ -19,7 +19,7 @@ impl Anchors {
     /// Whether `anchor` names one of them, or may name one of the headings in `unsure`. Such a
     /// heading may share its anchor with others, which shifts their suffixes, so while there is
     /// one, a known anchor with any suffix may name a heading too.
-    pub(super) fn may_name(&self, anchor: &str) -> bool {
+    pub fn may_name(&self, anchor: &str) -> bool {
         if self.known.contains(anchor) {
             return true;
         }
@@ -36,7 +36,7 @@ impl Anchors {
     }
 }
 
-pub(super) fn anchors(text: &str) -> Anchors {
+pub fn anchors(text: &str) -> Anchors {
     // The number of headings so far with each anchor, as github-slugger counts them:
     // https://github.com/Flet/github-slugger/blob/3461c4350868329c8530904d170358bca1d31448/index.js#L34-L47
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();

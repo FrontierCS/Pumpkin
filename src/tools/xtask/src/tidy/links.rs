@@ -3,7 +3,7 @@ use std::path::Path;
 const GITHUB: &str = "https://github.com/";
 
 /// Reports GitHub code links whose revision is a branch, tag or short commit ID.
-pub(crate) fn in_text(path: &str, text: &str) -> Vec<String> {
+pub fn in_text(path: &str, text: &str) -> Vec<String> {
     let mut problems = Vec::new();
     for (index, line) in text.lines().enumerate() {
         for (at, _) in line.match_indices(GITHUB) {

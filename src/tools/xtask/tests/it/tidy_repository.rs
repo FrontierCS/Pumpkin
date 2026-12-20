@@ -19,12 +19,12 @@ mod anchors;
 mod audience;
 mod ceilings;
 mod figures;
-pub(crate) mod limits;
+pub mod limits;
 mod links;
 mod manifests;
 mod page;
 mod retired_words;
-pub(crate) mod root;
+pub mod root;
 mod snapshots;
 
 // The 95th percentiles of module docs' and item docs' lengths in comparable Rust applications.
@@ -61,7 +61,7 @@ fn checkout() -> Repo<'static> {
     }
 }
 
-pub(crate) fn check(
+pub fn check(
     repo: &Repo<'_>,
     ceilings: limits::Ceilings<'_>,
     rules: &[retired::Retired],
@@ -361,6 +361,7 @@ fn scan(file: &str, tokens: TokenStream, found: &mut Found) {
                 ));
             }
         }
+        found.banned.extend(restricted(&tokens[at..]));
         if let TokenTree::Group(group) = &tokens[at] {
             scan(file, group.stream(), found);
         }
@@ -369,6 +370,32 @@ fn scan(file: &str, tokens: TokenStream, found: &mut Found) {
     found.docs.extend(item.over("an item's doc", ITEM_CAP));
     found.banned.extend(item.on_test());
     found.docs.extend(module.over("the module doc", MODULE_CAP));
+}
+
+fn restricted(tokens: &[TokenTree]) -> Option<(LineColumn, String)> {
+    let [TokenTree::Ident(word), TokenTree::Group(scope), ..] = tokens else {
+        return None;
+    };
+    if word != "pub" || scope.delimiter() != Delimiter::Parenthesis {
+        return None;
+    }
+    let mut tokens = scope.stream().into_iter();
+    let TokenTree::Ident(first) = tokens.next()? else {
+        return None;
+    };
+    let shown = if first == "in" {
+        "pub(in …)".to_owned()
+    } else if (first == "crate" || first == "super" || first == "self") && tokens.next().is_none() {
+        format!("pub({first})")
+    } else {
+        return None;
+    };
+    Some((
+        word.span().start(),
+        format!(
+            "`{shown}` restricts visibility: use a private item in a common parent or `pub` in a private module"
+        ),
+    ))
 }
 
 /// The attributes above an item, or the inner attributes of a module: where they start, how many

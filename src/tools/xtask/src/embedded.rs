@@ -18,13 +18,13 @@ const DIR: &str = env!("PUMPKIN_EMBEDDED");
 
 const PT_INTERP: u32 = 3;
 
-pub(crate) fn executables() -> impl Iterator<Item = &'static str> {
+pub fn executables() -> impl Iterator<Item = &'static str> {
     let executable = |file: &&File| !matches!(file.source, Source::ModalHelper);
     FILES.iter().filter(executable).map(|file| file.name)
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Profile {
+pub enum Profile {
     Debug,
     Release,
 }
@@ -38,7 +38,7 @@ impl Profile {
     }
 }
 
-pub(crate) fn build(profile: Profile) -> Result<&'static Path> {
+pub fn build(profile: Profile) -> Result<&'static Path> {
     let dirs: Vec<PathBuf> = (profile.directories().iter())
         .map(|name| Path::new(DIR).join(name))
         .collect();

@@ -1,6 +1,6 @@
 use super::Retired;
 
-pub(crate) const RULES: &[Retired] = &[
+pub const RULES: &[Retired] = &[
     Retired {
         word: "pod",
         replacement: "sandbox",

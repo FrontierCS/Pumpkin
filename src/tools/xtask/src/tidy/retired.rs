@@ -9,16 +9,16 @@ use super::{split, stem};
 
 #[path = "retired_words.rs"]
 mod retired_words;
-pub(crate) use retired_words::RULES;
+pub use retired_words::RULES;
 
-pub(crate) const RULES_PATH: &str = "src/tools/xtask/src/tidy/retired_words.rs";
+pub const RULES_PATH: &str = "src/tools/xtask/src/tidy/retired_words.rs";
 
-pub(crate) struct Retired {
+pub struct Retired {
     /// One lowercase word.
-    pub(crate) word: &'static str,
-    pub(crate) replacement: &'static str,
+    pub word: &'static str,
+    pub replacement: &'static str,
     /// Directories end in `/`. Other paths identify individual files.
-    pub(crate) exceptions: &'static [&'static str],
+    pub exceptions: &'static [&'static str],
 }
 
 fn covers(exception: &str, path: &str) -> bool {
@@ -30,20 +30,29 @@ fn covers(exception: &str, path: &str) -> bool {
 }
 
 /// Repository path exceptions do not apply to external texts.
-pub(super) fn in_texts(texts: &[(String, String)]) -> Vec<String> {
-    found(RULES, texts, false).0
+pub fn in_texts(retired: &[Retired], texts: &[(String, String)]) -> Vec<String> {
+    found(retired, texts, None)
 }
 
 /// Returns diagnostics and the pairs of rule and exception indices that matched.
-pub(crate) fn found(
+#[cfg(test)]
+pub fn in_repository(
     retired: &[Retired],
     files: &[(String, String)],
-    repository: bool,
 ) -> (Vec<String>, BTreeSet<(usize, usize)>) {
-    let mut problems = Vec::new();
     let mut used = BTreeSet::new();
+    let problems = found(retired, files, Some(&mut used));
+    (problems, used)
+}
+
+fn found(
+    retired: &[Retired],
+    files: &[(String, String)],
+    mut exceptions: Option<&mut BTreeSet<(usize, usize)>>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
     for (path, text) in files {
-        if repository && path == RULES_PATH {
+        if exceptions.is_some() && path == RULES_PATH {
             continue;
         }
         // After ASCII case folding, each stem occurs verbatim in its original identifier.
@@ -61,7 +70,7 @@ pub(crate) fn found(
                     if word_stem != stem(retired.word) {
                         continue;
                     }
-                    if repository
+                    if let Some(used) = &mut exceptions
                         && let Some(exception) = retired
                             .exceptions
                             .iter()
@@ -80,7 +89,7 @@ pub(crate) fn found(
             }
         }
     }
-    (problems, used)
+    problems
 }
 
 /// Lowercase words with their original identifier and its one-based column.

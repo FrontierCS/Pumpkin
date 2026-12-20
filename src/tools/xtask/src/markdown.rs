@@ -6,23 +6,23 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-pub(crate) const SHIPPED: [&str; 2] = ["README.md", "docs"];
+pub const SHIPPED: [&str; 2] = ["README.md", "docs"];
 
-pub(crate) const UNSHIPPED: [&str; 1] = ["docs/dev"];
+pub const UNSHIPPED: [&str; 1] = ["docs/dev"];
 
 /// A link's target as the document writes it.
-pub(crate) struct Link<'a> {
-    pub(crate) line: usize,
+pub struct Link<'a> {
+    pub line: usize,
     /// Where the target starts, counted in characters from 1.
-    pub(crate) column: usize,
-    pub(crate) target: &'a str,
+    pub column: usize,
+    pub target: &'a str,
     /// Whether an image embeds the target.
-    pub(crate) image: bool,
+    pub image: bool,
 }
 
 /// The links of `text`: inline links and images, reference definitions, and the targets of
 /// `<a href>` and `<img src>`, in the order they start.
-pub(crate) fn links(text: &str) -> Vec<Link<'_>> {
+pub fn links(text: &str) -> Vec<Link<'_>> {
     let mut links = Vec::new();
     let mut comment = None;
     for (line, content) in uncoded_lines(text) {
@@ -67,13 +67,13 @@ pub(crate) fn links(text: &str) -> Vec<Link<'_>> {
 }
 
 /// The byte offset in `line` of `part`, a slice of it.
-pub(crate) fn offset(line: &str, part: &str) -> usize {
+pub fn offset(line: &str, part: &str) -> usize {
     part.as_ptr() as usize - line.as_ptr() as usize
 }
 
 /// The path from the repository's root of `target`, which `document` names relative to its own
 /// directory, if it stays below the root.
-pub(crate) fn resolved(document: &str, target: &str) -> Option<String> {
+pub fn resolved(document: &str, target: &str) -> Option<String> {
     if target.starts_with('/') {
         return None;
     }
@@ -93,7 +93,7 @@ pub(crate) fn resolved(document: &str, target: &str) -> Option<String> {
 
 /// Whether `target` is a URL with a scheme, such as `https:` or `mailto:`, which the checks don't
 /// fetch, so that CI doesn't depend on the network.
-pub(crate) fn external(target: &str) -> bool {
+pub fn external(target: &str) -> bool {
     let scheme = target.split_once(':').map(|(scheme, _)| scheme);
     target.starts_with("//")
         || scheme.is_some_and(|scheme| {
@@ -107,7 +107,7 @@ pub(crate) fn external(target: &str) -> bool {
 
 /// `text` with each `%` and two hex digits replaced by the byte they encode, as a browser reads a
 /// link's path and fragment, or `text` itself if they don't encode UTF-8.
-pub(crate) fn decoded(text: &str) -> Cow<'_, str> {
+pub fn decoded(text: &str) -> Cow<'_, str> {
     if !text.contains('%') {
         return Cow::Borrowed(text);
     }
@@ -131,7 +131,7 @@ pub(crate) fn decoded(text: &str) -> Cow<'_, str> {
 
 /// The value of the attribute `name` that `tag`, the inside of an HTML tag after its name, gives
 /// in double quotes.
-pub(crate) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let opening = format!("{name}=\"");
     tag.match_indices(&opening).find_map(|(at, _)| {
         if !tag[..at].ends_with(char::is_whitespace) {
@@ -143,13 +143,13 @@ pub(crate) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// `line` without its indentation and blockquote markers, or its trailing whitespace.
-pub(crate) fn unquoted(line: &str) -> &str {
+pub fn unquoted(line: &str) -> &str {
     line.trim_start_matches(|c: char| c == '>' || c.is_whitespace())
         .trim_end()
 }
 
 /// Whether `line`, without its indentation, starts a list item.
-pub(crate) fn item(line: &str) -> bool {
+pub fn item(line: &str) -> bool {
     let after_number = line.trim_start_matches(|c: char| c.is_ascii_digit());
     let rest = if after_number.len() < line.len() {
         after_number.strip_prefix(['.', ')'])
@@ -212,7 +212,7 @@ fn definition(line: &str) -> Option<&str> {
 
 /// The byte ranges of `line`'s code spans, backticks included: a run of backticks to the next
 /// run of as many.
-pub(crate) fn code_spans(line: &str) -> Vec<Range<usize>> {
+pub fn code_spans(line: &str) -> Vec<Range<usize>> {
     let run = |at: usize| line.len() - line[at..].trim_start_matches('`').len() - at;
     let mut spans = Vec::new();
     let mut at = 0;
@@ -320,7 +320,7 @@ fn comments(line: &str, spans: &[Range<usize>], open: &mut Option<bool>) -> Vec<
 
 /// The lines of `text` outside its front matter and fenced code blocks, each with its number
 /// from 1.
-pub(crate) fn prose_lines(text: &str) -> Vec<(usize, &str)> {
+pub fn prose_lines(text: &str) -> Vec<(usize, &str)> {
     let lines: Vec<&str> = text.lines().collect();
     // GitHub shows front matter, between two `---` lines at the top, as a table.
     let front = (lines.first() == Some(&"---"))
