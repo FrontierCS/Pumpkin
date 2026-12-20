@@ -5111,6 +5111,15 @@ fn workflow_bodies_come_from_functions() {
     let dict = r#"{"file": "//judge.star", "def": "judge"}"#;
     let raw_final = BODY_WORKFLOW.replace("\"body\": judge", &format!("\"body\": {dict}"));
     assert!(checked(&raw_final).unwrap_err().contains("/final/body"));
+    let named = format!(
+        "{BODY_WORKFLOW}#- //lib/verify.star\ndef verify(target, payload, Strict: bool = False, \
+         *, metrics):\n    return {{}}\n"
+    );
+    let problems = checked(&named).unwrap_err();
+    assert!(
+        problems.starts_with("lib/verify.star:1:29: `Strict` is not a valid name"),
+        "{problems}"
+    );
 }
 
 #[test]

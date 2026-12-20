@@ -442,7 +442,10 @@ impl<'v> De<'v, '_> {
                 let Some(argument) = argument(param.annotation.as_ref(), default.as_ref()) else {
                     continue;
                 };
-                arguments.insert(param.name.text.clone(), argument);
+                let name = ir::Name::try_from(param.name.text.clone()).map_err(|message| {
+                    Error::new(Message::Whole(message)).at_key(param.name.span)
+                })?;
+                arguments.insert(name, argument);
             }
             if !arguments.is_empty() {
                 let arguments = serde_json::to_value(arguments).map_err(de::Error::custom)?;
