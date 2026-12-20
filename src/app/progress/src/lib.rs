@@ -16,6 +16,7 @@ use runtime::{
     Sandbox, Used, Writer,
 };
 use schema::ir::Name;
+use schema::sandbox::op::{CommandEnd, TransferEnd};
 use schema::words::counted;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,7 +34,7 @@ mod model;
 mod row;
 
 pub use agent::{caller_lane, line as agent_line};
-use child::{call_end, call_name, command, lease_end, lease_name, over_budget};
+use child::{call_end, call_name, command, exited, lease_end, lease_name, over_budget};
 pub use child::{called, leased};
 use clip::Clip;
 pub use clip::clipped;
@@ -225,6 +226,7 @@ fn phase(progress: &Progress, at: Duration) -> Phase {
     let Progress {
         hard_end,
         agents,
+        shared,
         calls,
         leases,
         work_end,
@@ -245,11 +247,15 @@ fn phase(progress: &Progress, at: Duration) -> Phase {
             .values()
             .filter(|agent| agent.sandbox.gone.is_none())
             .map(|agent| format!("{}'s sandbox", agent.role));
+        let shared = shared
+            .values()
+            .filter(|service| service.sandbox.gone.is_none());
+        let shared = shared.map(|service| format!("{}'s sandbox", service.role));
         let calls = calls.iter().filter(|call| call.sandbox.gone.is_none());
         let calls = calls.map(|call| format!("job {}", call.job));
         let leases = leases.iter().filter(|lease| lease.sandbox.gone.is_none());
         let leases = leases.map(|lease| format!("lease {}", lease.lease));
-        let waited: Vec<String> = agents.chain(calls).chain(leases).collect();
+        let waited: Vec<String> = agents.chain(shared).chain(calls).chain(leases).collect();
         let doing = match waited.split_last() {
             None => "the final call's start".to_owned(),
             Some((last, [])) => format!("the end of {last}"),
@@ -328,12 +334,38 @@ fn children(progress: &Progress, at: Duration) -> Vec<Phase> {
             };
             (sorted(progress, lease), phase)
         });
+    let shared = progress.shared.values();
+    let shared = shared
+        .filter(|service| service.sandbox.gone.is_none())
+        .map(|service| {
+            let asked = service.sandbox.asked;
+            ((asked, asked), work_target_phase(service))
+        });
     let members = agent::children(progress, at);
     let mut children: Vec<((Duration, Duration), Phase)> =
-        members.chain(calls).chain(leases).collect();
+        members.chain(shared).chain(calls).chain(leases).collect();
     // By when they began, stably, so that a call and a lease begun at once keep the core's order.
     children.sort_by_key(|(begun, _)| *begun);
     children.into_iter().map(|(_, child)| child).collect()
+}
+
+fn work_target_phase(service: &runtime::SharedSpan) -> Phase {
+    let Sandbox {
+        startup,
+        asked,
+        started,
+        ..
+    } = &service.sandbox;
+    let (since, bound) = match started {
+        Some(started) => (*started, None),
+        None => (*asked, startup.map(|startup| *asked + startup)),
+    };
+    Phase {
+        name: service.role.clone(),
+        since,
+        bound,
+        doing: work_target_line(service),
+    }
 }
 
 fn call_phase(call: &CallSpan, function: &str) -> Phase {
@@ -482,6 +514,25 @@ fn number_shown(number: f64) -> String {
 /// one line and cut after [`TEXT_SHOWN_BYTES`].
 pub fn call_failed(reason: &str) -> String {
     format!("failed: {}", clipped(Text::line(reason), TEXT_SHOWN_BYTES))
+}
+
+pub fn command_ended(end: &CommandEnd) -> String {
+    match end {
+        CommandEnd::TimedOut => "timed out".to_owned(),
+        CommandEnd::Unstarted => "didn't start".to_owned(),
+        CommandEnd::Exited(status) => exited(*status),
+    }
+}
+
+pub fn transfer_ended(end: &TransferEnd) -> String {
+    match end {
+        TransferEnd::Moved { entries, bytes } => format!(
+            "moved {}, {}",
+            counted(*entries, "entry"),
+            counted(*bytes, "byte")
+        ),
+        TransferEnd::Failed(reason) => format!("failed: {}", Text::line(reason)),
+    }
 }
 
 /// What a call's result shows, or `a result` if it shows nothing.
@@ -703,6 +754,18 @@ pub(crate) fn milestones(progress: &Progress) -> Vec<String> {
         if let Some(at) = agent.sandbox.started {
             let on = place(agent.sandbox.place.as_ref());
             milestones.push((at, format!("{} started on {on}", agent.role)));
+        }
+    }
+    for service in progress.shared.values() {
+        let which = format!("`work_phase` target {}", service.role);
+        if let Some(at) = service.sandbox.started {
+            let on = place(service.sandbox.place.as_ref());
+            milestones.push((at, format!("{which} started on {on}")));
+        }
+        if let Some(gone) = service.sandbox.gone {
+            let failed = (service.failure.as_ref())
+                .map_or_default(|reason| format!(": failed: {}", Text::line(reason)));
+            milestones.push((gone, format!("{which} ended{failed}")));
         }
     }
     // Ahead of the ends of the leases it closes and the final call's ask at the same instant.

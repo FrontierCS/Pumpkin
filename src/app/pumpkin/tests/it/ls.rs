@@ -529,6 +529,64 @@ fn lists_leases() {
     );
 }
 
+#[test]
+fn lists_a_work_target() {
+    let scratch = Scratch::new();
+    let mut ir = lease_task();
+    ir["roles"][1]["runtime"]["target"]["lifetime"] = json!("work_phase");
+    let [work, agent] = started_work(5);
+    let torn_down = json!([{ "kind": "tear_down_shared", "shared": 1 }]);
+    let log = [
+        work,
+        agent,
+        logged(
+            5,
+            json!({ "kind": "shared_started", "shared": 1 }),
+            json!([]),
+        ),
+        super::agent_exited(20),
+        logged(
+            22,
+            json!({ "kind": "agent_torn_down", "caller": "agent-0" }),
+            torn_down,
+        ),
+    ];
+    let held: Vec<File> = [10, 22]
+        .into_iter()
+        .zip(1_u64..)
+        .map(|(seconds, n)| {
+            let id = format!("20261115-090000-{n:08x}");
+            let driver = live(&scratch, &id, &cut(&log, seconds), Duration::from_secs(2));
+            scratch.write(&format!("runs/{id}/ir.json"), &ir);
+            driver
+        })
+        .collect();
+    let ls = masked(&ran(
+        scratch.pumpkin(&["ls", "--runs", "runs"]),
+        &scratch.0,
+        false,
+    ));
+    drop(held);
+    check(
+        &scratch,
+        [Step::Ran(ls)],
+        false,
+        &[],
+        &expect![[r#"
+        $ pumpkin ls --runs runs
+        exit status: Some(0)
+        printed:
+          live
+            20261115-090000-00000002  example/lease  ending     <t> of 1h59m  $0.00  the end of trainer's sandbox
+              trainer     <t>         `work_phase` target trainer on modal/a100_80 with unknown GPUs: running
+            20261115-090000-00000001  example/lease  work       <t> of 30m    $0.00  1 agent working
+              solver      <t> of 30m  no model request answered yet
+              trainer     <t>         `work_phase` target trainer on modal/a100_80 with unknown GPUs: running
+
+          2 runs: 2 live · $0.00"#]],
+    );
+}
+
 // A log's parts that don't read are left out and said by `ls` and the summary, and the rest of
 // their lines count; a run whose start doesn't read is listed, with no progress.
 #[test]

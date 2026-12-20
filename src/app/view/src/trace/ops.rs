@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use runtime::CallerName;
 use schema::ir::Name;
-use schema::sandbox::op::Receipt;
+use schema::sandbox::ExitStatus;
+use schema::sandbox::op::{CommandEnd, Receipt, TransferEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -74,30 +75,26 @@ impl Ops {
                 )
             }
             Some("command_ended") => {
-                let end = &event["end"];
-                let (result, failed) = match end["exited"]["code"].as_i64() {
-                    Some(code) => (format!("exit {code}"), code != 0),
-                    None => (end_text(end), true),
+                let Ok(end) = CommandEnd::deserialize(&event["end"]) else {
+                    return;
                 };
+                let failed = !matches!(end, CommandEnd::Exited(ExitStatus::Code(0)));
                 let work = number("lease").zip(number("command"));
                 (
                     work.map(|(lease, n)| Work::Command(lease, n)),
-                    result,
+                    progress::command_ended(&end),
                     failed,
                 )
             }
             Some("transfer_ended") => {
-                let moved = &event["end"]["moved"];
-                let (result, failed) = match (moved["bytes"].as_u64(), moved["entries"].as_u64()) {
-                    (Some(bytes), Some(entries)) => {
-                        (format!("moved {bytes} bytes, {entries} entries"), false)
-                    }
-                    _ => (end_text(&event["end"]), true),
+                let Ok(end) = TransferEnd::deserialize(&event["end"]) else {
+                    return;
                 };
+                let failed = matches!(end, TransferEnd::Failed(_));
                 let work = number("lease").zip(number("transfer"));
                 (
                     work.map(|(lease, n)| Work::Transfer(lease, n)),
-                    result,
+                    progress::transfer_ended(&end),
                     failed,
                 )
             }
@@ -204,19 +201,5 @@ fn returned_text(values: &[(Name, Value)]) -> String {
     match progress::shown_values(values) {
         shown if shown.is_empty() => "returned".to_owned(),
         shown => format!("returned {shown}"),
-    }
-}
-
-/// An end that isn't the one hoped for, in words: `timed_out`, or `failed: <why>`.
-fn end_text(end: &Value) -> String {
-    match end {
-        Value::String(kind) => kind.clone(),
-        Value::Object(fields) => {
-            (fields.iter().next()).map_or_default(|(kind, why)| match why.as_str() {
-                Some(why) => format!("{kind}: {why}"),
-                None => kind.clone(),
-            })
-        }
-        _ => String::new(),
     }
 }

@@ -109,8 +109,9 @@ fn requests(
                     target,
                     deflate,
                     controller,
+                    config,
                 } = request;
-                Ok(view.answer(&target, deflate, controller.into()))
+                Ok(view.answer(&target, deflate, controller.into(), config))
             }),
         };
         if !delivered(written)? {
@@ -272,9 +273,10 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
         prefixes,
         all,
         controller,
+        config,
     } = request;
     let at = &next::At::Controller {
-        config: None,
+        config,
         name: controller.into(),
     };
     let prefixes = &prefixes[..];

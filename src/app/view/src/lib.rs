@@ -96,9 +96,15 @@ impl Answering {
         }
     }
 
-    pub fn answer(&mut self, target: &str, deflate: bool, controller: String) -> Viewed {
+    pub fn answer(
+        &mut self,
+        target: &str,
+        deflate: bool,
+        controller: String,
+        config: Option<String>,
+    ) -> Viewed {
         let at = next::At::Controller {
-            config: None,
+            config,
             name: controller,
         };
         let home = &self.home;

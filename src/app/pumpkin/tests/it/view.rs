@@ -1466,8 +1466,10 @@ fn states_failures() {
         Some(returned(1.0)),
         &lease_places(Prices::Both),
     );
+    let lost = "20261110-193000-00000017";
+    write_record(&scratch, lost, true, None);
     let served = Served::start(&scratch);
-    let steps = [routed, unjudged, went_on].map(|id| {
+    let steps = [routed, unjudged, went_on, lost].map(|id| {
         let run = served.get(&format!("/api/runs/{id}"));
         let failures = fields(&json!({ "failures": run["failures"] }), &["failures"]);
         Step::Ran(format!(
@@ -1496,6 +1498,10 @@ fn states_failures() {
         failures:
           {"at":2.0,"evidence":[],"mark":{"at":2.0,"between":["solver","trainer"],"lane":"job 0","record":480,"role":"trainer"},"reason":"the job's sandbox didn't start","state":"failed","subject":{"job":0,"kind":"call"}}
           {"at":3.0,"evidence":[],"mark":{"at":3.0,"between":["solver","gpu"],"lane":"lease 0","record":605,"role":"gpu"},"reason":"the runner's sandbox didn't start","state":"failed","subject":{"kind":"lease","lease":0}}
+
+        "lost": "Run 20261110-193000-00000017 is lost: its driver ended without writing outcome.json, so nothing says how it ended"
+        failure: null
+        failures:
     "#]],
     );
 }
@@ -3479,6 +3485,18 @@ fn times_a_callers_ops() {
             json!({ "kind": "transfer_ended", "lease": 2, "transfer": 1, "end": { "moved": { "bytes": 96, "entries": 2 } } }),
         ),
         arrived(
+            18,
+            "job-1",
+            11,
+            json!({ "kind": "lease_run", "lease": 0 }),
+            json!([reply(11, json!({ "kind": "lease", "lease": 0 })),
+            { "kind": "run_command", "lease": 0, "command": 2 }]),
+        ),
+        ended(
+            18,
+            json!({ "kind": "command_ended", "lease": 0, "command": 2, "end": { "exited": { "signal": 9 } } }),
+        ),
+        arrived(
             19,
             "agent-0",
             10,
@@ -3506,16 +3524,17 @@ fn times_a_callers_ops() {
             end_ns="11000000000" failed=false kind="call" name="train" op=1 result="returned score=14" start_ns="2000000000"
             end_ns="4000000000" failed=true kind="call" name="train" op=2 result="refused: one call at a time" start_ns="4000000000"
             end_ns="5000000000" failed=false kind="output" name="final" op=3 result="stored" start_ns="5000000000"
-            end_ns="8000000000" failed=false kind="lease_put" name="lease 2" op=5 result="moved 840 bytes, 3 entries" start_ns="7000000000"
-            end_ns="12000000000" failed=true kind="lease_run" name="lease 2" op=6 result="timed_out" start_ns="9000000000"
+            end_ns="8000000000" failed=false kind="lease_put" name="lease 2" op=5 result="moved 3 entries, 840 bytes" start_ns="7000000000"
+            end_ns="12000000000" failed=true kind="lease_run" name="lease 2" op=6 result="timed out" start_ns="9000000000"
             failed=false kind="call" name="train" op=7 start_ns="13000000000"
             end_ns="15000000000" failed=true kind="call" name="train" op=8 result="failed: the sandbox was lost" start_ns="14000000000"
-            end_ns="17000000000" failed=false kind="lease_get" name="lease 2 in swe-000" op=9 result="moved 96 bytes, 2 entries" start_ns="16000000000"
+            end_ns="17000000000" failed=false kind="lease_get" name="lease 2 in swe-000" op=9 result="moved 2 entries, 96 bytes" start_ns="16000000000"
             end_ns="19000000000" failed=false kind="output" name="final" op=10 result="accepted" start_ns="19000000000"
             caller: "agent-0"
 
             job-1:
-            end_ns="10000000000" failed=false kind="lease_run" name="lease 0" op=4 result="exit 0" start_ns="6000000000"
+            end_ns="10000000000" failed=false kind="lease_run" name="lease 0" op=4 result="exited 0" start_ns="6000000000"
+            end_ns="18000000000" failed=true kind="lease_run" name="lease 0" op=11 result="ended by signal 9" start_ns="18000000000"
             caller: "job-1"
         "#]],
     );
