@@ -247,7 +247,7 @@ fn provider_run_tags() {
             "EC2",
             "Instance tag",
             "src/providers/ec2/src/launch.rs",
-            "pub(crate) const RUN_TAG: &str",
+            "pub const RUN_TAG: &str",
         ),
         (
             "Modal",

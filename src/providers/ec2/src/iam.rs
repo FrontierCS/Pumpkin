@@ -4,33 +4,34 @@
 //! Its sandboxes rely on the timer's role ([`timer`]) and the sandbox instances' ([`sandbox`]).
 //! A check of the envelope reads it with calls of its own ([`checker`]).
 
-use aws::iam::{Allow, Call, Condition, Ecr, Key, List, Part, Placeholder, Resource, Test, Values};
+use aws::Call;
+use aws::iam::{Allow, Condition, Ecr, Key, List, Part, Placeholder, Resource, Test, Values};
 
 use crate::launch::RUN_TAG;
 
 /// The ARNs of the envelope's launch templates, the only ones a create launches from.
-pub(crate) const LAUNCH_TEMPLATES: List = List::new("launch_template_arns");
+pub const LAUNCH_TEMPLATES: List = List::new("launch_template_arns");
 
 /// The instance types of the envelope's launch templates, the only ones a create launches.
-pub(crate) const INSTANCE_TYPES: List = List::new("instance_types");
+pub const INSTANCE_TYPES: List = List::new("instance_types");
 
 /// The ARN of the role of the sandbox instances' profile.
 pub const SANDBOX_ROLE: Placeholder = Placeholder::new("sandbox_role_arn");
 
 /// The ARN of the sandbox instances' instance profile.
-pub(crate) const SANDBOX_PROFILE: Placeholder = Placeholder::new("sandbox_profile_arn");
+pub const SANDBOX_PROFILE: Placeholder = Placeholder::new("sandbox_profile_arn");
 
 /// The ARN of the timer's role.
 pub const TIMER_ROLE: Placeholder = Placeholder::new("timer_role_arn");
 
 /// The name of the timer's schedule group.
-pub(crate) const TIMER_GROUP: Placeholder = Placeholder::new("timer_group");
+pub const TIMER_GROUP: Placeholder = Placeholder::new("timer_group");
 
 /// The ARN of the roles' images' repository.
-pub(crate) const ROLES_REPOSITORY: Placeholder = Placeholder::new("roles_repository_arn");
+pub const ROLES_REPOSITORY: Placeholder = Placeholder::new("roles_repository_arn");
 
 /// The ARN of the repository of the images of `sandboxd`.
-pub(crate) const SANDBOXD_REPOSITORY: Placeholder = Placeholder::new("sandboxd_repository_arn");
+pub const SANDBOXD_REPOSITORY: Placeholder = Placeholder::new("sandboxd_repository_arn");
 
 const REPOSITORIES: &[Resource] = &[
     Resource::Arn(&ROLES_REPOSITORY),
@@ -82,20 +83,20 @@ const RUN_TAGGED: Condition = Condition::new(
 );
 
 /// The IAM access needed to publish images to the envelope's ECR repositories.
-pub(crate) const ECR: Ecr = Ecr::push_pull(REPOSITORIES);
+const ECR: Ecr = Ecr::push_pull(REPOSITORIES);
 
 /// The provider's `aws` CLI calls.
-pub(crate) struct Calls {
-    pub(crate) identity: Call,
-    pub(crate) launch: Call,
-    pub(crate) set_timer: Call,
-    pub(crate) unset_timer: Call,
-    pub(crate) describe: Call,
-    pub(crate) terminate: Call,
-    pub(crate) console: Call,
+pub struct Calls {
+    pub identity: Call,
+    pub launch: Call,
+    pub set_timer: Call,
+    pub unset_timer: Call,
+    pub describe: Call,
+    pub terminate: Call,
+    pub console: Call,
 }
 
-pub(crate) const CALLS: Calls = Calls {
+pub const CALLS: Calls = Calls {
     identity: Call::open(["sts", "get-caller-identity"]),
     // From the envelope's templates alone, with none of the resources they name overridden. Only
     // the resources that a request tags have `aws:RequestTag`, so the others, which the second
@@ -177,12 +178,12 @@ const TIMER_SCHEDULES: &[Resource] = &[Resource::In(
     ],
 )];
 
-pub(crate) struct Checks {
-    pub(crate) templates: Call,
-    pub(crate) profile: Call,
+pub struct Checks {
+    pub templates: Call,
+    pub profile: Call,
 }
 
-pub(crate) const CHECKS: Checks = Checks {
+pub const CHECKS: Checks = Checks {
     templates: Call::new(
         ["ec2", "describe-launch-template-versions"],
         Allow::new(&["ec2:DescribeLaunchTemplateVersions"], &[Resource::Any]),

@@ -17,9 +17,9 @@ const CALL_ENVIRONMENT: process::Environment = process::Environment::Only(&["HOM
 // `uv` may first download the lock's packages and an interpreter, which takes seconds more, and
 // Modal's SDK retries a lost connection for about a minute, so past two a call is hung:
 // https://github.com/modal-labs/modal-client/blob/e2b9471f55b160328439a347c117f87a21ac7b69/py/modal/_utils/grpc_utils.py#L454-L455
-pub(crate) const ASK_TIMEOUT: Duration = Duration::from_mins(2);
+pub const ASK_TIMEOUT: Duration = Duration::from_mins(2);
 
-pub(crate) const EXPECTED: &str = "expected Modal to answer by then";
+const EXPECTED: &str = "expected Modal to answer by then";
 
 // Modal pulls the images and builds them within the call, with a role that it assumes through
 // STS's `AssumeRoleWithWebIdentity`. It asks for no `DurationSeconds`, so the credentials last
@@ -28,19 +28,19 @@ pub(crate) const EXPECTED: &str = "expected Modal to answer by then";
 // A copy that outlasts them fails. So an import that hasn't ended by then never will. Modal goes
 // on with a build whose call was killed, and a later import of the same image waits for that
 // build.
-pub(crate) const IMPORT_TIMEOUT: Duration = Duration::from_secs(3600);
+pub const IMPORT_TIMEOUT: Duration = Duration::from_secs(3600);
 
-pub(crate) fn installed() -> Result<PathBuf, String> {
+pub fn installed() -> Result<PathBuf, String> {
     embedded::path(Embedded::ModalHelper).map_err(|error| {
         format!("Modal is reached through a helper that `pumpkin` embeds: {error}")
     })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-pub(crate) struct Profile(String);
+pub struct Profile(String);
 
 impl Profile {
-    pub(crate) fn alone_in(&self, read: Vec<u8>) -> Option<toml::Table> {
+    pub fn alone_in(&self, read: Vec<u8>) -> Option<toml::Table> {
         let mut file: toml::Table = toml::from_str(&String::from_utf8(read).ok()?).ok()?;
         let table @ toml::Value::Table(_) = file.remove(&self.0)? else {
             return None;
@@ -63,7 +63,7 @@ impl fmt::Display for Profile {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "PathBuf")]
-pub(crate) struct ConfigFile(PathBuf);
+pub struct ConfigFile(PathBuf);
 
 impl TryFrom<PathBuf> for ConfigFile {
     type Error = String;
@@ -80,7 +80,7 @@ impl TryFrom<PathBuf> for ConfigFile {
 }
 
 impl ConfigFile {
-    pub(crate) fn present(&self, profile: &Profile) -> Result<(), String> {
+    pub fn present(&self, profile: &Profile) -> Result<(), String> {
         let path = &self.0;
         if path.try_exists().context(path.display())? {
             return Ok(());
@@ -97,7 +97,7 @@ impl ConfigFile {
 
 #[derive(Serialize)]
 #[serde(tag = "call", rename_all = "snake_case")]
-pub(crate) enum Request<'a> {
+pub enum Request<'a> {
     Ready,
     Import {
         references: Vec<&'a str>,
@@ -139,7 +139,7 @@ impl Request<'_> {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Environment {
+pub struct Environment {
     #[serde(deserialize_with = "required")]
     name: String,
     #[serde(deserialize_with = "required")]
@@ -154,10 +154,10 @@ impl fmt::Display for Environment {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Identity {
+pub struct Identity {
     #[serde(deserialize_with = "required")]
-    pub(crate) workspace: String,
-    pub(crate) environment: Environment,
+    pub workspace: String,
+    pub environment: Environment,
 }
 
 fn required<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
@@ -177,7 +177,7 @@ enum Answer<T> {
 }
 
 #[derive(Debug)]
-pub(crate) struct Script {
+pub struct Script {
     path: PathBuf,
     dir: PathBuf,
     profile: Profile,
@@ -185,12 +185,7 @@ pub(crate) struct Script {
 }
 
 impl Script {
-    pub(crate) fn new(
-        script: &Path,
-        dir: &Path,
-        profile: Profile,
-        config: Option<ConfigFile>,
-    ) -> Self {
+    pub fn new(script: &Path, dir: &Path, profile: Profile, config: Option<ConfigFile>) -> Self {
         Self {
             path: script.to_owned(),
             dir: dir.to_owned(),
@@ -199,12 +194,12 @@ impl Script {
         }
     }
 
-    pub(crate) fn identify(&self) -> Result<Identity, String> {
+    pub fn identify(&self) -> Result<Identity, String> {
         let call = self.prepare(&Request::Ready, None)?;
         call.run(Deadline::after(ASK_TIMEOUT), EXPECTED)
     }
 
-    pub(crate) fn identify_recorded(&self, environment: &Environment) -> Result<Identity, String> {
+    pub fn identify_recorded(&self, environment: &Environment) -> Result<Identity, String> {
         let call = self.prepare(&Request::Ready, Some(environment))?;
         call.run(Deadline::after(ASK_TIMEOUT), EXPECTED)
     }
@@ -242,28 +237,31 @@ impl Script {
 }
 
 #[derive(Debug)]
-pub(crate) struct Helper {
-    pub(crate) script: Script,
-    pub(crate) environment: Environment,
+pub struct Helper {
+    pub script: Script,
+    pub environment: Environment,
 }
 
 impl Helper {
-    pub(crate) fn call<T: DeserializeOwned>(
+    pub fn call<T: DeserializeOwned>(
         &self,
         request: &Request<'_>,
         by: Deadline,
     ) -> Result<T, String> {
-        self.call_expecting(request, by, EXPECTED)
+        self.prepare(request)?.run(by, EXPECTED)
     }
 
-    pub(crate) fn call_expecting<T: DeserializeOwned>(
+    pub fn call_expecting<T: DeserializeOwned>(
         &self,
         request: &Request<'_>,
         by: Deadline,
         expected: &str,
     ) -> Result<T, String> {
-        let call = self.script.prepare(request, Some(&self.environment))?;
-        call.run(by, expected)
+        self.prepare(request)?.run(by, expected)
+    }
+
+    fn prepare(&self, request: &Request<'_>) -> Result<Call, String> {
+        self.script.prepare(request, Some(&self.environment))
     }
 }
 

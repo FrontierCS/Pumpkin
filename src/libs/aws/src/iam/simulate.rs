@@ -18,10 +18,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{
-    ACCOUNT, Allow, Call, Condition, Key, List, PARTITION, Part, Placeholder, REGION, Resource,
-    Test, Values,
+    ACCOUNT, Allow, Condition, Key, List, PARTITION, Part, Placeholder, REGION, Resource, Test,
+    Values,
 };
-use crate::{Bound, Cli};
+use crate::{Bound, Call, Cli};
 
 /// The value that replaces a `*` in a resource's ARN. The simulator takes it as any other value
 /// of that part, such as an instance's ID.

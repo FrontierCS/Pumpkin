@@ -1,14 +1,6 @@
-//! What IAM must allow of each command that [`Cli`](crate::Cli) runs ([`Call`]), ECR's among them
-//! ([`Ecr`]). A principal's policy follows from what IAM must allow of each call that it makes
-//! ([`policy`]).
-//!
-//! A statement ([`Allow`]) names actions, the resources they act on and the conditions that the
-//! policy keys on. It names them as AWS's Service Authorization Reference gives them for the
-//! command's operation: <https://docs.aws.amazon.com/service-authorization/latest/reference/>. A
-//! call whose operation needs more than its own action states each action, as a launch that tags
-//! what it launches does. A value that only a deployment knows, such as the account, is a
-//! [`Placeholder`], or a [`List`] of values. A policy leaves them for Terraform's `templatefile` to
-//! fill. A deployment's check fills them to simulate the policy ([`Simulation`]).
+//! A principal's policy follows from the permissions declared on each
+//! [`Call`](crate::Call) it makes. Deployment-specific values are placeholders
+//! in the policy template and concrete values in the policy simulator.
 
 pub use self::policy::policy;
 pub use self::simulate::{Filling, Simulation, Unallowed, simulate};
@@ -160,8 +152,10 @@ impl Allow {
     /// A statement that allows `actions` on every resource but `resources`.
     pub const fn all_but(actions: &'static [&'static str], resources: &'static [Resource]) -> Self {
         Self {
+            actions,
+            resources,
             but: true,
-            ..Self::new(actions, resources)
+            conditions: &[],
         }
     }
 
@@ -169,52 +163,6 @@ impl Allow {
     #[must_use]
     pub const fn when(self, conditions: &'static [Condition]) -> Self {
         Self { conditions, ..self }
-    }
-}
-
-/// A command that `aws` runs, such as `ec2 run-instances`, and what IAM must allow of it.
-#[derive(Debug)]
-pub struct Call {
-    command: [&'static str; 2],
-    allow: Option<Allow>,
-    also: &'static [Allow],
-}
-
-impl Call {
-    /// `command`, its service and operation as `aws` names them. `allow` allows it.
-    pub const fn new(command: [&'static str; 2], allow: Allow) -> Self {
-        Self {
-            command,
-            allow: Some(allow),
-            also: &[],
-        }
-    }
-
-    /// `command`, which IAM allows every caller, as it does `sts get-caller-identity`.
-    // As iamlive's mapping lists such calls apart:
-    // https://github.com/iann0036/iamlive/blob/d8e67a2d9a422a00c9246531b3a5f3892c465585/iamlivecore/map.json#L3-L5
-    pub const fn open(command: [&'static str; 2]) -> Self {
-        Self {
-            command,
-            allow: None,
-            also: &[],
-        }
-    }
-
-    /// This call, which also needs what `also` allows. That may be the actions of the resources
-    /// that its operation makes.
-    #[must_use]
-    pub const fn also(self, also: &'static [Allow]) -> Self {
-        Self { also, ..self }
-    }
-
-    pub fn command(&self) -> [&'static str; 2] {
-        self.command
-    }
-
-    /// What IAM must allow of this call.
-    pub fn allows(&self) -> impl Iterator<Item = &Allow> {
-        self.allow.iter().chain(self.also)
     }
 }
 

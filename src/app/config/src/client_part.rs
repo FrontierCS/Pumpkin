@@ -4,14 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::controller;
-
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClientParts {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) modal: Option<modal::ClientPart>,
-}
+use crate::{ClientParts, controller};
 
 macro_rules! kinds {
     ($($kind:ident = $name:literal,)*) => {
@@ -40,27 +33,27 @@ enum Part<'a> {
     Modal(&'a modal::ClientPart),
 }
 
+pub fn credentials(
+    client: &ClientParts,
+    controller: &controller::Name,
+) -> Result<BTreeMap<ClientPartKind, Vec<u8>>, String> {
+    let mut credentials = BTreeMap::new();
+    for part in client.parts() {
+        let kind = part.kind();
+        let instead = format!("remove `[controllers.{controller}.aws.{}]`", kind.name());
+        let read = match part {
+            Part::Modal(part) => part.credentials(&instead)?,
+        };
+        credentials.extend(read.map(|read| (kind, read)));
+    }
+    Ok(credentials)
+}
+
 impl ClientParts {
     pub fn stand_ins(settings: &toml::Table) -> Self {
         Self {
             modal: named_in(settings, ClientPartKind::Modal).then(modal::ClientPart::stand_in),
         }
-    }
-
-    pub fn credentials(
-        &self,
-        controller: &controller::Name,
-    ) -> Result<BTreeMap<ClientPartKind, Vec<u8>>, String> {
-        let mut credentials = BTreeMap::new();
-        for part in self.parts() {
-            let kind = part.kind();
-            let instead = format!("remove `[controllers.{controller}.aws.{}]`", kind.name());
-            let read = match part {
-                Part::Modal(part) => part.credentials(&instead)?,
-            };
-            credentials.extend(read.map(|read| (kind, read)));
-        }
-        Ok(credentials)
     }
 
     pub fn kinds(&self) -> impl Iterator<Item = ClientPartKind> {

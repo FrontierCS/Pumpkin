@@ -7,7 +7,7 @@ use aws::{Cli, Problem};
 use super::Found;
 use crate::iam::{CHECK, Principal};
 
-pub(super) fn allowed(
+pub fn allowed(
     cli: &Cli,
     filling: &Filling,
     principals: &[(Principal, String, Vec<&'static Allow>)],

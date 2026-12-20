@@ -5,9 +5,8 @@ use std::path::Path;
 
 use engine::{Platform, Registry, RepositoryName};
 use provider::{
-    Assets, Console, Create, Creator, ImageRef, Listed, ListenDials, Listened, Listens, Meeting,
-    Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep,
-    Undeleted, Unusable,
+    Assets, Console, ImageRef, Listed, Listens, Meeting, Provider, PublishError, Ready,
+    Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted, Unusable,
 };
 use schema::ir::{self, GpuModel, Image, Name};
 use schema::sandbox::SANDBOXD_PATH;
@@ -74,7 +73,7 @@ impl Settings {
 pub struct SecretName(String);
 
 impl SecretName {
-    pub fn as_str(&self) -> &str {
+    fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -111,7 +110,7 @@ pub struct Images {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct SandboxClass {
+struct SandboxClass {
     /// The GPUs of each sandbox. A class with GPUs is offered only to roles that need them.
     gpu: Option<GpuTable>,
     /// The most CPU that a role placed in the class may need, in thousandths of a CPU.
@@ -390,7 +389,7 @@ impl Provider for Modal {
     }
 
     fn console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
-        self.read_console(run, id)
+        sandboxes::console(&self.reached, run, id)
     }
 }
 
@@ -437,12 +436,6 @@ impl Modal {
         );
         let by = Deadline::after(IMPORT_TIMEOUT);
         (self.reached.helper).call_expecting(&request, by, &expected)
-    }
-}
-
-impl Creator<ListenDials, Listened> for Modal {
-    fn create(&self, create: &Create, dials: ListenDials) -> Result<Listened, String> {
-        self.create_sandbox(create, &dials)
     }
 }
 

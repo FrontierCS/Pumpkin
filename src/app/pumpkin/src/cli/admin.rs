@@ -11,7 +11,7 @@ mod flags;
 use std::ffi::OsString;
 
 use aws::ParameterArn;
-use aws_host::iam::{self, Principal};
+use aws_host::Principal;
 use controller_host::host::{Kind, Target};
 
 use super::help::ADMIN;
@@ -50,7 +50,7 @@ fn command_of(command: flags::PumpkinAdminCmd) -> Result<Command, String> {
         Cmd::Policy(policy) => {
             let all = Principal::ALL;
             let principal = one_of("<principal>", all, Principal::name, policy.principal)?;
-            Command::Print(iam::policy(principal))
+            Command::Print(aws_host::policy(principal))
         }
         Cmd::Idle(_) => Command::Idle,
         Cmd::Members(_) => Command::Members,

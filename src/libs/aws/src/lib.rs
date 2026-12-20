@@ -1,13 +1,5 @@
-//! AWS's command line, `aws`, as Pumpkin runs it ([`Cli`]), parsed AWS identifiers, and EC2's
-//! instance metadata ([`imds`]).
-//!
-//! `Cli` runs only a declared [`Call`], which states what IAM must allow of it. So a principal's
-//! policy is what its code's calls state ([`iam::policy`]).
-//!
-//! Every call `aws` makes is in the region its [`Cli`] was made for, with the credentials that
-//! `aws` finds on its own, which on an EC2 instance are the instance's role. No variable of this
-//! process's environment, such as `AWS_REGION` or `AWS_PROFILE`, steers `aws` to another region
-//! or account.
+//! [`Cli`] runs AWS operations declared by [`Call`]. The client selects the region
+//! and lets the AWS CLI resolve credentials from its own configuration.
 
 use std::fmt;
 use std::process::Command;
@@ -19,32 +11,20 @@ use serde::{Deserialize, Serialize};
 use stdx::Deadline;
 use stdx::process::{self, Echo, Environment, Failure, Run};
 
-use crate::iam::Call;
+use crate::iam::Allow;
 
 pub mod iam;
 pub mod imds;
 mod problem;
 
-// Every command a provider runs is one AWS answers at once, in one page. Throttled, `aws` tries
-// again ([`RETRIES`]), waiting about 7 min in all at most; it gives up on a connection, and on a
-// read that gets nothing, after 60 s each. So past 10 min a command is hung, as on a credentials
-// process that never ends, or AWS is out, and only a bound turns that into a failure, rather
-// than a wait without end.
+// Allow the CLI to back off during bursts of throttling, but bound the
+// whole command in case a credential process or the service stops responding.
 const CALL_TIMEOUT: Duration = Duration::from_mins(10);
 
-/// The variables of `aws`'s own that set how it retries a request, which it gets beside
-/// [`CALL_ENVIRONMENT`]: 25 attempts in all, in its standard mode.
-// AWS throttles a burst of calls, as when many runs are launched at once, and `aws`, which makes
-// 3 attempts by default, then fails runs that only had to wait. Its standard mode waits a random
-// time before each retry, up to twice the last bound, from 1 s to 20 s at most, so 25 attempts
-// wait 7 min at most, half that on average; legacy mode, which a configuration may name, has no
-// such cap.
 const RETRIES: [(&str, &str); 2] = [("AWS_MAX_ATTEMPTS", "25"), ("AWS_RETRY_MODE", "standard")];
 
-/// What `aws` gets of this process's environment: what it needs to find its own configuration.
-// `HOME`, for `~/.aws`; `PATH`, for the programs its configuration may run for credentials; and
-// its own variables for where that configuration lives. Any other variable of its, such as
-// `AWS_REGION`, `AWS_PROFILE` or `AWS_ACCESS_KEY_ID`, would steer it past the region it is given.
+// Pass configuration locations without inheriting a caller's region,
+// profile selection or inline credentials.
 const CALL_ENVIRONMENT: Environment = Environment::Only(&[
     "HOME",
     "PATH",
@@ -287,14 +267,51 @@ pub struct ProfileRole {
 /// When an `aws` command is killed if it hasn't ended.
 #[derive(Clone, Copy)]
 pub enum Bound {
-    /// 10 min after it starts (`CALL_TIMEOUT`).
+    /// Apply the default timeout for one CLI invocation.
     Call,
     /// At a caller-provided deadline.
     By(Deadline),
 }
 
-/// The `aws` command line, AWS CLI v2, found on `PATH`, run in one region, given only the
-/// environment that finds its own configuration.
+/// A CLI operation and the permissions its caller needs. The same declaration
+/// drives command execution and IAM policy generation.
+#[derive(Debug)]
+pub struct Call {
+    command: [&'static str; 2],
+    allow: Option<Allow>,
+    also: &'static [Allow],
+}
+
+impl Call {
+    /// Give the service and operation as the CLI spells them.
+    pub const fn new(command: [&'static str; 2], allow: Allow) -> Self {
+        Self {
+            command,
+            allow: Some(allow),
+            also: &[],
+        }
+    }
+
+    /// Declare a call that requires no IAM allow statement.
+    pub const fn open(command: [&'static str; 2]) -> Self {
+        Self {
+            command,
+            allow: None,
+            also: &[],
+        }
+    }
+
+    /// Include permissions for additional actions, such as tagging resources at launch.
+    #[must_use]
+    pub const fn also(self, also: &'static [Allow]) -> Self {
+        Self { also, ..self }
+    }
+
+    pub fn allows(&self) -> impl Iterator<Item = &Allow> {
+        self.allow.iter().chain(self.also)
+    }
+}
+
 #[derive(Debug)]
 pub struct Cli {
     region: Region,
@@ -334,7 +351,10 @@ impl Cli {
         args: &[&str],
         bound: Bound,
     ) -> Result<T, String> {
-        serde_json::from_slice(&self.run(call, args, bound)?).map_err(|error| {
+        let bytes = self
+            .execute(call, args, bound)
+            .map_err(|failure| failure.to_string())?;
+        serde_json::from_slice(&bytes).map_err(|error| {
             format!(
                 "the JSON `{}` printed isn't of the form expected: {error}",
                 shown(call)
@@ -361,8 +381,8 @@ impl Cli {
     /// Runs `call` with `args`, its options, killed at `bound`, and returns what it prints on
     /// standard output.
     pub fn run(&self, call: &'static Call, args: &[&str], bound: Bound) -> Result<Vec<u8>, String> {
-        let output = process::run(&mut self.command(call, args), bounded(bound));
-        Ok(output.map_err(|failure| failure.to_string())?.stdout)
+        self.execute(call, args, bound)
+            .map_err(|failure| failure.to_string())
     }
 
     /// As [`run`](Self::run) does, but returns `None` if AWS reports that what it names doesn't
@@ -375,27 +395,24 @@ impl Cli {
     ) -> Result<Option<Vec<u8>>, String> {
         // How AWS CLI v2 writes the code of an error that AWS reports.
         let absent = "An error occurred (ResourceNotFoundException)";
-        match process::run(&mut self.command(call, args), bounded(bound)) {
-            Ok(output) => Ok(Some(output.stdout)),
+        match self.execute(call, args, bound) {
+            Ok(bytes) => Ok(Some(bytes)),
             Err(failure) if failure.reported().contains(absent) => Ok(None),
             Err(failure) => Err(failure.to_string()),
         }
     }
 
-    fn command(&self, call: &Call, args: &[&str]) -> Command {
+    fn execute(&self, call: &Call, args: &[&str], bound: Bound) -> Result<Vec<u8>, Failure> {
         let mut command = aws();
-        // After `args`, so that a failure is named by the command they give, as `aws` takes its
-        // global options anywhere: its parser of them reads every argument, and leaves the rest
-        // to the command.
-        // https://github.com/aws/aws-cli/blob/7372e144ac4a20def37cc46ba60f1bcce4aec215/awscli/clidriver.py#L454-L460
-        command.args(call.command()).args(args).args([
+        // Keep the service and operation first so failures identify the call.
+        command.args(call.command).args(args).args([
             "--no-cli-pager",
             "--output",
             "json",
             "--region",
             &self.region.0,
         ]);
-        command
+        process::run(&mut command, bounded(bound)).map(|output| output.stdout)
     }
 }
 
@@ -414,9 +431,8 @@ fn bounded(bound: Bound) -> Run<'static> {
     Run::new(bound, Echo::Silent)
 }
 
-/// How an error shows `call`'s command, such as `aws ec2 describe-images`, without its options,
-/// which can be long.
+// Diagnostics identify the call without including user-supplied arguments.
 fn shown(call: &Call) -> String {
-    let [service, operation] = call.command();
+    let [service, operation] = call.command;
     format!("aws {service} {operation}")
 }

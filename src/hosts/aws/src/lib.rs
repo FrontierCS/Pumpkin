@@ -2,7 +2,7 @@ pub mod client;
 mod controller_instances;
 pub mod deployment;
 mod gateway_ports;
-pub mod iam;
+mod iam;
 mod idle;
 mod release;
 
@@ -11,6 +11,7 @@ use std::net::Ipv4Addr;
 
 use gateway_ports::GATEWAY_PORTS;
 use host::settings::{Envelopes, Version};
+pub use iam::{HOST, JOB, Principal, policy};
 pub use idle::{IDLE, idle};
 pub use release::{install_links, mark_converged, release};
 use stdx::Context as _;

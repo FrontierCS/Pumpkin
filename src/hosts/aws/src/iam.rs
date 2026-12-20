@@ -1,4 +1,5 @@
-use aws::iam::{self, Allow, Call, Ecr, Placeholder, Resource};
+use aws::Call;
+use aws::iam::{self, Allow, Ecr, Placeholder, Resource};
 
 // Declares `Principal` and `ALL`, its principals in the order listed, so a principal added to
 // the list is in both.
@@ -127,8 +128,8 @@ pub const CHECK: Check = Check {
             &["iam:SimulatePrincipalPolicy"],
             &[
                 Resource::Arn(&CONTROLLER_ROLE),
-                Resource::Arn(&ec2::iam::TIMER_ROLE),
-                Resource::Arn(&ec2::iam::SANDBOX_ROLE),
+                Resource::Arn(&ec2::TIMER_ROLE),
+                Resource::Arn(&ec2::SANDBOX_ROLE),
                 Resource::Arn(&MODAL_PULL_ROLE),
             ],
         ),
@@ -150,8 +151,8 @@ pub fn allows(principal: Principal) -> Vec<&'static Allow> {
 fn principal_allows(principal: Principal) -> Vec<&'static Allow> {
     match principal {
         Principal::Controller => controller_allows(true, true),
-        Principal::Timer => ec2::iam::timer().collect(),
-        Principal::Sandbox => ec2::iam::sandbox().collect(),
+        Principal::Timer => ec2::timer().collect(),
+        Principal::Sandbox => ec2::sandbox().collect(),
         Principal::ModalPull => MODAL_PULL.allows().collect(),
         Principal::Client => {
             let Client { describe, start } = &CLIENT;
@@ -171,7 +172,7 @@ fn principal_allows(principal: Principal) -> Vec<&'static Allow> {
             [settings, members, instances, profile, simulate]
                 .into_iter()
                 .flat_map(Call::allows)
-                .chain(ec2::iam::checker())
+                .chain(ec2::checker())
                 .collect()
         }
     }
@@ -189,7 +190,7 @@ fn controller_allows(runs_modal: bool, uses_cache: bool) -> Vec<&'static Allow> 
     } = &HOST;
     let cache_access = uses_cache.then(|| CACHE_ECR.allows()).into_iter().flatten();
     let modal_access = runs_modal.then(|| MODAL_ECR.allows()).into_iter().flatten();
-    (ec2::iam::caller())
+    (ec2::caller())
         .chain(cache_access)
         .chain(modal_access)
         .chain(settings.allows())

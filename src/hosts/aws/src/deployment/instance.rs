@@ -3,35 +3,35 @@ use std::net::Ipv4Addr;
 use aws::{InstanceProfile, Problem};
 use serde::Deserialize;
 
-pub(crate) struct Described {
-    pub(crate) instance: Instance,
-    pub(crate) profile: Option<Result<InstanceProfile, String>>,
+pub struct Described {
+    pub instance: Instance,
+    pub profile: Option<Result<InstanceProfile, String>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub(crate) struct Instance {
+pub struct Instance {
     #[serde(rename = "InstanceId")]
-    pub(crate) id: String,
-    pub(crate) state: State,
+    pub id: String,
+    pub state: State,
     public_ip_address: Option<Ipv4Addr>,
-    pub(crate) iam_instance_profile: Option<ProfileNamed>,
+    pub iam_instance_profile: Option<ProfileNamed>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub(crate) struct State {
-    pub(crate) name: String,
+pub struct State {
+    pub name: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub(crate) struct ProfileNamed {
-    pub(crate) arn: String,
+pub struct ProfileNamed {
+    pub arn: String,
 }
 
 impl Described {
-    pub(crate) fn problems(&self, resource: &str) -> Vec<Problem> {
+    pub fn problems(&self, resource: &str) -> Vec<Problem> {
         let mut problems = Vec::new();
         match &self.profile {
             None => problems.push(Problem::new(
@@ -69,7 +69,7 @@ impl Described {
         problems
     }
 
-    pub(crate) fn unchecked(&self, resource: &str, name: &str) -> Option<Problem> {
+    pub fn unchecked(&self, resource: &str, name: &str) -> Option<Problem> {
         let wrong = match self.instance.state.name.as_str() {
             "running" => return None,
             "pending" => {
@@ -84,7 +84,7 @@ impl Described {
         Some(Problem::new(resource, wrong))
     }
 
-    pub(crate) fn role(&self) -> Option<&str> {
+    pub fn role(&self) -> Option<&str> {
         let Some(Ok(profile)) = &self.profile else {
             return None;
         };

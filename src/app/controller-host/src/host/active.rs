@@ -107,7 +107,7 @@ fn wait_until_empty(passwd: &UserPasswd) -> Result<Exit, String> {
         }
         if previous.is_none()
             && matches!(
-                crate::job::drain_status(&aws_host::iam::HOST.settings),
+                crate::job::drain_status(&aws_host::HOST.settings),
                 Some(DrainStatus {
                     drain: Ok(None),
                     ..
