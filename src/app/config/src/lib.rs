@@ -9,7 +9,7 @@ pub mod controller;
 mod unknown;
 
 use carrier::GatewayAddress;
-pub use client_part::{ClientPartKind, ClientParts};
+pub use client_part::ClientPartKind;
 use engine::{BuildKitConfig, RegistryConfig};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
@@ -18,7 +18,13 @@ use schema::workflow::{ByRole, Workflow};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use stdx::Context;
 pub use unknown::remove_unknown;
-use unknown::{refused, tables};
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientParts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modal: Option<modal::ClientPart>,
+}
 
 pub enum Execution {
     Local {
@@ -762,13 +768,6 @@ fn chosen(
 }
 
 fn target(path: &Path, text: &str) -> Result<Target, String> {
-    let shown = |mut error: toml::de::Error| {
-        error.set_input(Some(text));
-        error.to_string().trim_end().to_owned()
-    };
-    let document = toml::de::DeTable::parse(text).map_err(shown);
-    let document = document.context(path.display())?;
-    let parsed = tables(toml::Deserializer::from(document.clone()));
     let Tables {
         buildkit,
         registries,
@@ -776,13 +775,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
         gateway,
         mut upstreams,
         controllers,
-    } = match parsed {
-        Ok((tables, unknown)) if unknown.is_empty() => tables,
-        parsed => {
-            let parsed = parsed.map(|(_, unknown)| unknown).map_err(shown);
-            return Err(refused(path, document, parsed));
-        }
-    };
+    } = unknown::parse(path, text)?;
     unique(&upstreams).context(path.display())?;
     let dir = path.parent().unwrap_or(Path::new(""));
     for upstream in upstreams.0.values_mut() {
@@ -903,7 +896,7 @@ impl Client {
     }
 
     pub fn credentials(&self) -> Result<BTreeMap<ClientPartKind, Vec<u8>>, String> {
-        self.controller.parts().credentials(&self.controller.name)
+        client_part::credentials(self.controller.parts(), &self.controller.name)
     }
 }
 

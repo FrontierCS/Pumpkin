@@ -22,7 +22,7 @@ const RELAY_PORT: u16 = 7435;
 
 // Modal documents the CPU-only range, and says the range with a GPU depends on its model:
 // https://modal.com/docs/guide/resources
-pub(super) fn resources(limits: Resources, gpu: Option<&Gpu>) -> Result<(), &'static str> {
+pub fn resources(limits: Resources, gpu: Option<&Gpu>) -> Result<(), &'static str> {
     if gpu.is_none()
         && (!(125..=64_000).contains(&limits.cpu_millis.get())
             || !(128..=336 * 1024).contains(&limits.memory_bytes.mib()))
@@ -63,7 +63,7 @@ fn companion_reason(resources: Resources, held: usize) -> String {
     )
 }
 
-pub(crate) const COMPANIONS: CompanionLimit = CompanionLimit {
+pub const COMPANIONS: CompanionLimit = CompanionLimit {
     capacity: companions_held,
     explain: companion_reason,
 };
@@ -82,7 +82,7 @@ fn binary(bytes: impl Into<u128>) -> String {
 
 const MODAL_FILES: &str = "/__modal";
 
-pub(crate) fn asset_held(path: &AssetPath) -> Result<(), String> {
+pub fn asset_held(path: &AssetPath) -> Result<(), String> {
     let rest = path.as_str().strip_prefix(MODAL_FILES);
     if rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) {
         return Err(format!("Modal keeps its own files in `{MODAL_FILES}`"));
@@ -91,13 +91,13 @@ pub(crate) fn asset_held(path: &AssetPath) -> Result<(), String> {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Sandboxd<'a> {
+pub struct Sandboxd<'a> {
     path: &'a str,
     at: Vec<&'static str>,
 }
 
 impl<'a> Sandboxd<'a> {
-    pub(crate) fn published(sandboxd: &'a SandboxdRef, at: Vec<&'static str>) -> Self {
+    pub fn published(sandboxd: &'a SandboxdRef, at: Vec<&'static str>) -> Self {
         Self {
             path: sandboxd.as_str(),
             at,
@@ -106,7 +106,7 @@ impl<'a> Sandboxd<'a> {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Request<'a> {
+pub struct Request<'a> {
     run: &'a str,
     role: &'a str,
     image: &'a str,
@@ -143,7 +143,7 @@ struct Sidecar<'a> {
     start: Start,
 }
 
-pub(crate) fn request<'a>(
+pub fn request<'a>(
     create: &'a Create,
     dials: &'a ListenDials,
     gpu: Option<&'a str>,
@@ -249,7 +249,7 @@ fn listening(by: UnixTime, user: User) -> Vec<String> {
     args.into()
 }
 
-pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_hours(2);
+pub const FETCH_TIMEOUT: Duration = Duration::from_hours(2);
 
 // Each connect and each read of a fill's fetch may wait this long, the time that cargo lets a
 // download stall:
@@ -259,7 +259,7 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 // It turns a snapshot that hangs into a failure, and nothing else sizes it. A snapshot's time grows
 // with its files, and the SDK's default of 55 s leaves large files little room:
 // https://github.com/modal-labs/modal-client/blob/e2b9471f55b160328439a347c117f87a21ac7b69/py/modal/sandbox/_sandbox.py#L885-L892
-pub(crate) const SNAPSHOT_TIMEOUT: Duration = Duration::from_mins(10);
+pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_mins(10);
 
 const FILL_CPU_MILLIS: u64 = 4000;
 const FILL_MEMORY_MIB: u64 = 4096;
@@ -341,15 +341,15 @@ for dir in sorted(dirs, key=len, reverse=True):
 "#;
 
 #[derive(Serialize)]
-pub(crate) struct Fill<'a> {
+pub struct Fill<'a> {
     #[serde(flatten)]
-    pub(crate) how: Filling,
+    pub how: Filling,
     run: &'a str,
     files: Vec<Fetched<'a>>,
 }
 
 #[derive(Serialize)]
-pub(crate) struct Filling {
+pub struct Filling {
     args: [&'static str; 2],
     python: &'static str,
     cpu_millis: u64,
@@ -369,7 +369,7 @@ struct Fetched<'a> {
     sha256: &'a str,
 }
 
-pub(crate) fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles, timeout: Duration) -> Fill<'a> {
+pub fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles, timeout: Duration) -> Fill<'a> {
     let files = (files.as_slice().iter()).map(|file| {
         let AssetFile {
             path,
@@ -413,13 +413,13 @@ pub(crate) fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles, timeout: Duration
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Filled {
-    pub(crate) id: ImageId,
+pub struct Filled {
+    pub id: ImageId,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Made {
+pub struct Made {
     id: String,
     tunnels: Vec<Tunnel>,
     phases: Vec<Timed>,
@@ -456,7 +456,7 @@ impl Timed {
 }
 
 impl Made {
-    pub(crate) fn listened(self, began: Duration, relayed: bool) -> Result<Listened, String> {
+    pub fn listened(self, began: Duration, relayed: bool) -> Result<Listened, String> {
         let Self {
             id,
             tunnels,

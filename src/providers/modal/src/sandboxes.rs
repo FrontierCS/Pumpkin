@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use provider::{
-    Console, Create, Listed, ListenDials, Listened, RunTag, SandboxId, SandboxdRef, Sweep,
+    Console, Create, Creator, Listed, ListenDials, Listened, RunTag, SandboxId, SandboxdRef, Sweep,
     Undeleted,
 };
 use serde::Deserialize;
@@ -38,7 +38,7 @@ enum Undone {
     Refused(String),
 }
 
-pub(crate) fn publish_sandboxd(path: &Path) -> Result<SandboxdRef, String> {
+pub fn publish_sandboxd(path: &Path) -> Result<SandboxdRef, String> {
     let Some(shown) = path.to_str().filter(|_| path.is_absolute()) else {
         return Err(format!(
             "the sandboxd {} isn't at an absolute path of UTF-8: give one, as Modal's SDK \
@@ -49,12 +49,8 @@ pub(crate) fn publish_sandboxd(path: &Path) -> Result<SandboxdRef, String> {
     Ok(SandboxdRef::from(shown.to_owned()))
 }
 
-impl Modal {
-    pub(crate) fn create_sandbox(
-        &self,
-        create: &Create,
-        dials: &ListenDials,
-    ) -> Result<Listened, String> {
+impl Creator<ListenDials, Listened> for Modal {
+    fn create(&self, create: &Create, dials: ListenDials) -> Result<Listened, String> {
         let began = Machine.now();
         let Some(class) = self.classes.get(&create.class) else {
             return Err(format!(
@@ -63,7 +59,7 @@ impl Modal {
             ));
         };
         let gpu = class.gpu.as_ref().map(|gpu| gpu.name.written.as_str());
-        let request = Request::Create(create::request(create, dials, gpu, self.dials_from)?);
+        let request = Request::Create(create::request(create, &dials, gpu, self.dials_from)?);
         let made = self
             .reached
             .helper
@@ -74,25 +70,24 @@ impl Modal {
         (made.listened(began, !dials.companions.is_empty()))
             .map_err(|error| format!("{error}; the run's list finds the sandbox"))
     }
+}
 
-    pub(crate) fn read_console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
-        if !id.as_str().starts_with(ID_PREFIX) {
-            return Err(format!(
-                "`{}` is not a Modal sandbox's id: expected one of run {}'s",
-                id.as_str(),
-                run.as_str()
-            ));
-        }
-        let request = Request::Console {
-            run: run.as_str(),
-            id: id.as_str(),
-        };
-        let text = self
-            .reached
-            .helper
-            .call::<String>(&request, Deadline::after(ASK_TIMEOUT))?;
-        Ok(Console { text })
+pub fn console(reached: &Reached, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
+    if !id.as_str().starts_with(ID_PREFIX) {
+        return Err(format!(
+            "`{}` is not a Modal sandbox's id: expected one of run {}'s",
+            id.as_str(),
+            run.as_str()
+        ));
     }
+    let request = Request::Console {
+        run: run.as_str(),
+        id: id.as_str(),
+    };
+    let text = reached
+        .helper
+        .call::<String>(&request, Deadline::after(ASK_TIMEOUT))?;
+    Ok(Console { text })
 }
 
 impl Sweep for Reached {

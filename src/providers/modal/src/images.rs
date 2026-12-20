@@ -13,10 +13,10 @@ const ID_PREFIX: &str = "im-";
 /// The id of an image of Modal's: `im-`, then letters and digits.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
-pub(crate) struct ImageId(String);
+pub struct ImageId(String);
 
 impl ImageId {
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -43,7 +43,7 @@ impl From<ImageId> for AssetRef {
     }
 }
 
-pub(crate) fn asset_image(asset: &AssetRef) -> Result<&str, String> {
+pub fn asset_image(asset: &AssetRef) -> Result<&str, String> {
     match ImageId::try_from(asset.as_str().to_owned()) {
         Ok(_) => Ok(asset.as_str()),
         Err(_) => Err(format!(
@@ -54,12 +54,12 @@ pub(crate) fn asset_image(asset: &AssetRef) -> Result<&str, String> {
 }
 
 /// The reference of `image`, which Modal imported as `imported`, its id there.
-pub(crate) fn reference(imported: &str, image: &Image) -> ImageRef {
+pub fn reference(imported: &str, image: &Image) -> ImageRef {
     ImageRef::from(format!("{imported}@{image}"))
 }
 
 /// The id in Modal of `image`, as its reference holds it.
-pub(crate) fn imported(image: &ImageRef) -> Result<&str, String> {
+pub fn imported(image: &ImageRef) -> Result<&str, String> {
     match image.as_str().split_once('@') {
         Some((imported, _)) => Ok(imported),
         None => Err(format!(
@@ -70,13 +70,13 @@ pub(crate) fn imported(image: &ImageRef) -> Result<&str, String> {
 }
 
 /// The images of one publish, of which Modal imports each once, however often it is named.
-pub(crate) struct Batch<'a> {
+pub struct Batch<'a> {
     images: &'a [Image],
     distinct: BTreeSet<&'a Image>,
 }
 
 impl<'a> Batch<'a> {
-    pub(crate) fn of(images: &'a [Image]) -> Self {
+    pub fn of(images: &'a [Image]) -> Self {
         Self {
             images,
             distinct: images.iter().collect(),
@@ -85,7 +85,7 @@ impl<'a> Batch<'a> {
 
     /// Each image of the batch once, in the order in which [`references`](Self::references)
     /// takes their ids.
-    pub(crate) fn distinct(&self) -> impl Iterator<Item = &'a Image> {
+    pub fn distinct(&self) -> impl Iterator<Item = &'a Image> {
         self.distinct.iter().copied()
     }
 
@@ -93,7 +93,7 @@ impl<'a> Batch<'a> {
     /// Modal of the batch's [`distinct`](Self::distinct) images, in their order.
     ///
     /// Fails if `imported` isn't one id for each distinct image.
-    pub(crate) fn references(self, imported: Vec<String>) -> Result<Vec<ImageRef>, String> {
+    pub fn references(self, imported: Vec<String>) -> Result<Vec<ImageRef>, String> {
         let Self { images, distinct } = self;
         if imported.len() != distinct.len() {
             return Err(format!(

@@ -72,8 +72,8 @@ pub fn check(settings: &ParameterArn) -> Result<Exit, String> {
         providers(config, &mut filling, &mut found.problems);
     }
     let roles = [
-        (Principal::Timer, &ec2::iam::TIMER_ROLE),
-        (Principal::Sandbox, &ec2::iam::SANDBOX_ROLE),
+        (Principal::Timer, &ec2::TIMER_ROLE),
+        (Principal::Sandbox, &ec2::SANDBOX_ROLE),
         (Principal::ModalPull, &iam::MODAL_PULL_ROLE),
     ];
     for (principal, role) in roles {

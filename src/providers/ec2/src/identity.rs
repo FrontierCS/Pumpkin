@@ -23,7 +23,7 @@ use std::net::IpAddr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-pub(crate) use certificates::IDENTITY_CERTIFICATES;
+pub use certificates::IDENTITY_CERTIFICATES;
 use ec2_boot::Identity;
 use provider::Admits;
 use ring::signature::{RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, UnparsedPublicKey};
@@ -40,7 +40,7 @@ const KEY_BITS: std::ops::RangeInclusive<usize> = 1024..=8192;
 /// The identity documents of an envelope's instances: those that its region's key signs, which
 /// name its account and region.
 #[derive(Clone, Debug)]
-pub(crate) struct Documents {
+pub struct Documents {
     // The key as PKCS#1's `RSAPublicKey`, in DER, as `ring` takes it.
     key: Vec<u8>,
     account: String,
@@ -59,7 +59,7 @@ struct Document {
 
 impl Documents {
     /// The documents that AWS's key for `region` signs ([`IDENTITY_CERTIFICATES`]), of `account`.
-    pub(crate) fn of_region(region: &str, account: String) -> Result<Self, String> {
+    pub fn of_region(region: &str, account: String) -> Result<Self, String> {
         let certificate = (IDENTITY_CERTIFICATES.iter())
             .find(|(named, _)| *named == region)
             .map(|(_, certificate)| *certificate);
@@ -75,7 +75,7 @@ impl Documents {
     }
 
     /// The documents that `certificate`'s key signs, of `account` and `region`.
-    pub(crate) fn of(certificate: &str, account: String, region: String) -> Result<Self, String> {
+    pub fn of(certificate: &str, account: String, region: String) -> Result<Self, String> {
         let key = rsa_key(certificate).map_err(|why| {
             format!(
                 "AWS's certificate for region `{region}` holds no RSA key that can be read: \
@@ -89,7 +89,7 @@ impl Documents {
         })
     }
 
-    pub(crate) fn admits(self, instance_id: String) -> Admits {
+    pub fn admits(self, instance_id: String) -> Admits {
         Box::new(move |attestation: &Attestation, peer: IpAddr| {
             self.is_of(attestation, &instance_id, peer)
         })

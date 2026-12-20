@@ -2,18 +2,36 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde::{Deserialize as _, Deserializer};
+use stdx::Context as _;
 use toml::Spanned;
 use toml::de::DeTable;
 
 use super::Tables;
 
-pub(super) enum Step {
+enum Step {
     Key(String),
     Index(usize),
     Variant,
 }
 
-pub(super) fn refused(
+pub fn parse(path: &Path, text: &str) -> Result<Tables, String> {
+    let shown = |mut error: toml::de::Error| {
+        error.set_input(Some(text));
+        error.to_string().trim_end().to_owned()
+    };
+    let document = DeTable::parse(text)
+        .map_err(shown)
+        .context(path.display())?;
+    match tables(toml::Deserializer::from(document.clone())) {
+        Ok((tables, unknown)) if unknown.is_empty() => Ok(tables),
+        parsed => {
+            let parsed = parsed.map(|(_, unknown)| unknown).map_err(shown);
+            Err(refused(path, document, parsed))
+        }
+    }
+}
+
+fn refused(
     path: &Path,
     document: Spanned<DeTable<'_>>,
     parsed: Result<Vec<Vec<Step>>, String>,
@@ -214,7 +232,7 @@ fn containerd_moved(tables: &toml::Table) -> Option<String> {
     ))
 }
 
-pub(super) fn tables<'de, D: Deserializer<'de>>(
+fn tables<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<(Tables, Vec<Vec<Step>>), D::Error> {
     let mut unknown = Vec::new();

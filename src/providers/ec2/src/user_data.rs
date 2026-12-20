@@ -21,7 +21,7 @@ const EXTRACT_BOOT_PATH: &str = "/run/pumpkin/extract-boot.py";
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The user data that boots `start`'s sandbox.
-pub(crate) fn user_data(start: &Start) -> Result<String, String> {
+pub fn user_data(start: &Start) -> Result<String, String> {
     // Whole microseconds, as logind takes the time, of whole seconds, so the deadline is the
     // start's to the second.
     let pulls_by_micros = u128::from(start.pulls_by_unix_seconds) * 1_000_000;

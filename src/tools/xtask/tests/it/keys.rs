@@ -75,8 +75,8 @@ fn policy_placeholders() {
         "src/hosts/aws/src",
         "src/providers/ec2/src",
     ]);
-    let policies = (aws_host::iam::Principal::ALL.iter())
-        .map(|principal| (principal.name(), aws_host::iam::policy(*principal)));
+    let policies = (aws_host::Principal::ALL.iter())
+        .map(|principal| (principal.name(), aws_host::policy(*principal)));
     let mut taken: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for (principal, policy) in policies {
         for written in policy.split("${").skip(1) {

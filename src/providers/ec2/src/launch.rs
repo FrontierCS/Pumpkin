@@ -11,9 +11,11 @@ use aws::Bound;
 use ec2_boot::{Start, boot_lines};
 use jiff::Timestamp;
 use provider::{
-    Admits, Console, Create, Created, Listed, Role, RunTag, SandboxId, Sweep, Undeleted, UnixTime,
+    Admits, Console, Create, Created, Creator, Listed, Role, RunTag, SandboxId, Sweep, Undeleted,
+    UnixTime,
 };
 use schema::ir::Name;
+use schema::sandbox::PrivateDial;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use stdx::{Context as _, Deadline};
@@ -22,7 +24,7 @@ use crate::iam::CALLS;
 use crate::user_data::user_data;
 use crate::{Ec2, InstanceClass, Reached};
 
-pub(crate) const RUN_TAG: &str = "pumpkin:run";
+pub const RUN_TAG: &str = "pumpkin:run";
 
 const ROLE_TAG: &str = "pumpkin:role";
 
@@ -38,13 +40,9 @@ const DESCRIBE_EVERY: Duration = Duration::from_secs(5);
 // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Filtering.html
 const FILTER_VALUES: usize = 200;
 
-impl Ec2<'_> {
-    /// Launches an instance, sets its hard-end timer, and waits until EC2 lists it.
-    pub(crate) fn create_instance(
-        &self,
-        create: &Create,
-        gateway: SocketAddr,
-    ) -> Result<(Created, Admits), String> {
+impl Creator<PrivateDial, (Created, Admits)> for Ec2<'_> {
+    fn create(&self, create: &Create, dial: PrivateDial) -> Result<(Created, Admits), String> {
+        let gateway = dial.gateway;
         let Create {
             run,
             name,
@@ -103,7 +101,9 @@ impl Ec2<'_> {
         };
         Ok((created, admits))
     }
+}
 
+impl Ec2<'_> {
     fn launch(
         &self,
         class: &InstanceClass,
@@ -214,30 +214,29 @@ impl Ec2<'_> {
             thread::sleep(left.min(before_by).min(DESCRIBE_EVERY));
         }
     }
+}
 
-    pub(crate) fn read_console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
-        let not_ours = || {
-            format!(
-                "`{}` is no sandbox of run `{}`: name one that the run's list finds",
-                id.as_str().escape_debug(),
-                run.as_str()
-            )
-        };
-        let Ok(id) = InstanceId::try_from(id.as_str().to_owned()) else {
-            return Err(not_ours());
-        };
-        // Describe by ID so recently terminated instances are still readable, then verify run tag.
-        let found = (self.reached).described(&[ids_filter([&id])], Bound::Call)?;
-        if !(found.iter()).any(|found| found.instance_id == id && found.is_of(run)) {
-            return Err(not_ours());
-        }
-        let read = ["--instance-id", &id.0, "--latest"];
-        let ConsoleOutput { output } =
-            (self.reached.cli).json(&CALLS.console, &read, Bound::Call)?;
-        let output = output.unwrap_or_default();
-        let text = boot_lines(&output).flat_map(|line| [line, "\n"]).collect();
-        Ok(Console { text })
+pub fn console(reached: &Reached, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
+    let not_ours = || {
+        format!(
+            "`{}` is no sandbox of run `{}`: name one that the run's list finds",
+            id.as_str().escape_debug(),
+            run.as_str()
+        )
+    };
+    let Ok(id) = InstanceId::try_from(id.as_str().to_owned()) else {
+        return Err(not_ours());
+    };
+    // Describe by ID so recently terminated instances are still readable, then verify run tag.
+    let found = reached.described(&[ids_filter([&id])], Bound::Call)?;
+    if !(found.iter()).any(|found| found.instance_id == id && found.is_of(run)) {
+        return Err(not_ours());
     }
+    let read = ["--instance-id", &id.0, "--latest"];
+    let ConsoleOutput { output } = reached.cli.json(&CALLS.console, &read, Bound::Call)?;
+    let output = output.unwrap_or_default();
+    let text = boot_lines(&output).flat_map(|line| [line, "\n"]).collect();
+    Ok(Console { text })
 }
 
 impl Sweep for Reached {

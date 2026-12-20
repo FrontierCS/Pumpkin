@@ -34,12 +34,12 @@ const CALL_TIMEOUT: Duration = FILL_TIMEOUT.saturating_add(ASK_TIMEOUT);
 
 /// The ids of the images that this machine's fills made. Only the machine's user reaches them.
 #[derive(Debug)]
-pub(crate) struct Fills {
+pub struct Fills {
     dir: PathBuf,
 }
 
 impl Fills {
-    pub(crate) fn in_dir(dir: &Path) -> Self {
+    pub fn in_dir(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
         }

@@ -4,4 +4,4 @@ use std::ops::RangeInclusive;
 /// ephemeral ports. The install requires the host's range to be within them.
 // https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/net/ipv4/af_inet.c#L1805
 // https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/Documentation/networking/ip-sysctl.rst#L1341-L1348
-pub(crate) const GATEWAY_PORTS: RangeInclusive<u16> = 32768..=60999;
+pub const GATEWAY_PORTS: RangeInclusive<u16> = 32768..=60999;

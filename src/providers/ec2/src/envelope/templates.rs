@@ -9,7 +9,7 @@ use serde::Deserialize;
 /// describe-launch-template-versions` prints its `LaunchTemplateData`.
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub(crate) struct Data {
+pub struct Data {
     instance_type: Option<String>,
     iam_instance_profile: Option<ProfileNamed>,
 }
@@ -24,13 +24,13 @@ struct ProfileNamed {
 
 /// What a set of templates names, each value once.
 #[derive(Debug, Default)]
-pub(crate) struct Named {
-    pub(crate) instance_types: BTreeSet<String>,
+pub struct Named {
+    pub instance_types: BTreeSet<String>,
     /// The names of the instance profiles.
-    pub(crate) profiles: BTreeSet<String>,
+    pub profiles: BTreeSet<String>,
 }
 
-pub(crate) fn named<'d>(templates: impl IntoIterator<Item = &'d Data>) -> Named {
+pub fn named<'d>(templates: impl IntoIterator<Item = &'d Data>) -> Named {
     let mut named = Named::default();
     for data in templates {
         named.instance_types.extend(data.instance_type.clone());

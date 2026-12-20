@@ -4,8 +4,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use aws::iam::Call;
-use aws::{Bound, Cli, ParameterArn};
+use aws::{Bound, Call, Cli, ParameterArn};
 use serde::Deserialize;
 use stdx::Deadline;
 

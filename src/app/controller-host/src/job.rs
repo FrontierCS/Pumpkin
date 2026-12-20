@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
-use aws_host::iam::JOB;
+use aws_host::JOB;
 use config::ClientPartKind;
 use controller_protocol::link;
 use controller_protocol::manifest::{Entry, Kind, Manifest};
@@ -59,7 +59,7 @@ pub(crate) struct DrainStatus {
 
 const DRAIN_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) fn drain_status(call: &'static aws::iam::Call) -> Option<DrainStatus> {
+pub(crate) fn drain_status(call: &'static aws::Call) -> Option<DrainStatus> {
     let target = crate::host::target_if_present().ok()??;
     let source = target.settings();
     let value = source.read_within(call, DRAIN_CHECK_TIMEOUT).ok()?;

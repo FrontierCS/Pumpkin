@@ -8,12 +8,10 @@ use embedded::Embedded;
 use engine::{BuildKit, Platform, Registry, RegistryTarget, RepositoryName};
 use identity::Documents;
 use provider::{
-    Admits, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider,
-    PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
-    Unusable,
+    Assets, Console, ImageRef, Listed, Meeting, Provider, PublishError, Ready, Reservation, Role,
+    RunTag, SandboxId, SandboxdRef, Sweep, Undeleted, Unusable,
 };
 use schema::ir::{self, CpuFlag, CpuModel, Image, Name};
-use schema::sandbox::PrivateDial;
 use schema::workflow::{Class, Offers, StartupSeconds, UsdPerHour};
 use serde::{Deserialize, Serialize};
 use workspace::Workspace;
@@ -21,7 +19,8 @@ use workspace::Workspace;
 use crate::iam::CALLS;
 
 pub mod envelope;
-pub mod iam;
+mod iam;
+pub use iam::{SANDBOX_ROLE, TIMER_ROLE, caller, checker, sandbox, timer};
 mod identity;
 mod launch;
 mod user_data;
@@ -418,13 +417,7 @@ impl Provider for Ec2<'_> {
     }
 
     fn console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
-        self.read_console(run, id)
-    }
-}
-
-impl Creator<PrivateDial, (Created, Admits)> for Ec2<'_> {
-    fn create(&self, create: &Create, dial: PrivateDial) -> Result<(Created, Admits), String> {
-        self.create_instance(create, dial.gateway)
+        launch::console(&self.reached, run, id)
     }
 }
 
