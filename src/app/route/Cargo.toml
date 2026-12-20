@@ -4,7 +4,6 @@ description = "Admits an agent's model requests and forwards them upstream."
 edition.workspace = true
 
 [lib]
-test = false
 doctest = false
 
 [dependencies]

@@ -1,13 +1,5 @@
-//! Reading a kept model exchange, of any API, into what any API's conversation holds: each of
-//! its items as one kind of [`Item`].
-//!
-//! A request's body is one as it went upstream, which a record's reader rebuilds from the items the
-//! record keeps apart. A kept request file holds digests in place of its tools and instructions,
-//! which this reader would read as no tools and as text.
-//!
-//! What a body holds is the provider's, so reading it never fails: an item of a form that the
-//! reader doesn't know is [`Item::Other`], and an event it doesn't know is passed over. Each API's
-//! forms are its own module's; what the reader makes of them is the same for every API.
+//! Decode the request as sent upstream, after restoring any fields stored separately.
+//! Unknown request items survive as [`Item::Other`]. Unknown response events are skipped.
 
 mod chat;
 mod generate_content;
@@ -93,12 +85,11 @@ pub struct Config {
     pub tools: Vec<String>,
 }
 
-/// What one API's reader knows of its forms.
-pub(crate) struct Dialect {
+struct Dialect {
     // As deepseek-harness's `isTokenDelta` takes a chunk for the first token: a delta of text,
     // reasoning or a call's arguments that is not empty, or a call's delta that names it,
     // https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/llm/llm/src/assistant-stream.ts#L242-L258
-    pub(crate) output: usage::Output,
+    output: usage::Output,
     item: fn(&Value) -> Vec<Item>,
     unmarked: fn(&Value) -> Value,
     /// The entries of a request's body, its conversation's and those of the fields that the
@@ -113,7 +104,11 @@ pub(crate) struct Dialect {
 /// The items of a stream's events, why it stopped, and whether it ended.
 type Streamed = (Vec<Item>, Option<String>, bool);
 
-pub(crate) fn dialect(api: Api) -> &'static Dialect {
+pub fn output(api: Api) -> usage::Output {
+    dialect(api).output
+}
+
+fn dialect(api: Api) -> &'static Dialect {
     match api {
         Api::Responses => &responses::DIALECT,
         Api::Chat => &chat::DIALECT,

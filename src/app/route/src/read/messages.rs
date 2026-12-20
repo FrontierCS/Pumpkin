@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Config, Dialect, Item, Streamed, config_of, joined, string, text};
 
-pub(super) const DIALECT: Dialect = Dialect {
+pub const DIALECT: Dialect = Dialect {
     output,
     item,
     unmarked,

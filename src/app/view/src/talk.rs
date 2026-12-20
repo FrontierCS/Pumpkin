@@ -13,7 +13,7 @@ use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 /// The model upstream, which every role with a route reaches: an end of edges, but no role.
-pub(super) const MODEL: &str = "model";
+pub const MODEL: &str = "model";
 
 #[derive(Default)]
 struct Traffic {
@@ -43,26 +43,26 @@ struct Work {
 }
 
 /// The talk of one run, to which each record of its log is `take`n in order.
-pub(super) struct Talk {
+pub struct Talk {
     roles: Vec<Value>,
     /// Each grant that names a role, and the final call, as JSON: the role that may call, the
     /// role it reaches, and its kind.
     grants: Vec<Value>,
     edges: BTreeMap<(String, String, &'static str), Traffic>,
     /// Each lease's runner role, for the leases started so far.
-    pub(super) runners: BTreeMap<u64, String>,
+    pub runners: BTreeMap<u64, String>,
     work: BTreeMap<u64, Vec<Work>>,
     /// The times at which each lane's model requests were answered.
-    pub(super) answered: BTreeMap<CallerName, Vec<f64>>,
+    pub answered: BTreeMap<CallerName, Vec<f64>>,
     /// The times of the answers in `answered` that failed or were not forwarded.
-    pub(super) failed: BTreeMap<CallerName, Vec<f64>>,
+    pub failed: BTreeMap<CallerName, Vec<f64>>,
     reading: Reading,
 }
 
 impl Talk {
     /// The talk of a run before its log, with the roles of its `ir`, as placed in `places` and
     /// routed by `routes`, which is `None` where the run's routes are unknown.
-    pub(super) fn new(
+    pub fn new(
         ir: &ir::Workflow,
         places: &BTreeMap<String, Place>,
         routes: Option<&BTreeMap<String, Vec<RouteEntry>>>,
@@ -134,7 +134,7 @@ impl Talk {
     }
 
     /// Adds one log `record`.
-    pub(super) fn take(&mut self, record: &Value) {
+    pub fn take(&mut self, record: &Value) {
         let at = super::when(record).unwrap_or_default();
         let request = &record["event"]["request"];
         for action in record["actions"].as_array().into_iter().flatten() {
@@ -144,7 +144,7 @@ impl Talk {
     }
 
     /// The role of `caller`, for an agent of the IR or a job whose call has started.
-    pub(super) fn role(&self, caller: CallerName) -> Option<String> {
+    pub fn role(&self, caller: CallerName) -> Option<String> {
         match caller {
             CallerName::Agent(_) => self.reading.agents.get(&caller).cloned(),
             CallerName::Job(job) => self.reading.jobs.get(&job).cloned(),
@@ -152,19 +152,19 @@ impl Talk {
     }
 
     /// The roles of `lease`'s holder and of its runner.
-    pub(super) fn ends(&self, lease: u64) -> Option<(String, String)> {
+    pub fn ends(&self, lease: u64) -> Option<(String, String)> {
         let holder = self.reading.holders.get(&lease)?.clone();
         Some((holder, self.runners.get(&lease)?.clone()))
     }
 
     /// The roles of the caller and of the target of `job`'s call, for a call of a job function.
-    pub(super) fn call_ends(&self, job: u64) -> Option<(String, String)> {
+    pub fn call_ends(&self, job: u64) -> Option<(String, String)> {
         let caller = self.reading.callers.get(&job)?.clone();
         Some((caller, self.reading.jobs.get(&job)?.clone()))
     }
 
     /// The name of the role that the IR declares at `index`.
-    pub(super) fn role_at(&self, index: u64) -> Option<String> {
+    pub fn role_at(&self, index: u64) -> Option<String> {
         let role = self.roles.get(usize::try_from(index).ok()?)?;
         role["name"].as_str().map(str::to_owned)
     }
@@ -349,7 +349,7 @@ impl Talk {
     }
 
     /// The roles, the grants and the edges as the page reads them.
-    pub(super) fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         let edges: Vec<Value> = (self.edges.iter())
             .map(|((from, to, kind), traffic)| {
                 json!({
@@ -366,7 +366,7 @@ impl Talk {
     }
 
     /// The commands and transfers of `lease`'s runner so far, with when each began and ended.
-    pub(super) fn work_json(&self, lease: u64) -> Value {
+    pub fn work_json(&self, lease: u64) -> Value {
         let work = self.work.get(&lease).map_or(&[][..], Vec::as_slice);
         let work: Vec<Value> = (work.iter())
             .map(|work| {

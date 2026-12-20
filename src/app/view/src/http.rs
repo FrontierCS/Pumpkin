@@ -11,33 +11,33 @@ use miniz_oxide::deflate::{CompressionLevel, compress_to_vec_zlib};
 
 /// Most bytes of a request's head that `read` takes in; a longer head is refused. A browser's
 /// `GET`, with the cookies it keeps for `localhost`, takes a few KiB.
-pub(super) const HEAD_MAX_BYTES: u64 = 64 * 1024;
+const HEAD_MAX_BYTES: u64 = 64 * 1024;
 
 /// Most bytes of a request's body that `read` takes in and drops; the view's only `POST` has none.
 const BODY_MAX_BYTES: u64 = 1024;
 
 /// How long a connection may take to send its request, from its first byte, and to take its
 /// answer, from the first byte written: no other connection is answered meanwhile.
-pub(super) const STALL: Duration = Duration::from_secs(10);
+pub const STALL: Duration = Duration::from_secs(10);
 
 /// How long an accepted connection, which holds back no other, may send nothing before the server
 /// drops it: as long as nginx's default `client_header_timeout`
 /// (<https://github.com/nginx/nginx/blob/d17f1d249d386de1282222172f526973fcd8a702/src/http/ngx_http_core_module.c#L3626-L3627>).
-pub(super) const IDLE: Duration = Duration::from_secs(60);
+pub const IDLE: Duration = Duration::from_secs(60);
 
 /// The `Host` names of this machine's loopback, the only ones a request may name: a page of
 /// another site that has its own name resolve to `127.0.0.1` names its own host, and is refused.
-pub(super) const HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
+pub const HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
 
 /// Every response's content security policy: a page may load and run only the view's own scripts,
 /// style and font, never an inline script, a style attribute or another site's file, and no
 /// frame may hold it, so that text of a record that a page shows can never run as code.
-pub(super) const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
      font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; \
      frame-ancestors 'none'";
 
 /// The request header that carries the view's token.
-pub(super) const TOKEN_HEADER: &str = "X-Pumpkin-Token";
+pub const TOKEN_HEADER: &str = "X-Pumpkin-Token";
 
 // A controller's view's status and type are parsed into these before they are relayed, so that
 // they can't add a header to the head.
@@ -95,18 +95,18 @@ spelled! {
 }
 
 /// A request read by `read`, or a `GET` built by `Request::get`.
-pub(super) struct Request {
-    pub(super) method: Method,
-    pub(super) target: String,
-    pub(super) path: String,
+pub struct Request {
+    pub method: Method,
+    pub target: String,
+    pub path: String,
     query: Vec<(String, String)>,
-    pub(super) origin: Option<String>,
-    pub(super) token: Option<String>,
-    pub(super) deflate: bool,
+    pub origin: Option<String>,
+    pub token: Option<String>,
+    pub deflate: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Method {
+pub enum Method {
     Get,
     Post,
 }
@@ -115,7 +115,7 @@ impl Request {
     /// A `GET` of `target`, a path with an optional query, naming no origin or token.
     ///
     /// Refuses a query that no form encodes.
-    pub(super) fn get(target: &str, deflate: bool) -> Result<Self, Response> {
+    pub fn get(target: &str, deflate: bool) -> Result<Self, Response> {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         Ok(Self {
             method: Method::Get,
@@ -129,7 +129,7 @@ impl Request {
     }
 
     /// The first value of the query's `name`, percent-decoded.
-    pub(super) fn query(&self, name: &str) -> Option<&str> {
+    pub fn query(&self, name: &str) -> Option<&str> {
         let mut values = self.query.iter().filter(|(named, _)| named == name);
         values.next().map(|(_, value)| value.as_str())
     }
@@ -137,7 +137,7 @@ impl Request {
     /// The query's `name` as a whole number, or `None` where it is absent.
     ///
     /// Refuses a value that is no whole number.
-    pub(super) fn number(&self, name: &str) -> Result<Option<u64>, Response> {
+    pub fn number(&self, name: &str) -> Result<Option<u64>, Response> {
         let Some(value) = self.query(name) else {
             return Ok(None);
         };
@@ -151,7 +151,7 @@ impl Request {
 }
 
 /// What the server answers: a status, a body and how the body is encoded.
-pub(super) struct Response {
+pub struct Response {
     status: Status,
     content_type: ContentType,
     body: Body,
@@ -173,21 +173,21 @@ enum Body {
 
 impl Response {
     /// A `200 OK` with `value` as its body.
-    pub(super) fn json(value: &serde_json::Value) -> Self {
+    pub fn json(value: &serde_json::Value) -> Self {
         Self::json_text(value.to_string())
     }
 
-    pub(super) fn json_text(text: String) -> Self {
+    pub fn json_text(text: String) -> Self {
         Self::bytes(ContentType::Json, text.into_bytes())
     }
 
     /// This response under another status.
-    pub(super) fn with_status(self, status: Status) -> Self {
+    pub fn with_status(self, status: Status) -> Self {
         Self { status, ..self }
     }
 
     /// An upstream view's response, passed on with the status, type and encoding it came with.
-    pub(super) fn relayed(
+    pub fn relayed(
         status: Status,
         content_type: ContentType,
         body: Vec<u8>,
@@ -202,7 +202,7 @@ impl Response {
     }
 
     /// A `200 OK` with `body`, of `content_type`.
-    pub(super) fn bytes(content_type: ContentType, body: Vec<u8>) -> Self {
+    pub fn bytes(content_type: ContentType, body: Vec<u8>) -> Self {
         Self {
             status: Status::Ok,
             content_type,
@@ -212,11 +212,7 @@ impl Response {
     }
 
     /// A `200 OK` for a file whose compressed form, if smaller, is made once by the caller.
-    pub(super) fn file(
-        content_type: ContentType,
-        body: Vec<u8>,
-        deflated: Option<Vec<u8>>,
-    ) -> Self {
+    pub fn file(content_type: ContentType, body: Vec<u8>, deflated: Option<Vec<u8>>) -> Self {
         Self {
             status: Status::Ok,
             content_type,
@@ -229,7 +225,7 @@ impl Response {
     }
 
     /// This response marked as one that never changes, which a browser may keep.
-    pub(super) fn immutable(self) -> Self {
+    pub fn immutable(self) -> Self {
         Self {
             immutable: true,
             ..self
@@ -237,7 +233,7 @@ impl Response {
     }
 
     /// A response of `status` whose JSON body names `message`, for a request that can't be served.
-    pub(super) fn refused(status: Status, message: &str) -> Self {
+    pub fn refused(status: Status, message: &str) -> Self {
         let body = serde_json::json!({ "error": message }).to_string();
         Self {
             status,
@@ -248,16 +244,16 @@ impl Response {
     }
 }
 
-pub(super) struct Sent {
-    pub(super) status: Status,
-    pub(super) content_type: ContentType,
-    pub(super) body: Vec<u8>,
-    pub(super) deflated: bool,
-    pub(super) immutable: bool,
+pub struct Sent {
+    pub status: Status,
+    pub content_type: ContentType,
+    pub body: Vec<u8>,
+    pub deflated: bool,
+    pub immutable: bool,
 }
 
 impl Response {
-    pub(super) fn sent(self, deflate: bool) -> Sent {
+    pub fn sent(self, deflate: bool) -> Sent {
         let Self {
             status,
             content_type,
@@ -289,7 +285,7 @@ impl Response {
 /// `body` deflated at `level`, in zlib's format, which HTTP's `deflate` names
 /// ([RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.4.1.2)), or `None` where that
 /// is no shorter.
-pub(super) fn deflated(body: &[u8], level: CompressionLevel) -> Option<Vec<u8>> {
+pub fn deflated(body: &[u8], level: CompressionLevel) -> Option<Vec<u8>> {
     let deflated = compress_to_vec_zlib(body, level as u8);
     (deflated.len() < body.len()).then_some(deflated)
 }
@@ -317,7 +313,7 @@ fn accepts_deflate(codings: &str) -> bool {
 /// # Errors
 ///
 /// The connection's failure, or a read that passes `due`.
-pub(super) fn read(stream: &TcpStream, due: Instant) -> io::Result<Result<Request, Response>> {
+pub fn read(stream: &TcpStream, due: Instant) -> io::Result<Result<Request, Response>> {
     let mut head = BufReader::new(Due { stream, due }.take(HEAD_MAX_BYTES));
     let mut line = String::new();
     head.read_line(&mut line)?;
@@ -471,7 +467,7 @@ fn on_loopback(host: Option<&str>) -> Result<(), Response> {
 
 /// Writes `response` to `stream`, compressed if `deflate` and the response has a smaller form,
 /// within `STALL`, and closes the connection.
-pub(super) fn write(stream: TcpStream, response: Response, deflate: bool) -> io::Result<()> {
+pub fn write(stream: TcpStream, response: Response, deflate: bool) -> io::Result<()> {
     let Sent {
         status,
         content_type,

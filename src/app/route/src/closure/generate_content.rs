@@ -24,7 +24,7 @@ const FUNCTION_CALL: Spelled = ["functionCall", "function_call"];
 const FUNCTION_DECLARATIONS: Spelled = ["functionDeclarations", "function_declarations"];
 const FUNCTION_RESPONSE: Spelled = ["functionResponse", "function_response"];
 
-pub(super) const RULES: Rules = Rules {
+pub const RULES: Rules = Rules {
     endpoint: Endpoint::Models {
         prefix: "/v1beta/models/",
         // A stream without `alt=sse` is one JSON array, whose usage no reader of events finds.

@@ -20,7 +20,7 @@ use super::{Address, Exchanges, TRACE_PASSES, Trace, diff, stats};
 const SEARCH_QUERY_BYTES: usize = 1024;
 
 /// What a request of a run's trace asks for, below `/api/runs/<id>/`.
-pub(crate) enum Asked {
+pub enum Asked {
     Steps {
         caller: CallerName,
         since: Option<u64>,
@@ -71,14 +71,14 @@ pub(crate) enum Asked {
 
 /// The bytes of an exchange that a request asks for.
 #[derive(Clone, Copy)]
-pub(crate) enum Side {
+pub enum Side {
     Request,
     Response,
 }
 
 /// What `parts`, the path's parts past the run's id, and `request` ask for; refused if nothing
 /// is there, or a number, caller, kind or digest is none.
-pub(crate) fn asked(parts: &[&str], request: &Request) -> Result<Asked, Response> {
+pub fn asked(parts: &[&str], request: &Request) -> Result<Asked, Response> {
     let exchange = |n: &str, part| {
         let request = n
             .parse()
@@ -247,14 +247,14 @@ fn named<T: DeserializeOwned>(name: &str) -> Result<T, Error> {
 }
 
 /// What a trace's request is answered with: JSON, or bytes as kept.
-pub(crate) enum Answer {
+pub enum Answer {
     Json(Value),
     Bytes(Response),
 }
 
 impl View {
     /// The answer to `asked`, of run `id`'s trace, or one of its exchanges or items.
-    pub(crate) fn trace(&mut self, id: &provider::RunTag, asked: Asked) -> Result<Answer, Failed> {
+    pub fn trace(&mut self, id: &provider::RunTag, asked: Asked) -> Result<Answer, Failed> {
         let mut passes = std::mem::take(&mut self.trace);
         let answered = self.traced(id, asked, &mut passes);
         // A live run's pass, if dropped, is made again at its page's next poll, which reads every

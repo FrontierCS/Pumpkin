@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use expect_test::{Expect, expect};
-use route::read::{self, Item, Reply};
+use route::{Item, Reply};
 use schema::ir::Api;
 use serde_json::{Value, json};
 
@@ -33,7 +33,7 @@ fn check(cases: &[(&str, Api, &[u8])], expect: &Expect) {
             events,
             first_output,
             whole,
-        } = read::answer(api, response);
+        } = route::answer(api, response);
         for &at in &events {
             assert!(
                 response[at..].starts_with(b"data:"),
@@ -66,7 +66,7 @@ fn requests() {
         (Api::GenerateContent, GENERATE_CONTENT_REQUEST),
     ] {
         let body: Value = serde_json::from_str(body).unwrap();
-        let items = read::items(api, &body);
+        let items = route::items(api, &body);
         // A record keeps each item apart, and the reader reads one alone as it does in its body,
         // after the entries of the fields it reads first, such as the Messages API's `system`.
         let field = match api {
@@ -74,12 +74,13 @@ fn requests() {
             Api::Chat | Api::Messages => "messages",
             Api::GenerateContent => "contents",
         };
-        let alone = (body[field].as_array().unwrap().iter()).flat_map(|item| read::item(api, item));
+        let alone =
+            (body[field].as_array().unwrap().iter()).flat_map(|item| route::item(api, item));
         assert!(items.ends_with(&alone.collect::<Vec<_>>()), "{api}");
-        let config = read::config(api, &body);
+        let config = route::config(api, &body);
         // The field that names the tools holds every tool that the config reads.
-        let field = read::tools_field(api);
-        let tools = read::config(api, &json!({ field: body[field] })).tools;
+        let field = route::tools_field(api);
+        let tools = route::config(api, &json!({ field: body[field] })).tools;
         assert_eq!(tools, config.tools);
         writeln!(out, "{api}: {config:?}\n{}", shown(&items)).unwrap();
     }
@@ -340,7 +341,7 @@ const CHAT_CALLS: &str = concat!(
 );
 
 /// A stream of Chat Completions that makes a custom tool's call, its input in two deltas.
-pub(crate) const CHAT_CUSTOM: &str = concat!(
+pub const CHAT_CUSTOM: &str = concat!(
     "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
     "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"custom\",\"custom\":{\"name\":\"apply_patch\",\"input\":\"*** Begin\"}}]}}]}\n\n",
     "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"custom\":{\"input\":\" Patch\"}}]}}]}\n\n",
@@ -355,12 +356,12 @@ fn messages_of_any_form() {
     // Only a prefix that holds the line of the last event, `message_stop`, is a whole answer.
     let last_line_at = MESSAGES_STREAM.len() - "\n".len();
     for at in 0..=MESSAGES_STREAM.len() {
-        let reply = read::answer(Api::Messages, &MESSAGES_STREAM.as_bytes()[..at]);
+        let reply = route::answer(Api::Messages, &MESSAGES_STREAM.as_bytes()[..at]);
         assert_eq!(reply.whole, at >= last_line_at, "a stream cut at byte {at}");
     }
     for at in 0..=MESSAGES_REQUEST.len() {
         if let Ok(body) = serde_json::from_str::<Value>(&MESSAGES_REQUEST[..at]) {
-            read::items(Api::Messages, &body);
+            route::items(Api::Messages, &body);
         }
     }
     // The last is of the right form: a thinking budget, and a system prompt of one text.
@@ -373,11 +374,11 @@ fn messages_of_any_form() {
     let mut out = String::new();
     for body in wrong {
         let body: Value = serde_json::from_str(body).unwrap();
-        let config = read::config(Api::Messages, &body);
+        let config = route::config(Api::Messages, &body);
         writeln!(
             out,
             "{config:?}\n{}",
-            shown(&read::items(Api::Messages, &body))
+            shown(&route::items(Api::Messages, &body))
         )
         .unwrap();
     }
@@ -413,7 +414,9 @@ fn messages_resent_unmarked() {
             "content": "a.txt", "cache_control": mark }] }),
     ];
     let unmarked = |items: &[Value]| -> Vec<Value> {
-        let unmarked = items.iter().map(|item| read::unmarked(Api::Messages, item));
+        let unmarked = items
+            .iter()
+            .map(|item| route::unmarked(Api::Messages, item));
         unmarked.collect()
     };
     assert!(unmarked(&next).starts_with(&unmarked(&first)));
@@ -426,12 +429,12 @@ fn messages_resent_unmarked() {
     ];
     let mut out = String::new();
     for item in first.iter().chain(&next).chain(&others) {
-        writeln!(out, "{}", read::unmarked(Api::Messages, item)).unwrap();
+        writeln!(out, "{}", route::unmarked(Api::Messages, item)).unwrap();
     }
     // Another API's item is as it was sent, whatever it holds.
     let responses = json!({ "type": "message", "role": "user",
         "content": [{ "type": "input_text", "text": "Solve the task", "cache_control": mark }] });
-    writeln!(out, "{}", read::unmarked(Api::Responses, &responses)).unwrap();
+    writeln!(out, "{}", route::unmarked(Api::Responses, &responses)).unwrap();
     expect![[r#"
         {"content":"Solve the task","role":"user"}
         {"content":"Solve the task","role":"user"}

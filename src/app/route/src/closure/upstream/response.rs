@@ -3,34 +3,35 @@ use std::time::Duration;
 
 use schema::ir::ModelName;
 
+use super::Closed;
 use crate::usage::Scan;
-use crate::{Answer, Closed, Cut, Keep, ReadIdle, ReadWait};
+use crate::{Answer, Cut, Keep, ReadIdle};
 
 /// A forwarded HTTP response, accumulated as its body arrives.
 pub struct ResponseBody {
     model: ModelName,
     stream: bool,
-    pub(super) status: u16,
+    pub status: u16,
     request_id: Option<String>,
     scan: Scan,
     read_idle: ReadIdle,
     by: Duration,
 }
 
-impl Closed<'_> {
-    pub fn response(
-        &self,
+impl ResponseBody {
+    pub fn new(
+        closed: &Closed<'_>,
         status: u16,
         request_id: Option<String>,
         read_idle: ReadIdle,
         by: Duration,
-    ) -> ResponseBody {
-        ResponseBody {
-            model: self.model().clone(),
-            stream: self.stream(),
+    ) -> Self {
+        Self {
+            model: closed.model().clone(),
+            stream: closed.stream(),
             status,
             request_id,
-            scan: self.scan(),
+            scan: closed.scan(),
             read_idle,
             by,
         }
@@ -44,20 +45,9 @@ pub enum BodyStep<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub struct BodyEnd(pub(super) Option<Cut>);
+pub struct BodyEnd(pub Option<Cut>);
 
 impl ResponseBody {
-    pub fn waiting(&self, now: Duration) -> ReadWait {
-        ReadWait::new(
-            now,
-            ureq::unversioned::transport::NextTimeout {
-                after: self.by.saturating_sub(now).into(),
-                per_read: Some(self.read_idle.duration().into()),
-                ..Default::default()
-            },
-        )
-    }
-
     /// Accepts decoded HTTP body bytes. An empty slice is the end of the HTTP body.
     pub fn received<'b>(
         &mut self,

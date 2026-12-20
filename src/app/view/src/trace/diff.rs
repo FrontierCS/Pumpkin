@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use route::read::{self, Item};
+use route::Item;
 use runtime::Record;
 use schema::ir::Sha256Digest;
 use serde_json::{Value, json};
@@ -22,8 +22,8 @@ const DIFF_CONTEXT_LINES: usize = 3;
 
 /// The part of two requests that a diff compares.
 #[derive(Clone, Copy)]
-pub(crate) enum Compared {
-    /// The field that its API holds its system prompt in ([`read::system_field`]); a system
+pub enum Compared {
+    /// The field that its API holds its system prompt in ([`route::system_field`]); a system
     /// message in its conversation is an item of the conversation like any other.
     System,
     /// Its body's list of tools.
@@ -41,7 +41,7 @@ enum Change {
 impl Trace {
     /// The diff of `part` of requests `a` and `b`: `same` if they sent one part, and else its
     /// hunks, unless a side has more than [`DIFF_SIDE_LINES`] lines, or a side can't be read.
-    pub(super) fn diff_json(&self, record: &Record, a: u64, b: u64, part: Compared) -> Value {
+    pub fn diff_json(&self, record: &Record, a: u64, b: u64, part: Compared) -> Value {
         let mut reply = json!({
             "a": a, "b": b,
             "part": match part { Compared::System => "system", Compared::Tools => "tools" },
@@ -245,7 +245,7 @@ fn hunks(lines: &[(Change, &str)], context: usize) -> Value {
 
 impl Step {
     /// What names its `part`: the part of the field that holds it, or `None` if it sent none.
-    pub(super) fn key(&self, part: Compared) -> Option<u32> {
+    pub fn key(&self, part: Compared) -> Option<u32> {
         match part {
             Compared::System => self.system_part(),
             Compared::Tools => self.tools_part,
@@ -253,7 +253,7 @@ impl Step {
     }
 
     fn system_part(&self) -> Option<u32> {
-        let field = self.api.and_then(read::system_field)?;
+        let field = self.api.and_then(route::system_field)?;
         self.fields.get(field).copied()
     }
 }

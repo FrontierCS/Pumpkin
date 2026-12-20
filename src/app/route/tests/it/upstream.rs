@@ -847,9 +847,7 @@ fn first_output_as_read() {
     let mut cases = Vec::new();
     let mut read = Vec::new();
     for (name, api, stream) in streams {
-        let at = route::read::answer(api, stream.as_bytes())
-            .first_output
-            .unwrap();
+        let at = route::answer(api, stream.as_bytes()).first_output.unwrap();
         // Split where the reader says the first output's line ends, and a byte before: the route
         // says its output began by the first part's end only if it reads the same event first.
         for split in [at, at - 1] {

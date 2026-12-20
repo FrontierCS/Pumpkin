@@ -35,7 +35,7 @@ const START_CONTAINERS: usize = 5;
 
 /// A log line as the page reads it: its fields, each string cut, with the byte it starts at and
 /// its `when`. A line that is no JSON object comes as `unread` text.
-pub(super) fn record_json(byte: u64, line: &[u8]) -> Value {
+pub fn record_json(byte: u64, line: &[u8]) -> Value {
     if let Ok(Value::Object(fields)) = serde_json::from_slice(line) {
         let mut record = cut(Value::Object(fields));
         record["when"] = json!(when(&record));
@@ -47,7 +47,7 @@ pub(super) fn record_json(byte: u64, line: &[u8]) -> Value {
 }
 
 /// `value` with each string cut as [`cut_text`] cuts it.
-pub(super) fn cut(value: Value) -> Value {
+pub fn cut(value: Value) -> Value {
     match value {
         Value::String(text) => Value::String(cut_text(text)),
         Value::Array(values) => Value::Array(values.into_iter().map(cut).collect()),
@@ -62,7 +62,7 @@ pub(super) fn cut(value: Value) -> Value {
 
 /// A text past [`progress::TEXT_SHOWN_BYTES`] cut there, at a character's start, and marked with
 /// its whole length; a shorter one as it is.
-pub(super) fn cut_text(text: String) -> String {
+pub fn cut_text(text: String) -> String {
     if text.len() <= progress::TEXT_SHOWN_BYTES {
         return text;
     }
@@ -71,7 +71,7 @@ pub(super) fn cut_text(text: String) -> String {
 }
 
 /// The row of the run list for a run that has not ended.
-pub(super) fn live_row(held: &Held, at: &next::At) -> Row {
+pub fn live_row(held: &Held, at: &next::At) -> Row {
     let progress = held.readout.progress.clone();
     let listed = Listed::of(&held.record, held.task.clone(), None, progress, None);
     let id = held.record.id();
@@ -80,7 +80,7 @@ pub(super) fn live_row(held: &Held, at: &next::At) -> Row {
 
 /// The row of the run list for `row`, as `ls --json` gives it. It adds `started_over`, what the
 /// view found of the run's log when it last read it again from its start.
-pub(super) fn listed_json(row: &Row, started_over: Option<&str>) -> Value {
+pub fn listed_json(row: &Row, started_over: Option<&str>) -> Value {
     let mut json = match serde_json::to_value(row) {
         Ok(json) => json,
         // Serializing a map whose keys aren't strings fails, and a row holds none.
@@ -151,7 +151,7 @@ fn status(held: &Held, row: &Row) -> Status {
 /// The reply for one run: its state and verdict, times, lanes, talk, model use, cost and log end.
 ///
 /// `again` adds the command that starts the run over.
-pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
+pub fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
     let record = &held.record;
     let id = record.id();
     let readout = &held.readout;

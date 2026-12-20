@@ -16,7 +16,7 @@ use super::http::{Response, Status};
 const SAID_MAX_BYTES: u64 = 64 * 1024;
 
 #[derive(Default)]
-pub(super) struct Cancels {
+pub struct Cancels {
     by_run: BTreeMap<String, Cancel>,
 }
 
@@ -34,7 +34,7 @@ enum Said {
 const SAID: &str = "said";
 
 impl Cancels {
-    pub(super) fn start(&mut self, id: &RunTag, at: &next::At) -> Response {
+    pub fn start(&mut self, id: &RunTag, at: &next::At) -> Response {
         let under_way = match self.by_run.get_mut(id.as_str()) {
             Some(cancel) => cancel.reaped().map(|ended| ended.is_none()),
             None => Ok(false),
@@ -54,12 +54,12 @@ impl Cancels {
             Err(error) => return Response::refused(Status::InternalServerError, &error),
         }
         match self.started(id, at) {
-            Ok(()) => self.said(id).with_status(Status::Accepted),
+            Ok(cancel) => cancel.response().with_status(Status::Accepted),
             Err(error) => Response::refused(Status::InternalServerError, &error),
         }
     }
 
-    pub(super) fn said(&mut self, id: &RunTag) -> Response {
+    pub fn said(&mut self, id: &RunTag) -> Response {
         let Some(cancel) = self.by_run.get_mut(id.as_str()) else {
             return Response::refused(
                 Status::NotFound,
@@ -70,20 +70,10 @@ impl Cancels {
                 ),
             );
         };
-        let said = cancel.reaped().and_then(|ended| {
-            Ok(json!({
-                "said": cancel.said(ended.is_some())?,
-                "ended": ended.is_some(),
-                "exit": ended.and_then(|status| status.code()),
-            }))
-        });
-        match said {
-            Ok(said) => Response::json(&said),
-            Err(error) => Response::refused(Status::InternalServerError, &error),
-        }
+        cancel.response()
     }
 
-    fn started(&mut self, id: &RunTag, at: &next::At) -> Result<(), String> {
+    fn started(&mut self, id: &RunTag, at: &next::At) -> Result<&mut Cancel, String> {
         let scratch = Workspace::find()?.scratch("pumpkin-")?;
         let path = scratch.path().join(SAID);
         let said = File::create(&path).context(path.display())?;
@@ -99,12 +89,29 @@ impl Cancels {
             ended: None,
             said: Said::Saying(scratch),
         };
-        self.by_run.insert(id.as_str().to_owned(), cancel);
-        Ok(())
+        Ok(self
+            .by_run
+            .entry(id.as_str().to_owned())
+            .insert_entry(cancel)
+            .into_mut())
     }
 }
 
 impl Cancel {
+    fn response(&mut self) -> Response {
+        let said = self.reaped().and_then(|ended| {
+            Ok(json!({
+                "said": self.said(ended.is_some())?,
+                "ended": ended.is_some(),
+                "exit": ended.and_then(|status| status.code()),
+            }))
+        });
+        match said {
+            Ok(said) => Response::json(&said),
+            Err(error) => Response::refused(Status::InternalServerError, &error),
+        }
+    }
+
     fn reaped(&mut self) -> Result<Option<ExitStatus>, String> {
         if self.ended.is_none() {
             let waited = self.child.try_wait();
