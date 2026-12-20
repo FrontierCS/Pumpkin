@@ -152,8 +152,7 @@ pub fn check(
 /// # Errors
 ///
 /// Fails if [`check`] refuses the body, the arguments do not match its parameters, or the body
-/// fails. The returned dict must map names to JSON values and fit both
-/// [`schema::sandbox::RESULT_MAX_DEPTH`] and [`schema::sandbox::RESULT_MAX_BYTES`].
+/// fails. The returned dict must fit the sandbox protocol's size and nesting limits.
 pub fn call(
     body: &Body<'_>,
     host: Host<'_>,

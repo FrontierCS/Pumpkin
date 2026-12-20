@@ -14,5 +14,8 @@ serde_json.workspace = true
 sha2.workspace = true
 stdx.workspace = true
 
+[dev-dependencies]
+test-support.workspace = true
+
 [lints]
 workspace = true

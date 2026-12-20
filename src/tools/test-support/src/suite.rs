@@ -21,9 +21,7 @@ use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use carrier::Pending;
-use carrier::socket::Sockets;
-use carrier::tunnel::Dialer;
+use carrier::{Dialer, Pending, Sockets};
 use expect_test::expect;
 use gateway::{Arrival, Put, Session};
 use provider::{

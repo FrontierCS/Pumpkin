@@ -8,14 +8,7 @@ use std::time::Duration;
 use schema::sandbox::{Launch, ToSandbox};
 use stdx::time::Clock;
 
-use super::{Bound, Route, Session, Shared};
-
-/// A command started on a session, which names it on that session alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Process {
-    pub(super) session: u64,
-    pub(super) stream: u32,
-}
+use super::{Bound, Process, Route, Session, Shared};
 
 struct ReservedStart {
     stream: u32,

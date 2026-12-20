@@ -36,7 +36,7 @@ const HAS_CHILDREN_FAILED: &str = "finding whether sandboxd has children failed"
 const KILL_FAILED: &str = "the sandbox's processes couldn't be killed";
 
 #[derive(Clone)]
-pub(crate) struct Commands {
+pub struct Commands {
     // Shared with the reaper thread, which reaps children while the session starts commands,
     // and with the threads that freeze them, which wait for the reaper to reap them.
     shared: Arc<Shared>,
@@ -72,7 +72,7 @@ impl Shared {
 impl Commands {
     /// Starts the thread that reaps children and reports exits through `sender`. If a wait for
     /// a child fails, the thread kills the commands and ends `sandboxd`.
-    pub(crate) fn start_reaping(sender: Sender, serve_ops: bool) -> io::Result<Self> {
+    pub fn start_reaping(sender: Sender, serve_ops: bool) -> io::Result<Self> {
         let state = State {
             running: BTreeMap::new(),
             frozen: false,
@@ -101,7 +101,7 @@ impl Commands {
 
     /// Starts a command and replies on `stream`. The reply goes out before the command is
     /// unlocked for the reaper, so its exit can't be reported first.
-    pub(crate) fn start(&self, stream: u32, launch: &Launch) -> io::Result<()> {
+    pub fn start(&self, stream: u32, launch: &Launch) -> io::Result<()> {
         let mut state = self.shared.lock();
         let started = if state.frozen {
             Err("the sandbox is frozen: start commands before freezing it".to_owned())
@@ -116,7 +116,7 @@ impl Commands {
 
     /// Kills the process group of the command started on stream `command`, if it still runs, so
     /// that its exit follows as any other's; one that has exited, or never started, is left.
-    pub(crate) fn kill(&self, command: u32) -> Result<(), String> {
+    pub fn kill(&self, command: u32) -> Result<(), String> {
         let state = self.shared.lock();
         // Under the lock, the command's process is unreaped, so its group's ID is still its own.
         let pid = state.running.iter().find(|(_, stream)| **stream == command);
@@ -134,7 +134,7 @@ impl Commands {
     /// it means none of the role's user's, which descend from it likewise. Its time is quadratic
     /// in the sandbox's processes, which the sandbox's process limit bounds, as it kills every
     /// process again each time a child is reaped.
-    pub(crate) fn freeze(&self) -> Result<(), String> {
+    pub fn freeze(&self) -> Result<(), String> {
         let mut state = self.shared.lock();
         state.frozen = true;
         kill_everything(&state).context(KILL_FAILED)?;
@@ -153,7 +153,7 @@ impl Commands {
     }
 
     /// Kills every process this sandboxd may kill, without waiting.
-    pub(crate) fn kill_all(&self) {
+    pub fn kill_all(&self) {
         // The session is over, so there is nobody left to tell about a failure.
         let _ = kill_everything(&self.shared.lock());
     }

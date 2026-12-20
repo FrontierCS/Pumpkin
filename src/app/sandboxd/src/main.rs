@@ -197,7 +197,7 @@ fn main() -> ExitCode {
         let gateway = gateway_of(gateway, listen, by, tls, given?)?;
         // Before `sandboxd` listens for the gateway, which so finds the relay once it has met it.
         if let Some((address, relayed)) = relaying {
-            carrier::tunnel::relay(address, relayed)?;
+            carrier::relay(address, relayed)?;
         }
         Ok(gateway)
     });
@@ -277,15 +277,15 @@ impl fmt::Display for Gateway {
 impl Gateway {
     fn meet(&self) -> Result<Carried, String> {
         match self {
-            Self::Socket(socket) => carrier::socket::dial(socket)
+            Self::Socket(socket) => carrier::dial_socket(socket)
                 .context(format_args!("connecting to the gateway at {self} failed")),
-            Self::Tcp(address, attestation) => carrier::attested::dial(*address, attestation),
+            Self::Tcp(address, attestation) => carrier::dial_attested(*address, attestation),
             Self::Listen(address, grant, by, server) => {
                 let listener = TcpListener::bind(address).context(format_args!(
                     "listening for the gateway at {address} failed"
                 ))?;
                 // It closes as it drops, so no other peer reaches the session's sandbox.
-                carrier::tunnel::listen(&listener, (grant, server.as_ref()), *by)
+                carrier::listen(&listener, (grant, server.as_ref()), *by)
             }
         }
     }

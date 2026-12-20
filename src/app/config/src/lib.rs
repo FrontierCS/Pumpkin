@@ -8,7 +8,7 @@ mod client_part;
 pub mod controller;
 mod unknown;
 
-use carrier::attested::GatewayAddress;
+use carrier::GatewayAddress;
 pub use client_part::{ClientPartKind, ClientParts};
 use engine::{BuildKitConfig, RegistryConfig};
 use route::{Headers, Key, Serving, UpstreamUrl};

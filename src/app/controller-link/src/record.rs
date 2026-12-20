@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use stdx::Context as _;
 
-use super::stream::{self, Unanswered};
+use super::stream::Unanswered;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -81,7 +81,7 @@ pub struct Stamp {
     Serialize,
     Deserialize
 )]
-pub enum Mutable {
+enum Mutable {
     /// The reap's receipts.
     #[serde(rename = "reaps.jsonl")]
     Receipts,
@@ -93,10 +93,10 @@ pub enum Mutable {
 impl Mutable {
     /// Each, in the order a copy places them: a reader takes a copy with an outcome as whole, so
     /// the outcome comes last.
-    pub const ALL: [Self; 2] = [Self::Receipts, Self::Outcome];
+    const ALL: [Self; 2] = [Self::Receipts, Self::Outcome];
 
     /// The file's name in the record.
-    pub fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Receipts => "reaps.jsonl",
             Self::Outcome => "outcome.json",
@@ -335,7 +335,7 @@ pub fn transfer<R: Read>(
     let mut marker = None;
     let mut revision = Revision::default();
     loop {
-        let (item, body) = match stream::item::<Item>(&mut input)? {
+        let (item, body) = match crate::item::<Item>(&mut input)? {
             Ok(item) => item,
             Err(message) => return Ok(Err(message)),
         };
@@ -403,7 +403,7 @@ fn contents(
 ) -> Result<Result<(), String>, Unanswered> {
     let mut digest = Mutable::of(path).map(|mutable| (mutable, Sha256::new()));
     while left > 0 {
-        match stream::item::<Item>(input)? {
+        match crate::item::<Item>(input)? {
             Ok((Item::Data, body)) if !body.is_empty() && body.len() as u64 <= left => {
                 file.write_all(&body)
                     .context(path.display())

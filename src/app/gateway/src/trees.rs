@@ -46,7 +46,7 @@ impl Trees {
 }
 
 impl Shared {
-    pub(crate) fn put<'a>(
+    pub fn put<'a>(
         &self,
         dir: &AbsolutePath,
         root: Root,
@@ -59,7 +59,7 @@ impl Shared {
         put
     }
 
-    pub(crate) fn collect(
+    pub fn collect(
         &self,
         path: &AbsolutePath,
         into: &Path,

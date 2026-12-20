@@ -44,7 +44,7 @@ use schema::ir::{
     self, AbsolutePath, ArgumentValue, Argv, Container, CpuModel, Name, Sha256Digest,
 };
 use schema::sandbox::op::{CommandEnd, OpReply, REASON_BYTES, SessionOp, TransferEnd};
-use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES, RESULT_MAX_DEPTH};
+use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES};
 use schema::workflow::{Class, ContainerId, Offers, StartupSeconds, Workflow};
 use serde_json::{Value, json};
 use test_support::workflow;
@@ -1690,6 +1690,7 @@ fn a_duplicate_field_cannot_hide_an_oversized_result() {
 
 #[test]
 fn return_depth_includes_the_dict() {
+    const RESULT_MAX_DEPTH: usize = 120;
     let mut value = Value::Null;
     for _ in 1..RESULT_MAX_DEPTH {
         value = Value::Array(vec![value]);

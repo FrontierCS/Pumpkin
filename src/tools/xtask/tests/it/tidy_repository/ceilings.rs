@@ -3,4 +3,4 @@
 
 use super::limits::Ceilings;
 
-pub(super) const CEILINGS: Ceilings<'static> = &[("src/app/gateway/src/lib.rs", 1144)];
+pub const CEILINGS: Ceilings<'static> = &[("src/app/gateway/src/lib.rs", 1127)];

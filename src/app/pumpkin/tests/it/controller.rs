@@ -2997,7 +2997,7 @@ fn a_copy_is_noted_only_while_the_record_holds_what_it_sent() {
     let receipt = json!({"provider":"simulated","id":"box","reaped":"removed"});
     fs::write(record.join("reaps.jsonl"), format!("{receipt}\n")).unwrap();
     let delayed = json!({"type":"copied", "id":id, "revision":revision});
-    let refusal = serve_fed(&scratch, &schema::frame::encode(&delayed, &[]).unwrap());
+    let refusal = serve_fed(&scratch, &test_support::encoded(&delayed, &[]).unwrap());
     assert!(refusal.contains("changed during the copy"), "{refusal}");
     assert_eq!(fs::read(&marker).unwrap(), noted);
     assert_eq!(fs::metadata(&marker).unwrap().modified().unwrap(), modified);
@@ -3012,7 +3012,7 @@ fn a_copy_is_noted_only_while_the_record_holds_what_it_sent() {
     assert_ne!(refreshed, revision);
 
     let noted = fs::read(&marker).unwrap();
-    let refusal = serve_fed(&scratch, &schema::frame::encode(&delayed, &[]).unwrap());
+    let refusal = serve_fed(&scratch, &test_support::encoded(&delayed, &[]).unwrap());
     assert!(refusal.contains("changed during the copy"), "{refusal}");
     assert_eq!(fs::read(&marker).unwrap(), noted);
 }

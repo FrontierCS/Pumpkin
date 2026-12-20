@@ -19,7 +19,7 @@ use stdx::Context;
 
 /// Waits until a child has exited, or a child that made this process its tracer has stopped,
 /// without reaping it. Fails with waitid's errno, including when there are no children.
-pub(crate) fn wait_for_child() -> io::Result<()> {
+pub fn wait_for_child() -> io::Result<()> {
     loop {
         match process::waitid(WaitId::All, WaitIdOptions::EXITED | WaitIdOptions::NOWAIT) {
             Ok(_) => return Ok(()),
@@ -31,7 +31,7 @@ pub(crate) fn wait_for_child() -> io::Result<()> {
 
 /// Whether this process has any children: running, stopped, or exited and not yet reaped.
 /// Fails with waitid's errno.
-pub(crate) fn has_children() -> io::Result<bool> {
+pub fn has_children() -> io::Result<bool> {
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     match process::waitid(WaitId::All, options) {
         Ok(_) => Ok(true),
@@ -44,7 +44,7 @@ pub(crate) fn has_children() -> io::Result<bool> {
 /// exited. For a child that made this process its tracer, it also returns the status of a
 /// stop, and consumes the report of it, so that no wait returns it again. Fails with waitpid's
 /// errno.
-pub(crate) fn reap() -> io::Result<Option<(i32, i32)>> {
+pub fn reap() -> io::Result<Option<(i32, i32)>> {
     match process::wait(WaitOptions::NOHANG) {
         Ok(reaped) => Ok(reaped.map(|(pid, status)| (pid.as_raw_pid(), status.as_raw()))),
         Err(Errno::CHILD) => Ok(None),
@@ -58,7 +58,7 @@ pub(crate) fn reap() -> io::Result<Option<(i32, i32)>> {
 /// reaped ([`Commands::freeze`](crate::commands::Commands::freeze)). Where something other than
 /// the user's rights keeps it from killing a process, such as a security module's policy, it may
 /// fail. Every process is tried, and the first failure is returned.
-pub(crate) fn kill_all_others() -> io::Result<()> {
+pub fn kill_all_others() -> io::Result<()> {
     let own = process::getpid();
     let mut outcome = Ok(());
     for entry in fs::read_dir("/proc")? {
@@ -82,7 +82,7 @@ pub(crate) fn kill_all_others() -> io::Result<()> {
 /// process of a PID namespace every orphan in it: for a `sandboxd` whose platform puts a process
 /// of its own first in each sandbox. Fails if the kernel refuses, as a security module's policy
 /// may.
-pub(crate) fn adopt_orphans() -> io::Result<()> {
+pub fn adopt_orphans() -> io::Result<()> {
     // Any process ID marks it on; the kernel reads only whether one is given.
     Ok(process::set_child_subreaper(Some(process::getpid()))?)
 }
@@ -90,7 +90,7 @@ pub(crate) fn adopt_orphans() -> io::Result<()> {
 /// Whether the kernel hands this process the orphans of the processes it starts: as the first
 /// process of its PID namespace, as `sandboxd` is in a sandbox that starts with it, or as one
 /// that asked for them ([`adopt_orphans`]). Fails with prctl's errno.
-pub(crate) fn gets_orphans() -> io::Result<bool> {
+pub fn gets_orphans() -> io::Result<bool> {
     if std::process::id() == 1 {
         return Ok(true);
     }
@@ -98,7 +98,7 @@ pub(crate) fn gets_orphans() -> io::Result<bool> {
 }
 
 /// Whether this process's effective user is root.
-pub(crate) fn is_root() -> bool {
+pub fn is_root() -> bool {
     process::geteuid().is_root()
 }
 
@@ -108,7 +108,7 @@ pub(crate) fn is_root() -> bool {
 /// and saved group, then `uid` its user likewise, which takes every capability it had. Call it
 /// before any thread starts: each call changes the calling thread alone. Fails with the errno of
 /// the first call that fails.
-pub(crate) fn become_user(uid: u32, gid: u32) -> io::Result<()> {
+pub fn become_user(uid: u32, gid: u32) -> io::Result<()> {
     let (uid, gid) = (Uid::from_raw(uid), Gid::from_raw(gid));
     thread::set_no_new_privs(true)?;
     thread::set_thread_groups(&[])?;
@@ -126,7 +126,7 @@ pub(crate) fn become_user(uid: u32, gid: u32) -> io::Result<()> {
 ///
 /// The commands it starts don't inherit the flag, since `execve` resets it. Fails if the
 /// kernel refuses, as a security module's policy may.
-pub(crate) fn make_non_dumpable() -> io::Result<()> {
+pub fn make_non_dumpable() -> io::Result<()> {
     Ok(process::set_dumpable_behavior(
         DumpableBehavior::NotDumpable,
     )?)
@@ -135,7 +135,7 @@ pub(crate) fn make_non_dumpable() -> io::Result<()> {
 /// Opens the regular file at `path` with `options`, and fails for anything else there, a
 /// symbolic link or a FIFO included. The file stays non-blocking, which Linux ignores for a
 /// regular file, so a command may be handed it as its standard input, output or error.
-pub(crate) fn open_regular(path: &Path, options: &mut OpenOptions) -> Result<File, String> {
+pub fn open_regular(path: &Path, options: &mut OpenOptions) -> Result<File, String> {
     // The role's code, which runs as this user, can put anything at the paths `sandboxd` opens:
     // a link, such as to `/proc/self/fd/2`, which `make_non_dumpable` keeps from it; a FIFO,
     // which would block the open; or a terminal, which would become the controlling one.
@@ -155,7 +155,7 @@ pub(crate) fn open_regular(path: &Path, options: &mut OpenOptions) -> Result<Fil
 
 /// Whether the other end of `connection` has closed it, as a killed process's sockets close:
 /// whether reading it would find its end, or fail. It reads nothing, and doesn't wait.
-pub(crate) fn peer_closed(connection: &UnixStream) -> bool {
+pub fn peer_closed(connection: &UnixStream) -> bool {
     let mut byte = [0_u8];
     match rustix::net::recv(connection, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT) {
         Ok((read, _)) => read == 0,

@@ -13,11 +13,12 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use std::{fs, io};
 
-use carrier::socket::Sockets;
-use carrier::{Carried, Pending, Wait};
+use carrier::{Carried, Pending, Sockets, Wait};
 use gateway::{Arrival, Session};
 use schema::ir::Name;
-use schema::sandbox::{OpPayloadLimit, SOCKET_NAME, command_stdout, log_dir};
+use schema::sandbox::{SOCKET_NAME, command_stdout, log_dir};
+use schema::workflow::OpPayloadLimit;
+use serde::Serialize;
 use serde_json::Value;
 use stdx::process::Environment;
 use stdx::time::{Clock as _, Machine};
@@ -31,6 +32,13 @@ mod test_dir;
 pub mod workflows;
 
 pub use test_dir::TestDir;
+
+/// `message` and `body` as one frame of the sandbox protocol.
+pub fn encoded(message: &impl Serialize, body: &[u8]) -> io::Result<Vec<u8>> {
+    let mut frame = Vec::new();
+    schema::frame::write(&mut frame, message, body)?;
+    Ok(frame)
+}
 
 pub fn workflow() -> Value {
     serde_json::from_str(include_str!("workflow.json")).unwrap()

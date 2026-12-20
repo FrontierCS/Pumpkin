@@ -17,7 +17,7 @@ use super::exchange;
 const FIRST_POLL: Duration = Duration::from_millis(100);
 const LONGEST_POLL: Duration = Duration::from_secs(2);
 
-pub(super) fn call(call: &OpCall, body: &[u8], by: Deadline) -> Result<OpReply, (u8, String)> {
+pub fn call(call: &OpCall, body: &[u8], by: Deadline) -> Result<OpReply, (u8, String)> {
     let mut delay = FIRST_POLL;
     let job = loop {
         let reply = request(call, body, by)?;

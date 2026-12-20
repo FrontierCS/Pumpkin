@@ -18,8 +18,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use carrier::Pending;
-use carrier::socket::Sockets;
+use carrier::{Pending, Sockets};
 use containerd::Client;
 use containerd_provider::Containerd;
 use engine::{
@@ -40,9 +39,9 @@ use schema::sandbox::op::{
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
     ExitStatus, Launch, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT,
-    MAX_OP_PAYLOAD_BYTES, MODEL_PORT, OpPayloadLimit, RelativePath, SOCKET_NAME, SocketDial,
-    dir_mode, file_mode,
+    MAX_OP_PAYLOAD_BYTES, MODEL_PORT, RelativePath, SOCKET_NAME, SocketDial, dir_mode, file_mode,
 };
+use schema::workflow::OpPayloadLimit;
 use stdx::time::{Clock as _, Machine};
 use stdx::{Context, Deadline};
 use test_support::suite::{Locals, Subject, asked, from_now, ids, reserve_with_room, suite_role};

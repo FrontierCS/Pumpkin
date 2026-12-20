@@ -17,12 +17,7 @@ pub struct CallResult {
 }
 
 impl CallResult {
-    /// A body's return: each name with its value, in the body's order.
-    ///
-    /// # Errors
-    ///
-    /// Each name must appear once. The returned dict must fit both
-    /// [`schema::sandbox::RESULT_MAX_DEPTH`] and [`schema::sandbox::RESULT_MAX_BYTES`].
+    /// Reject duplicate names and returns that exceed the protocol's size or nesting limits.
     pub fn returned_by(values: Vec<(Name, Value)>) -> Result<Self, String> {
         let mut dict = BTreeMap::new();
         let mut deepest = 0;

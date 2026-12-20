@@ -11,45 +11,17 @@ use op::{OpCall, OpReply};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::frame;
-use crate::ir::container::MAX_LABEL_BYTES;
-pub use crate::ir::values::RelativePath;
-use crate::ir::values::{hex, unhex};
-use crate::ir::{AbsolutePath, Argv, CompanionName, Env, EnvVar, GpuModel, Mode};
+use crate::decoder::Decoder;
+pub use crate::ir::RelativePath;
+use crate::ir::{AbsolutePath, Argv, CompanionName, Env, GpuModel, MAX_LABEL_BYTES, Mode};
+use crate::{frame, hex};
 
 pub mod op;
 pub mod tree;
 
-pub const MAX_OP_PAYLOAD_BYTES: u64 = 64 << 20;
-
-// As much as a sandbox's `/pumpkin` holds, which bounds every tree the host collects into a run's
-// record.
 pub const MAX_TRANSFER_BYTES: u64 = PUMPKIN_BYTES;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct OpPayloadLimit(pub(crate) u64);
-
-impl OpPayloadLimit {
-    pub const NONE: Self = Self(0);
-
-    pub fn bytes(self) -> u64 {
-        self.0
-    }
-}
-
-impl TryFrom<u64> for OpPayloadLimit {
-    type Error = String;
-
-    fn try_from(bytes: u64) -> Result<Self, Self::Error> {
-        if bytes > MAX_OP_PAYLOAD_BYTES {
-            return Err(format!(
-                "the op payload limit is {bytes} bytes, over the protocol's \
-                 {MAX_OP_PAYLOAD_BYTES}: give at most that"
-            ));
-        }
-        Ok(Self(bytes))
-    }
-}
+pub const MAX_OP_PAYLOAD_BYTES: u64 = 64 << 20;
 
 // A lead agent and six helpers, each waiting on one response at a time.
 pub const MAX_MODEL_REQUESTS_IN_FLIGHT: usize = 7;
@@ -57,12 +29,18 @@ pub const MAX_MODEL_REQUESTS_IN_FLIGHT: usize = 7;
 // As many as an op's payload, since the gateway holds each whole, as it holds a payload.
 pub const MAX_MODEL_REQUEST_BYTES: u64 = MAX_OP_PAYLOAD_BYTES;
 
+const PUMPKIN: AbsolutePath = AbsolutePath::from_static("/pumpkin");
+const INPUT: RelativePath = RelativePath::from_static("in");
+const OUTPUT: RelativePath = RelativePath::from_static("out");
+const HOME: RelativePath = RelativePath::from_static("home");
+const LOG: RelativePath = RelativePath::from_static("log");
+
 pub fn pumpkin_dir() -> AbsolutePath {
-    const { AbsolutePath::from_static("/pumpkin") }
+    PUMPKIN
 }
 
 pub fn pumpkin_subdirs() -> [RelativePath; 4] {
-    [in_dir(), out_dir(), home_dir(), log_dir()]
+    [INPUT, OUTPUT, HOME, LOG]
 }
 
 pub fn dir_mode() -> Mode {
@@ -73,20 +51,12 @@ pub fn file_mode() -> Mode {
     Mode::new(0o644)
 }
 
-fn in_dir() -> RelativePath {
-    const { RelativePath::from_static("in") }
-}
-
-fn home_dir() -> RelativePath {
-    const { RelativePath::from_static("home") }
-}
-
 pub fn out_dir() -> RelativePath {
-    const { RelativePath::from_static("out") }
+    OUTPUT
 }
 
 pub fn log_dir() -> RelativePath {
-    const { RelativePath::from_static("log") }
+    LOG
 }
 
 // The host collects the file, then reads it whole into memory for the body, which may parse it
@@ -95,25 +65,20 @@ pub fn log_dir() -> RelativePath {
 // 1 MiB holds a result that a body returns fields of with room to spare.
 pub const RESULT_MAX_BYTES: u64 = 1 << 20;
 
-// A run's record nests what a body returns inside objects of its own, a log line's `result` and
-// `returned` among them, and serde_json reads at most 127 nested arrays and objects: this bound
-// leaves 7 of them for what holds a return, so that every line of a run's log reads back.
-pub const RESULT_MAX_DEPTH: usize = 127 - 7;
-
 pub fn command_env(env: &Env) -> Env {
-    env.with_default(EnvVar::home(&pumpkin_dir().join(&home_dir())))
+    crate::env::with_home(env, &PUMPKIN.join(&HOME))
 }
 
 pub fn command_stdout() -> RelativePath {
-    log_dir().join(&const { RelativePath::from_static("command.stdout") })
+    LOG.join(&const { RelativePath::from_static("command.stdout") })
 }
 
 pub fn command_stderr() -> RelativePath {
-    log_dir().join(&const { RelativePath::from_static("command.stderr") })
+    LOG.join(&const { RelativePath::from_static("command.stderr") })
 }
 
 pub fn command_stdin() -> RelativePath {
-    in_dir().join(&const { RelativePath::from_static("command.stdin") })
+    INPUT.join(&const { RelativePath::from_static("command.stdin") })
 }
 
 /// A provider may back it with the role's memory, so that its files and the role's processes share
@@ -125,13 +90,6 @@ pub const SANDBOXD_PATH: &str = "/.pumpkin/sandboxd";
 pub const SANDBOXCTL_PATH: &str = "/.pumpkin/bin/sandboxctl";
 
 pub const CONTROL_SOCKET: &str = "/pumpkin/sandboxctl/socket";
-
-pub(crate) fn pumpkin_dirs() -> [AbsolutePath; 2] {
-    [
-        pumpkin_dir(),
-        const { AbsolutePath::from_static("/.pumpkin") },
-    ]
-}
 
 pub const MODEL_PORT: u16 = 11235;
 
@@ -149,12 +107,9 @@ const _: () = assert!(8 * (96 + 3) + 128 <= MAX_HELLO_BYTES);
 // Covers 3 TCP retransmissions (1 s + 2 s + 4 s + 8 s) for an immediate peer message.
 pub const PRESENTATION_TIMEOUT: Duration = Duration::from_secs(15);
 
-fn hello_decoder() -> frame::Decoder<Hello> {
-    frame::Decoder::named(MAX_HELLO_BYTES, 0, ["the hello", "a hello"])
-}
-
 pub fn read_hello(reader: &mut impl Read) -> io::Result<Option<Hello>> {
-    Ok(hello_decoder().read_one(reader)?.map(|(hello, _)| hello))
+    let hello = Decoder::named(MAX_HELLO_BYTES, 0, ["the hello", "a hello"]);
+    Ok(hello.read_one(reader)?.map(|(hello, _)| hello))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -172,27 +127,7 @@ pub fn write_presentation(writer: &mut impl Write, presented: Presented<'_>) -> 
 }
 
 pub fn read_attestation(reader: &mut impl Read) -> io::Result<Option<Attestation>> {
-    let read = presentation(MAX_ATTESTATION_BYTES).read_one(reader)?;
-    attestation(read)
-}
-
-/// No read reaches into the hello following the presentation.
-pub struct AttestationDecoder(frame::Decoder<Presentation>);
-
-impl Default for AttestationDecoder {
-    fn default() -> Self {
-        Self(presentation(MAX_ATTESTATION_BYTES))
-    }
-}
-
-impl AttestationDecoder {
-    /// Retry a `WouldBlock` error when readable. `None` is EOF before the first byte.
-    pub fn read(&mut self, reader: &mut impl Read) -> io::Result<Option<Attestation>> {
-        attestation(self.0.available(reader)?)
-    }
-}
-
-fn attestation(read: Option<(Presentation, Vec<u8>)>) -> io::Result<Option<Attestation>> {
+    let read = presentation(MAX_ATTESTATION_BYTES).read_one::<Presentation>(reader)?;
     read.map(|(_, bytes)| Attestation::try_from(bytes))
         .transpose()
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
@@ -212,14 +147,14 @@ pub fn read_grant(reader: &mut impl Read) -> io::Result<Option<RegistrationGrant
     Ok(Some(RegistrationGrant::from(bytes)))
 }
 
-fn presentation(max_presented: usize) -> frame::Decoder<Presentation> {
+fn presentation(max_presented: usize) -> Decoder {
     let names = ["the presentation", "a presentation"];
-    frame::Decoder::named(MAX_HELLO_BYTES, max_presented, names)
+    Decoder::named(MAX_HELLO_BYTES, max_presented, names)
 }
 
 pub fn read_admission(reader: &mut impl Read) -> io::Result<Option<Admission>> {
     let names = ["the answer to the presentation", "an answer"];
-    let decoder = frame::Decoder::named(frame::MAX_MESSAGE_BYTES, 0, names);
+    let decoder = Decoder::named(frame::MAX_MESSAGE_BYTES, 0, names);
     Ok(decoder.read_one(reader)?.map(|(answer, _)| answer))
 }
 
@@ -294,7 +229,7 @@ pub struct Attestation(Vec<u8>);
 
 // An EC2 instance's identity document and its signature take under 1 KiB as JSON; four times that
 // leaves room for the fields that AWS adds to the document.
-pub const MAX_ATTESTATION_BYTES: usize = 4096;
+const MAX_ATTESTATION_BYTES: usize = 4096;
 
 impl TryFrom<Vec<u8>> for Attestation {
     type Error = String;
@@ -334,6 +269,20 @@ impl From<[u8; REGISTRATION_GRANT_BYTES]> for RegistrationGrant {
     }
 }
 
+fn unhex(digits: &str) -> Option<Vec<u8>> {
+    let value = |digit: u8| match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    };
+    let (pairs, []) = digits.as_bytes().as_chunks() else {
+        return None;
+    };
+    (pairs.iter())
+        .map(|&[high, low]| Some((value(high)? << 4) | value(low)?))
+        .collect()
+}
+
 impl TryFrom<String> for RegistrationGrant {
     type Error = String;
 
@@ -356,14 +305,14 @@ impl RegistrationGrant {
         hex(&self.0)
     }
 
-    pub fn bytes(&self) -> &[u8] {
+    fn bytes(&self) -> &[u8] {
         &self.0
     }
 }
 
 impl PartialEq for RegistrationGrant {
     fn eq(&self, other: &Self) -> bool {
-        // Constant-time comparison; `black_box` prevents short-circuit optimization.
+        // Accumulate differences across the entire grant.
         let differ = (self.0.iter().zip(&other.0)).fold(0, |differ, (a, b)| differ | (a ^ b));
         core::hint::black_box(differ) == 0
     }
@@ -455,7 +404,7 @@ impl fmt::Debug for TlsIdentity {
 // https://www.iana.org/assignments/service-names-port-numbers
 pub const LISTEN_PORT: u16 = 7434;
 
-pub const MAX_ROUTE_BYTES: usize = MAX_LABEL_BYTES + 1;
+const MAX_ROUTE_BYTES: usize = MAX_LABEL_BYTES + 1;
 
 /// A relay answers nothing of its own: it carries what follows to the companion and back, or
 /// closes the connection.

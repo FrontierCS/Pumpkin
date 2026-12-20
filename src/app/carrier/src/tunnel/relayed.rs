@@ -43,7 +43,7 @@ impl Dialer {
 
 // What reaches one companion within a connection to its sandbox's relay.
 #[derive(Debug)]
-pub(super) struct Within {
+pub struct Within {
     companion: CompanionName,
     client: tls::Client,
 }
@@ -70,14 +70,14 @@ impl Within {
         Ok((identity, within))
     }
 
-    pub(super) fn dialed(&self, relay: &Endpoint) -> String {
+    pub fn dialed(&self, relay: &Endpoint) -> String {
         let companion = &self.companion;
         format!("companion `{companion}` through its sandbox's relay at {relay}")
     }
 
     // Names the companion on `outer`, a connection to the relay at `relay`, and runs the
     // companion's TLS within it, by `by`.
-    pub(super) fn connect(
+    pub fn connect(
         &self,
         outer: tls::Stream,
         relay: &Endpoint,

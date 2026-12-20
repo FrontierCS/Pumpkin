@@ -109,7 +109,7 @@ impl Unreached {
 }
 
 #[derive(Debug)]
-pub(crate) struct Dialed {
+pub struct Dialed {
     client: tls::Client,
     grant: RegistrationGrant,
     endpoint: Endpoint,
@@ -117,7 +117,7 @@ pub(crate) struct Dialed {
 }
 
 impl Dialed {
-    pub(crate) fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
+    pub fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
         let dialed = self.dialed();
         let late = |failed: &dyn std::fmt::Display| {
             io::Error::new(

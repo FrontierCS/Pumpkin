@@ -19,8 +19,9 @@ use schema::sandbox::op::OpReply;
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
     Hello, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES,
-    OpPayloadLimit, RelativePath, ToSandbox, file_mode,
+    RelativePath, ToSandbox, file_mode,
 };
+use schema::workflow::OpPayloadLimit;
 use serde_json::{Value, json};
 use stdx::time::{Clock, Machine};
 use test_support::{HUNG, TestDir, carried_pair, hung};

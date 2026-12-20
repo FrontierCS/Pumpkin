@@ -12,7 +12,7 @@ use super::{flags, parse_grant, payload_path, session};
 /// The op that `call` makes, and the request's body: a session's op where the function's name
 /// holds a dot, after which the op's name follows, and otherwise the call of the function with
 /// the payload in the one file that `call` gives.
-pub(super) fn call(call: flags::Call) -> Result<(OpCall, Vec<u8>), String> {
+pub fn call(call: flags::Call) -> Result<(OpCall, Vec<u8>), String> {
     let flags::Call {
         function,
         args,

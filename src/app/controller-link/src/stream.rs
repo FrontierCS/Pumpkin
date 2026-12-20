@@ -1,14 +1,8 @@
 use std::io::{self, Read, Write};
 
 use schema::frame;
-use schema::sandbox::MAX_MODEL_REQUEST_BYTES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-
-// Well past the largest answer: a listing of a few thousand runs is a few MiB, and a body that a
-// record keeps is at most what the gateway takes of a request.
-pub(super) const MAX_ANSWER_BODY_BYTES: u64 = 256 * 1024 * 1024;
-const _: () = assert!(MAX_ANSWER_BODY_BYTES > MAX_MODEL_REQUEST_BYTES);
 
 /// The head of an answer, or of a refusal.
 #[derive(Serialize, Deserialize)]
@@ -52,15 +46,15 @@ pub fn write_parts(output: &mut impl Write, body: &[u8]) -> io::Result<()> {
 
 /// The body of an answer whose head gives it as of `body_bytes`.
 pub fn read_body(input: &mut impl Read, body_bytes: u64) -> Result<Vec<u8>, Unanswered> {
-    if body_bytes > MAX_ANSWER_BODY_BYTES {
+    if body_bytes > crate::MAX_ANSWER_BODY_BYTES {
         return Err(Unanswered::Failed(format!(
             "its answer's body is of {body_bytes} bytes: expected {} MiB at most",
-            MAX_ANSWER_BODY_BYTES / 1024 / 1024
+            crate::MAX_ANSWER_BODY_BYTES / 1024 / 1024
         )));
     }
     let mut body = Vec::new();
     while (body.len() as u64) < body_bytes {
-        let (Part, part) = read(input, "the answer's body")?;
+        let (Part, part) = crate::read(input, "the answer's body")?;
         let left = body_bytes - body.len() as u64;
         if part.is_empty() || part.len() as u64 > left {
             return Err(Unanswered::Failed(format!(
@@ -104,23 +98,11 @@ pub mod json {
     }
 }
 
-/// The next frame of a streamed answer, or the peer's refusal at that point.
-pub(super) fn item<H: DeserializeOwned>(
-    input: &mut impl Read,
-) -> Result<Result<(H, Vec<u8>), String>, Unanswered> {
-    let (head, body) = read(input, "the answer")?;
-    match head {
-        Head::Answered(item) => Ok(Ok((item, body))),
-        Head::Refused { message } if body.is_empty() => Ok(Err(message)),
-        Head::Refused { .. } => Err(Unanswered::Failed("a refusal has a body".to_owned())),
-    }
-}
-
 /// An item with any payload in separate frames, or the peer's refusal at that point.
 pub fn item_head<H: DeserializeOwned>(
     input: &mut impl Read,
 ) -> Result<Result<H, String>, Unanswered> {
-    match item(input)? {
+    match crate::item(input)? {
         Ok((head, body)) if body.is_empty() => Ok(Ok(head)),
         Ok((_, body)) => Err(Unanswered::Failed(format!(
             "an item of its answer has a {}-byte body: expected none",
@@ -132,7 +114,7 @@ pub fn item_head<H: DeserializeOwned>(
 
 /// The message of the next frame, which has no body. `what` names it.
 pub fn head<T: DeserializeOwned>(input: &mut impl Read, what: &str) -> Result<T, Unanswered> {
-    let (message, body) = read(input, what)?;
+    let (message, body) = crate::read(input, what)?;
     if !body.is_empty() {
         return Err(Unanswered::Failed(format!(
             "{what} has a {}-byte body: expected none",
@@ -140,23 +122,4 @@ pub fn head<T: DeserializeOwned>(input: &mut impl Read, what: &str) -> Result<T,
         )));
     }
     Ok(message)
-}
-
-fn read<T: DeserializeOwned>(
-    input: &mut impl Read,
-    what: &str,
-) -> Result<(T, Vec<u8>), Unanswered> {
-    match frame::read(input) {
-        Ok(Some(read)) => Ok(read),
-        Ok(None) => Err(Unanswered::Unreached(format!("ended before {what}"))),
-        Err(error) => Err(match error.kind() {
-            io::ErrorKind::UnexpectedEof => Unanswered::Unreached(format!("ended within {what}")),
-            io::ErrorKind::InvalidData => Unanswered::Failed(format!(
-                "{what} is no frame that `pumpkin controller serve` sends: {error}: expected \
-                 its frames alone on the standard output there, which a shell's startup file \
-                 may write to"
-            )),
-            _ => Unanswered::Failed(format!("reading {what} from `ssh` failed: {error}")),
-        }),
-    }
 }

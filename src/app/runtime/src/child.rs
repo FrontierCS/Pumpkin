@@ -16,8 +16,7 @@ use std::time::Duration;
 use decision::{CallResult, Caller, Core, Event, JobId, Request};
 use gateway::{Arrival, IncomingModelRequest, Trees};
 use provider::UnixTime;
-use schema::sandbox::OpPayloadLimit;
-use schema::workflow::ContainerId;
+use schema::workflow::{ContainerId, OpPayloadLimit};
 use stdx::time::Clock as _;
 
 use super::log::Entry;

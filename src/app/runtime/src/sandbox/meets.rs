@@ -7,10 +7,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 use std::{io, iter, panic, thread};
 
-use carrier::attested::Listener;
-use carrier::socket::Sockets;
-use carrier::tunnel::Dialer;
-use carrier::{Pending, Wait};
+use carrier::{Dialer, Listener, Pending, Sockets, Wait};
 use gateway::{Arrival, Session};
 use placement::{ByProvider, Placed, Placement};
 use provider::{
@@ -18,8 +15,8 @@ use provider::{
     Provider, SandboxId,
 };
 use schema::ir::{Companion, CompanionName, Container, Image, Name};
-use schema::sandbox::{OpPayloadLimit, PrivateDial, SocketDial};
-use schema::workflow::{CompanionId, ContainerId, RunnerId};
+use schema::sandbox::{PrivateDial, SocketDial};
+use schema::workflow::{CompanionId, ContainerId, OpPayloadLimit, RunnerId};
 use stdx::Deadline;
 use stdx::time::Clock as _;
 

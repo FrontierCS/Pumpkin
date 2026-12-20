@@ -337,7 +337,7 @@ fn reaps_ended() {
         }
     }
     // A copy's acknowledgment names only these files, so a reap must write no other.
-    let mutable = controller_link::record::Mutable::ALL.map(|file| PathBuf::from(file.name()));
+    let mutable = ["reaps.jsonl", "outcome.json"].map(PathBuf::from);
     assert_eq!(written, BTreeSet::from(mutable));
     for id in [ENDED, OLDER_ENDED] {
         let dir = runs.path().join(id);

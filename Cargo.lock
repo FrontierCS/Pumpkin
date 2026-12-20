@@ -375,6 +375,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stdx",
+ "test-support",
 ]
 
 [[package]]
@@ -1413,6 +1414,7 @@ dependencies = [
  "provider",
  "rustls",
  "schema",
+ "serde",
  "serde_json",
  "sha2",
  "stdx",

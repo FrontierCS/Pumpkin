@@ -9,7 +9,7 @@ use expect_test::{Expect, expect};
 use lang::{Args, Body, BodyKind, Bounds, Host, Label};
 use schema::ir::{AbsolutePath, ArgumentValue, Argv, Container, Name};
 use schema::sandbox::op::{CommandEnd, RunnerOutput};
-use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES, RESULT_MAX_DEPTH};
+use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES};
 use schema::workflow::body::Target;
 use serde_json::{Value, json};
 
@@ -247,6 +247,7 @@ pub(crate) fn shown(
 
 #[test]
 fn return_limits_include_the_dict() {
+    const RESULT_MAX_DEPTH: usize = 120;
     let reply = |data: Value| {
         shown(
             Bounds::WORKFLOW,

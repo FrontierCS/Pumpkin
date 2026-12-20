@@ -11,10 +11,10 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use carrier::attested::{GatewayAddress, Listener};
-use carrier::socket::Sockets;
-use carrier::tunnel::{Dialer, listen as tunnel_listen, relay as tunnel_relay};
-use carrier::{Carried, Pending, Wait};
+use carrier::{
+    Carried, Dialer, GatewayAddress, Listener, Pending, Sockets, Wait, listen as tunnel_listen,
+    relay as tunnel_relay,
+};
 use schema::frame;
 use schema::ir::{CompanionName, Name};
 use schema::sandbox::{
@@ -89,7 +89,7 @@ fn sockets() {
     let peer = thread::spawn({
         let socket = socket.clone();
         move || {
-            let mut stream = carrier::socket::dial(&socket).unwrap();
+            let mut stream = carrier::dial_socket(&socket).unwrap();
             writeln!(stream, "from a").unwrap();
         }
     });
@@ -98,7 +98,7 @@ fn sockets() {
     peer.join().unwrap();
 
     assert_eq!(
-        carrier::socket::dial(&socket).unwrap_err().kind(),
+        carrier::dial_socket(&socket).unwrap_err().kind(),
         ErrorKind::NotFound
     );
 
@@ -170,7 +170,7 @@ fn attested() {
 
     let attestation = Attestation::try_from(b"sandbox-a".to_vec()).unwrap();
     let sandbox = thread::spawn(move || {
-        let mut carried = carrier::attested::dial(gateway, &attestation).unwrap();
+        let mut carried = carrier::dial_attested(gateway, &attestation).unwrap();
         writeln!(carried, "hello attested").unwrap();
     });
     let carried = connect_by(pending, hung()).unwrap();
@@ -178,7 +178,7 @@ fn attested() {
     sandbox.join().unwrap();
 
     let replay = Attestation::try_from(b"sandbox-a".to_vec()).unwrap();
-    assert!(carrier::attested::dial(gateway, &replay).is_err());
+    assert!(carrier::dial_attested(gateway, &replay).is_err());
 
     let (_, stop_unattested) = listener.issue(hung());
     let stop_pending = stop_unattested.admitting(|_, _| Err("no".to_owned()));
@@ -419,7 +419,12 @@ fn relay() {
 }
 
 fn unread(transcripts: &[&[u8]], grant: &RegistrationGrant) -> bool {
-    let needles: &[&[u8]] = &[grant.bytes(), b"admitted"];
+    let digits = grant.digits();
+    let bytes: Vec<u8> = (0..digits.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap())
+        .collect();
+    let needles: &[&[u8]] = &[&bytes, b"admitted"];
     transcripts.iter().all(|bytes| {
         needles
             .iter()

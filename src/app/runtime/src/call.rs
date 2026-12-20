@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use decision::{CallResult, JobId};
 use gateway::Session;
-use schema::sandbox::OpPayloadLimit;
-use schema::workflow::Holder;
+use schema::workflow::{Holder, OpPayloadLimit};
 
 use crate::Host;
 use crate::body::{self, Bodies, Ended, Of};
