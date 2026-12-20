@@ -10,7 +10,7 @@ use decision::{Caller, Core, Outcome, WorkEnd};
 use gateway::IncomingModelRequest;
 use route::{Admission, Answer, Bar};
 use schema::ir::{Api, Name};
-use schema::workflow::{AgentId, RoleId};
+use schema::workflow::RoleId;
 use stdx::time::Clock as _;
 
 use crate::budget::Budget;
@@ -19,7 +19,21 @@ use crate::model::{Exchange, Served};
 use crate::{Host, Inbox, Input, Runtime, Stopped};
 
 impl<'r, H: Host + 'r> Runtime<'r, H> {
-    pub(crate) fn model_request<'s>(
+    fn role(&mut self, caller: Caller) -> RoleId {
+        match caller {
+            Caller::Agent(agent) => agent.role(),
+            Caller::Job(job) => self.call(job).target.role(),
+        }
+    }
+
+    pub fn serve(&mut self, caller: Caller) {
+        let role = self.role(caller);
+        if let Some(served) = Served::new(self.routes.get(role)) {
+            self.served.insert(caller, Arc::new(served));
+        }
+    }
+
+    pub fn model_request<'s>(
         &mut self,
         scope: Option<&'s Scope<'s, 'r>>,
         core: &Core<'_>,
@@ -32,7 +46,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         let Some(scope) = scope else {
             drop(incoming);
             let note = format!("model request {number} wasn't answered: the run has ended");
-            return self.log.note(&note);
+            return self.log.entry(Entry::Note(note));
         };
         // No type excludes a model request here, since one `Arrival` serves sessions with model
         // requests and without.
@@ -105,12 +119,12 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 let note = format!(
                     "model request {number} wasn't answered: its thread didn't start: {error}"
                 );
-                self.log.note(&note)
+                self.log.entry(Entry::Note(note))
             }
         }
     }
 
-    pub(crate) fn count(&mut self, entry: &Entry) {
+    pub fn count(&mut self, entry: &Entry) {
         if let Entry::ModelAnswered((caller, _), answered) = entry {
             let role = self.role(*caller);
             if let (Some(budget), Some((_, api))) = (self.budgets.get_mut(&role), &answered.taken) {
@@ -126,21 +140,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         }
     }
 
-    fn role(&mut self, caller: Caller) -> RoleId {
-        match caller {
-            Caller::Agent(agent) => agent.role(),
-            Caller::Job(job) => self.call(job).target.role(),
-        }
-    }
-
-    pub(crate) fn serve(&mut self, caller: Caller) {
-        let role = self.role(caller);
-        if let Some(served) = Served::new(self.routes.get(role)) {
-            self.served.insert(caller, Arc::new(served));
-        }
-    }
-
-    pub(crate) fn end_routes(&self, allowing: Option<(&Core<'_>, Duration)>) {
+    pub fn end_routes(&self, allowing: Option<(&Core<'_>, Duration)>) {
         for (caller, served) in &self.served {
             if allowing.is_none_or(|(core, at)| !core.model_requests_allowed(*caller, at)) {
                 served.end();
@@ -148,15 +148,8 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         }
     }
 
-    pub(crate) fn owner(&self, caller: Caller) -> Option<AgentId> {
-        match caller {
-            Caller::Agent(agent) => Some(agent),
-            Caller::Job(job) => self.jobs.get(&job).and_then(|call| call.owner),
-        }
-    }
-
     // A work route's failure belongs to its agent. The final target's route belongs to the run.
-    pub(crate) fn routes_held(&self, outcome: &mut Result<Outcome, Stopped>) -> Result<(), String> {
+    pub fn routes_held(&self, outcome: &mut Result<Outcome, Stopped>) -> Result<(), String> {
         for (&caller, served) in &self.served {
             let Some(name) = served
                 .key_refused_by()

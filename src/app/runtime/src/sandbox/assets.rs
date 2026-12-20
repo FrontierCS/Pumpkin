@@ -13,12 +13,12 @@ use stdx::time::{Clock as _, Machine};
 use crate::log::AssetPublished;
 use crate::{Stopped, interruption};
 
-pub(super) type Held = BTreeMap<RoleId, Vec<HeldAsset>>;
+pub type Held = BTreeMap<RoleId, Vec<HeldAsset>>;
 
 /// Each role that declares assets, with the [`Assets`] of the provider that it is placed on.
-pub(crate) struct Holding<'p>(BTreeMap<RoleId, &'p dyn Assets>);
+pub struct Holding<'p>(BTreeMap<RoleId, &'p dyn Assets>);
 
-pub(crate) fn holding<'p>(
+pub fn holding<'p>(
     placed: &Placed,
     providers: &ByProvider<&'p dyn Provider>,
 ) -> Result<Holding<'p>, String> {
@@ -45,7 +45,7 @@ pub(crate) fn holding<'p>(
     Ok(Holding(holding))
 }
 
-pub(crate) fn unheld(placed: &Placed, holding: &Holding<'_>) -> Vec<ParseError> {
+pub fn unheld(placed: &Placed, holding: &Holding<'_>) -> Vec<ParseError> {
     let workflow = placed.workflow();
     let mut unheld = Vec::new();
     for (&role, &assets) in &holding.0 {
@@ -74,7 +74,7 @@ pub(crate) fn unheld(placed: &Placed, holding: &Holding<'_>) -> Vec<ParseError> 
     unheld
 }
 
-pub(super) fn publish(
+pub fn publish(
     run: &RunTag,
     placed: &Placed,
     holding: &Holding<'_>,

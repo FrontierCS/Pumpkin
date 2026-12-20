@@ -25,11 +25,11 @@ use super::{Part, Unread};
 use crate::sandbox::SandboxName;
 
 #[derive(Debug)]
-pub(super) struct Line {
-    pub(super) at_ns: Duration,
-    pub(super) observed_ns: Option<Duration>,
-    pub(super) event: Option<Event>,
-    pub(super) actions: Vec<Action>,
+pub struct Line {
+    pub at_ns: Duration,
+    observed_ns: Option<Duration>,
+    pub event: Option<Event>,
+    pub actions: Vec<Action>,
 }
 
 #[derive(Deserialize)]
@@ -47,7 +47,7 @@ impl Line {
     /// Reads the line `number`, counted from 1, that is `bytes`. `None` if it is no JSON object
     /// with an `at_ns`; otherwise the line, without the event or any action that couldn't be read,
     /// each of which is added to `unread`.
-    pub(super) fn read(bytes: &[u8], number: u64, unread: &mut Vec<Unread>) -> Option<Self> {
+    pub fn read(bytes: &[u8], number: u64, unread: &mut Vec<Unread>) -> Option<Self> {
         let frame: Frame = match serde_json::from_slice(bytes) {
             Ok(frame) => frame,
             Err(error) => {
@@ -85,14 +85,14 @@ impl Line {
     }
 
     /// When its event happened: its `observed_ns`, or else when it was written.
-    pub(super) fn when(&self) -> Duration {
+    pub fn when(&self) -> Duration {
         self.observed_ns.unwrap_or(self.at_ns)
     }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Event {
+pub enum Event {
     RunStarted {
         #[serde(deserialize_with = "unix_nanos")]
         unix_ns: UnixTime,
@@ -212,7 +212,7 @@ pub(super) enum Event {
 }
 
 impl Event {
-    pub(super) fn request(&self) -> Option<&Request> {
+    pub fn request(&self) -> Option<&Request> {
         match self {
             Self::OpArrived { request } => Some(request),
             Self::RunStarted { .. }
@@ -246,7 +246,7 @@ impl Event {
         }
     }
 
-    pub(super) fn job(&self) -> Option<u64> {
+    pub fn job(&self) -> Option<u64> {
         match self {
             Self::CallStarted { job }
             | Self::CallTimedOut { job }
@@ -283,19 +283,19 @@ impl Event {
 
 /// A step of a sandbox's create that its provider timed, as `sandbox_created` gives it.
 #[derive(Debug, Deserialize)]
-pub(super) struct Phase {
+pub struct Phase {
     // Any string: a provider names its own steps, so a name that this build doesn't know reads.
-    pub(super) name: String,
+    pub name: String,
     #[serde(deserialize_with = "nanos")]
-    pub(super) began_ns: Duration,
+    pub began_ns: Duration,
     #[serde(deserialize_with = "nanos")]
-    pub(super) took_ns: Duration,
+    pub took_ns: Duration,
 }
 
 /// Whose command a `command_ended` ended: a lease's, or a job function's call's.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub(super) enum CommandOf {
+pub enum CommandOf {
     Lease {
         lease: u64,
     },
@@ -307,7 +307,7 @@ pub(super) enum CommandOf {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Request {
+pub enum Request {
     LeaseOpen {
         instance_seconds: Option<u64>,
     },
@@ -335,14 +335,14 @@ pub(super) enum Request {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Shown {
-    pub(super) name: Name,
-    pub(super) value: Value,
+pub struct Shown {
+    pub name: Name,
+    pub value: Value,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Answer {
+pub enum Answer {
     Forwarded,
     Cut,
     Barred,
@@ -351,31 +351,31 @@ pub(super) enum Answer {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub(super) struct Kept {
+pub struct Kept {
     #[serde(default)]
-    pub(super) request: KeptRequest,
+    pub request: KeptRequest,
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub(super) struct KeptRequest {
+pub struct KeptRequest {
     // A line leaves them out when the route dropped none.
     #[serde(default)]
-    pub(super) dropped_headers: Vec<String>,
+    pub dropped_headers: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct Failed {
-    pub(super) code: Option<String>,
+pub struct Failed {
+    pub code: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[expect(clippy::struct_field_names, reason = "the run log's names for them")]
-pub(super) struct Usage {
-    pub(super) input_tokens: u64,
-    pub(super) output_tokens: u64,
-    pub(super) cached_tokens: Option<u64>,
-    pub(super) cache_write_tokens: Option<u64>,
-    pub(super) reasoning_tokens: Option<u64>,
+pub struct Usage {
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
 }
 
 impl From<&Usage> for route::Usage {
@@ -399,18 +399,18 @@ impl From<&Usage> for route::Usage {
 
 /// The payload that an action gives a call.
 #[derive(Debug, Deserialize)]
-pub(super) struct Payload {
-    pub(super) size: u64,
+pub struct Payload {
+    pub size: u64,
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct AgentSelection {
-    pub(super) selection: Option<Payload>,
+pub struct AgentSelection {
+    pub selection: Option<Payload>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Action {
+pub enum Action {
     StartAgents,
     Reply,
     StartCall {
@@ -456,7 +456,7 @@ pub(super) enum Action {
 }
 
 impl Action {
-    pub(super) fn final_call(&self) -> Option<u64> {
+    pub fn final_call(&self) -> Option<u64> {
         match self {
             Self::StartFinalCall { job, .. } => Some(*job),
             Self::StartAgents
@@ -562,7 +562,7 @@ fn read_part<T: DeserializeOwned>(
 }
 
 /// Reads a time written as the log writes every `..._ns`: a string of decimal digits.
-pub(super) fn nanos<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+pub fn nanos<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
     let text = String::deserialize(deserializer)?;
     let nanos = text.parse().map_err(|_| {
         D::Error::invalid_value(de::Unexpected::Str(&text), &"nanoseconds, a decimal string")
@@ -570,7 +570,7 @@ pub(super) fn nanos<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Durati
     Ok(Duration::from_nanos(nanos))
 }
 
-pub(super) fn optional_nanos<'de, D: Deserializer<'de>>(
+pub fn optional_nanos<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Duration>, D::Error> {
     #[derive(Deserialize)]

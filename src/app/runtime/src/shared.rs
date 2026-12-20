@@ -20,7 +20,7 @@ use crate::{Entry, Host, Inbox, Input, Runtime, call};
 
 type Call<'r, H> = (call::Call<'r>, Child<'r, H, crate::relay::Order>);
 
-pub(super) struct Resident<'r, H: Host> {
+pub struct Resident<'r, H: Host> {
     orders: Option<Sender<Call<'r, H>>>,
     failed: Option<String>,
     active: Option<(JobId, Sender<Message<crate::relay::Order>>)>,
@@ -37,7 +37,7 @@ impl<'r, H: Host> Resident<'r, H> {
         (resident, rx)
     }
 
-    pub(super) fn call(
+    pub fn call(
         &mut self,
         call: call::Call<'r>,
         child: Child<'r, H, crate::relay::Order>,
@@ -51,7 +51,7 @@ impl<'r, H: Host> Resident<'r, H> {
         Ok(())
     }
 
-    pub(super) fn finish(&mut self, job: JobId, end: &mut Result<CallResult, String>) {
+    pub fn finish(&mut self, job: JobId, end: &mut Result<CallResult, String>) {
         if self.active.as_ref().is_some_and(|(id, _)| *id == job) {
             self.active = None;
             if let Some(reason) = &self.failed {
@@ -60,13 +60,8 @@ impl<'r, H: Host> Resident<'r, H> {
         }
     }
 
-    /// Takes what the session's reader handed over at `at`.
-    pub(super) fn arrival(
-        &mut self,
-        target: TargetId,
-        at: Duration,
-        arrival: Arrival,
-    ) -> Option<Event> {
+    /// Forwards command exits and reports any session failure.
+    pub fn arrival(&self, at: Duration, arrival: Arrival) -> Option<String> {
         // Deleting the sandbox ends its session.
         self.orders.as_ref()?;
         let reason = match arrival {
@@ -82,11 +77,10 @@ impl<'r, H: Host> Resident<'r, H> {
                 "the shared role's session sent an unauthorized request".to_owned()
             }
         };
-        self.fail(target, at, reason)
+        Some(reason)
     }
 
-    /// Fails the target for `reason`, which the run observed at `at`.
-    pub(super) fn fail(&mut self, target: TargetId, at: Duration, reason: String) -> Option<Event> {
+    pub fn fail(&mut self, target: TargetId, at: Duration, reason: String) -> Option<Event> {
         if self.failed.is_some() {
             return None;
         }
@@ -101,7 +95,7 @@ impl<'r, H: Host> Resident<'r, H> {
     }
 
     /// Closes the target at `at`.
-    pub(super) fn close(&mut self, at: Duration) {
+    pub fn close(&mut self, at: Duration) {
         self.orders.take();
         if let Some((_, sender)) = &self.active {
             // The driver can stop forwarding command exits while the body awaits a killed client.
@@ -114,7 +108,7 @@ impl<'r, H: Host> Resident<'r, H> {
 }
 
 impl<'r, H: Host + 'r> Runtime<'r, H> {
-    pub(super) fn start_residents<'s>(
+    pub fn start_residents<'s>(
         &mut self,
         scope: &'s Scope<'s, 'r>,
         ready: &Sender<(Duration, Ready)>,

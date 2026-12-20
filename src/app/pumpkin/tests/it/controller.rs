@@ -1607,7 +1607,7 @@ fn reap_by_writer() {
     let old = id_ago(0, "0e000003");
     let lost = |id: &str, args, providers| {
         let record =
-            json!({"record_version":"pumpkin.record/v1","pumpkin":super::this_build(),"args":args});
+            json!({"record_version":"pumpkin.record/v1","pumpkin":runtime::BUILD,"args":args});
         scratch.write(&format!("{made}/{id}/record.json"), &record);
         scratch.write(&format!("{made}/{id}/driver.pid"), "4242\n");
         let providers = json!({ "providers": providers });
@@ -1971,7 +1971,7 @@ fn follow_copies_another_writers_record() {
     for record in [
         json!({ "pumpkin": { "version": "1.2.3" }, "record_version": "another form" }).to_string(),
         "{".to_owned(),
-        json!({ "pumpkin": super::this_build(), "record_version": "another form" }).to_string(),
+        json!({ "pumpkin": runtime::BUILD, "record_version": "another form" }).to_string(),
     ] {
         let _ = fs::remove_dir_all(&copy);
         fs::write(&path, &record).unwrap();

@@ -32,33 +32,33 @@ use super::sandbox::{ENTRIES, Sessions, collect};
 use super::{Clock, Host, Inbox};
 
 /// The directory of a lease's record that holds the tree a transfer moves, while it does.
-pub(super) const STAGING: &str = "transfer";
+const STAGING: &str = "transfer";
 
-pub(super) enum Order {
+pub enum Order {
     Run(Run),
     Transfer(Transfer),
 }
 
 /// The core's order to copy a tree between the holder's sandbox and a lease's runner, as its
 /// `number`th command or transfer.
-pub(super) struct Transfer {
-    pub(super) number: u64,
-    pub(super) container: ContainerId,
-    pub(super) direction: Direction,
+pub struct Transfer {
+    pub number: u64,
+    pub container: ContainerId,
+    pub direction: Direction,
     /// The most bytes of files it may move.
-    pub(super) max_bytes: NonZeroU64,
+    pub max_bytes: NonZeroU64,
     /// The holder's sandbox's trees.
-    pub(super) holder: Trees,
+    pub holder: Trees,
 }
 
 /// The core's order to run a command in a lease's runner, its `command`th.
-pub(super) struct Run {
-    pub(super) command: u64,
-    pub(super) container: ContainerId,
-    pub(super) argv: Argv,
+pub struct Run {
+    pub command: u64,
+    pub container: ContainerId,
+    pub argv: Argv,
     /// The longest it may run, if it has a bound of its own.
-    pub(super) timeout: Option<Duration>,
-    pub(super) required_output: bool,
+    pub timeout: Option<Duration>,
+    pub required_output: bool,
 }
 
 struct Running {
@@ -103,15 +103,15 @@ fn held_by<'a, C>(
 
 /// A lease, as its thread drives it.
 #[derive(Clone, Copy)]
-pub(super) struct Leased<'r> {
-    pub(super) lease: LeaseId,
-    pub(super) runner: &'r Runner,
+pub struct Leased<'r> {
+    pub lease: LeaseId,
+    pub runner: &'r Runner,
     /// By when what the lease puts in its sandbox, each command's start and each kill are done,
     /// as a time since the run started.
-    pub(super) start: Duration,
+    pub start: Duration,
 }
 
-pub(super) fn run<H: Host>(leased: &Leased<'_>, child: &mut Child<'_, H, Order>) {
+pub fn run<H: Host>(leased: &Leased<'_>, child: &mut Child<'_, H, Order>) {
     super::child::run(child, None, |child, sessions| {
         End::Event(drive(leased, child, sessions))
     });
@@ -495,7 +495,7 @@ fn command_ended(lease: LeaseId, command: u64, ended: (CommandEnd, String, Strin
 }
 
 /// `log/<command>`, the directory of the `command`th command's output of a lease's, or of a body's.
-pub(crate) fn command_dir(command: u64) -> RelativePath {
+pub fn command_dir(command: u64) -> RelativePath {
     log_dir().join(&RelativePath::from(command))
 }
 

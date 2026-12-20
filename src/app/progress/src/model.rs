@@ -9,7 +9,7 @@ use schema::words::counted;
 
 use super::{cost, span};
 
-pub(super) fn model(
+pub fn model(
     model: &runtime::ModelUse,
     prices: Option<&BTreeMap<String, runtime::TokenPrices>>,
 ) -> String {
@@ -108,7 +108,7 @@ pub fn median(spans: &[Duration]) -> Option<Duration> {
 
 /// `span` to the hundredth of a second, as `0.85s`, below a minute, where a model's times fall,
 /// and else as [`span`] says it.
-pub(super) fn seconds(span: Duration) -> String {
+pub fn seconds(span: Duration) -> String {
     if span < Duration::from_mins(1) {
         format!("{:.2}s", span.as_secs_f64())
     } else {
@@ -116,7 +116,7 @@ pub(super) fn seconds(span: Duration) -> String {
     }
 }
 
-pub(super) fn answered(model: &runtime::ModelUse) -> Option<String> {
+pub fn answered(model: &runtime::ModelUse) -> Option<String> {
     let answers: Vec<String> = (model.answers.iter())
         .map(|(answer, count)| format!("{count} {answer}"))
         .collect();
@@ -127,7 +127,7 @@ pub(super) fn answered(model: &runtime::ModelUse) -> Option<String> {
     }
 }
 
-pub(super) fn failed_upstream(model: &runtime::ModelUse) -> Option<String> {
+pub fn failed_upstream(model: &runtime::ModelUse) -> Option<String> {
     let count: u64 = model.failed.values().sum();
     let failed: Vec<(&Option<String>, &u64)> = model.failed.iter().collect();
     match failed[..] {

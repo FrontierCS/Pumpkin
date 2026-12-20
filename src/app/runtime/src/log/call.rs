@@ -30,47 +30,10 @@ pub struct CallSpan {
     pub stopped: bool,
     /// Whether it ran past its timeout.
     pub timed_out: bool,
-    /// When the call ended, collected or failed, and how, with how many of its model requests a
-    /// spent model budget barred, as its end said: none if it barred none. Its sandbox may be gone
-    /// later.
+    /// The call can report a result before its sandbox is gone.
     pub end: Option<(Duration, CallEnd, Option<NonZeroU64>)>,
     /// Its own model requests, which the run's (`Progress::model`) count too.
     pub model: ModelUse,
-}
-
-impl CallSpan {
-    /// The span of job `job`, which calls `of`, started on `role`'s `sandbox`.
-    pub(super) fn new(
-        job: u64,
-        caller: Option<CallerName>,
-        of: CallOf,
-        role: Option<String>,
-        sandbox: Sandbox,
-        timeout: Duration,
-    ) -> Self {
-        Self {
-            job,
-            caller,
-            of,
-            role,
-            shared: None,
-            sandbox,
-            timeout,
-            stopped: false,
-            timed_out: false,
-            end: None,
-            model: ModelUse::default(),
-        }
-    }
-
-    pub(super) fn end(
-        &mut self,
-        at: Duration,
-        end: CallEnd,
-        model_requests_over_budget: Option<NonZeroU64>,
-    ) {
-        self.end = Some((at, end, model_requests_over_budget));
-    }
 }
 
 /// Whose body a call calls, written `{"function": <name>}` or `"final"`.

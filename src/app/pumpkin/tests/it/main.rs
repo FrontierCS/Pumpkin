@@ -1115,7 +1115,7 @@ fn write_record(scratch: &Scratch, id: &str, pid: bool, outcome: Option<Value>) 
     ];
     scratch.write(
         &format!("runs/{id}/record.json"),
-        &json!({ "record_version": "pumpkin.record/v1", "pumpkin": this_build(), "args": args }),
+        &json!({ "record_version": "pumpkin.record/v1", "pumpkin": runtime::BUILD, "args": args }),
     );
     if pid {
         scratch.write(&format!("runs/{id}/driver.pid"), "4242\n");
@@ -1134,18 +1134,6 @@ fn lock_driver(dir: &Path) -> fs::File {
 fn days_ago(path: &Path, days: u64) {
     let at = SystemTime::now() - Duration::from_hours(24 * days);
     fs::File::open(path).unwrap().set_modified(at).unwrap();
-}
-
-fn this_build() -> Value {
-    let build = runtime::BUILD;
-    let commit = build.commit_hash().map(|hash| {
-        let shown = build.to_string();
-        let date = shown.trim_end_matches(')').rsplit(' ').next().unwrap();
-        json!({ "hash": hash, "date": date })
-    });
-    let version = build.to_string();
-    let version = version.split(' ').next().unwrap();
-    json!({ "version": version, "commit": commit })
 }
 
 fn write_containerd_record(

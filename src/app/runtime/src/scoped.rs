@@ -5,24 +5,23 @@
 use decision::{Caller, Core, Event, JobId, LeaseId};
 use schema::sandbox::op::{Last, LeaseState, LeaseStatusReply, OpReply};
 
-use crate::child::Message;
-use crate::{Host, Runtime, relay};
+use crate::{Host, Runtime};
 
 #[derive(Clone, Copy)]
-pub(super) enum Waiting {
+pub enum Waiting {
     Open,
     Work,
     Close,
 }
 
-pub(super) struct Waiter {
+pub struct Waiter {
     job: JobId,
     waiting: Waiting,
     number: Option<u64>,
 }
 
 impl<H: Host> Runtime<'_, H> {
-    pub(super) fn watch(
+    pub fn watch(
         &mut self,
         core: &Core<'_>,
         job: JobId,
@@ -63,7 +62,7 @@ impl<H: Host> Runtime<'_, H> {
         Ok(())
     }
 
-    pub(super) fn receipt(
+    pub fn receipt(
         &mut self,
         core: &Core<'_>,
         event: &Event,
@@ -87,13 +86,6 @@ impl<H: Host> Runtime<'_, H> {
         let receipt = result?;
         self.waiting.remove(&lease);
         Some((job, receipt))
-    }
-
-    pub(super) fn answer_body(&mut self, job: JobId, result: Result<LeaseStatusReply, String>) {
-        let _ = self
-            .call(job)
-            .orders
-            .send(Message::Order(relay::Order::Body(result)));
     }
 }
 

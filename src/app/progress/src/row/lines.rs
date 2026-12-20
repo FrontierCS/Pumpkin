@@ -16,9 +16,10 @@ use stdx::terminal::Text;
 use voice::next;
 use voice::paint::{BAD, DIM, GOOD, HEAD, LIVE, Paint, WARN};
 
-use super::{
-    Entry, Listing, RESULT_SHOWN_BYTES, Row, Spent, State, Step, Unlisted, column_span,
-    number_shown, span, usd,
+use super::Spent;
+use crate::{
+    Entry, Listing, RESULT_SHOWN_BYTES, Row, State, Step, Unlisted, column_span, number_shown,
+    span, usd,
 };
 
 /// How many of the runs that ended within the last day `ls` shows without `--all` or a prefix,
@@ -32,7 +33,7 @@ const _: () = assert!(BAR_HALVES == 2 * BAR_CELLS as u64);
 
 /// Which of a listing's runs `ls` shows.
 #[derive(Clone, Copy)]
-pub(crate) enum Scope {
+pub enum Scope {
     /// The runs that are live or ended within the last day: each live one, and the newest
     /// [`ENDED_SHOWN`] of those that ended.
     Day,
@@ -41,18 +42,18 @@ pub(crate) enum Scope {
 }
 
 /// How `ls` lays its lines out.
-pub(crate) struct Layout {
-    pub(crate) scope: Scope,
+pub struct Layout {
+    pub scope: Scope,
     /// How many columns a line may take, which the values of a result are fitted into. `None` is
     /// no bound, as off a terminal.
-    pub(crate) width: Option<usize>,
+    pub width: Option<usize>,
     /// Whether the lines are styled for a terminal.
-    pub(crate) styled: bool,
+    pub styled: bool,
 }
 
 /// The lines of `ls` of `listing`, laid out as `layout` says, their commands naming the runs
 /// where `at` says. A listing of no run gives none.
-pub(crate) fn lines(listing: &Listing, at: &next::At, layout: &Layout) -> String {
+pub fn lines(listing: &Listing, at: &next::At, layout: &Layout) -> String {
     let rows: Vec<Row> = (listing.runs.values().rev())
         .filter_map(Entry::row)
         .map(escaped)
@@ -102,7 +103,7 @@ pub(crate) fn lines(listing: &Listing, at: &next::At, layout: &Layout) -> String
 /// The JSON that `ls --json` prints of `listing` and `unlisted`, on a line, or on many if
 /// `pretty`. It holds each run's row, the newest first, and the ids of the runs that ended over a
 /// day ago, which aren't read. Then it holds the runs that can't be listed.
-pub(crate) fn json(listing: &Listing, unlisted: &[Unlisted], pretty: bool) -> String {
+pub fn json(listing: &Listing, unlisted: &[Unlisted], pretty: bool) -> String {
     #[derive(Serialize)]
     struct Listed<'a> {
         runs: Vec<&'a Row>,
@@ -212,7 +213,7 @@ fn escaped(row: &Row) -> Row {
         }
     };
     // Newlines stay, so that `fitted` still leaves out a value of several lines.
-    let value = |returned: &super::row::Returned| super::row::Returned {
+    let value = |returned: &super::Returned| super::Returned {
         name: returned.name.clone(),
         value: match &returned.value {
             Value::String(text) => Value::String(Text::escaped(text).to_string()),
@@ -408,11 +409,11 @@ fn ended_section(rows: &[&Row], membered: bool, layout: &Layout, paint: &Paint) 
 /// that count. Only a scalar is shown: a number, a boolean, `null` or a string of one line. A
 /// list, an object, or a string of more than one line is left out. So is each value from the
 /// first that doesn't fit.
-fn fitted(values: &[super::row::Returned], room: Option<usize>, paint: &Paint) -> (String, usize) {
+fn fitted(values: &[super::Returned], room: Option<usize>, paint: &Paint) -> (String, usize) {
     // The mark is ASCII, so its bytes are its characters.
     let mark_size = format!(" +{}", values.len()).len();
     let (mut plain, mut styled, mut count) = (String::new(), String::new(), 0);
-    for (index, super::row::Returned { name, value }) in values.iter().enumerate() {
+    for (index, super::Returned { name, value }) in values.iter().enumerate() {
         let Some(value) = scalar(value) else {
             continue;
         };

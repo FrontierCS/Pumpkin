@@ -13,15 +13,15 @@ use crate::child::{Child, End};
 use crate::record::Stored;
 
 /// A call of a body, as its thread drives it.
-pub(crate) struct Call<'r> {
-    pub(crate) job: JobId,
-    pub(crate) of: Of<'r>,
-    pub(crate) inputs: Vec<Stored>,
+pub struct Call<'r> {
+    pub job: JobId,
+    pub of: Of<'r>,
+    pub inputs: Vec<Stored>,
     /// The longest the body may drive the target.
-    pub(crate) timeout: Duration,
+    pub timeout: Duration,
 }
 
-pub(crate) fn run<H: Host>(
+pub fn run<H: Host>(
     call: Call<'_>,
     bodies: &dyn Bodies,
     child: &mut Child<'_, H, crate::relay::Order>,
@@ -40,7 +40,7 @@ pub(crate) fn run<H: Host>(
     });
 }
 
-pub(crate) fn evaluate<H: Host>(
+pub fn evaluate<H: Host>(
     call: Call<'_>,
     bodies: &dyn Bodies,
     child: &mut Child<'_, H, crate::relay::Order>,

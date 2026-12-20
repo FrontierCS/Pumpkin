@@ -18,17 +18,16 @@ use stdx::time::Clock;
 
 use super::call::CallOf;
 use super::model_use::{ModelUse, Tokens};
-use super::progress::{Place, Progress, Sandbox};
-use super::{Log, logged, nanos};
+use super::{Log, Place, Progress, Sandbox, logged, nanos};
 use crate::{Stopped, TokenPrices, failed_also};
 
-pub(crate) struct Report {
-    pub(crate) outcome: Result<Outcome, Stopped>,
-    pub(crate) usage: Option<Value>,
+pub struct Report {
+    pub outcome: Result<Outcome, Stopped>,
+    pub usage: Option<Value>,
 }
 
 impl<C: Clock> Log<C> {
-    pub(crate) fn finish(mut self, dir: &Path, outcome: Result<Outcome, Stopped>) -> Report {
+    pub fn finish(mut self, dir: &Path, outcome: Result<Outcome, Stopped>) -> Report {
         // An interruption is already recorded when the loop observes it.
         let noted = match &outcome {
             Err(failed @ Stopped::Failed(_)) if !self.incomplete() => {
@@ -354,7 +353,7 @@ pub struct Used {
 }
 
 /// The [`Used`] that a `usage` says, or why it isn't one.
-pub(crate) fn used(usage: &Value) -> Result<Used, String> {
+pub fn used(usage: &Value) -> Result<Used, String> {
     #[derive(Deserialize)]
     struct Usage {
         #[serde(deserialize_with = "logged::nanos")]
@@ -457,7 +456,7 @@ pub struct JobUse {
 
 /// The `driver` object of `outcome.json`: each figure of `used`, `null` where it wasn't read, and
 /// `job` only if `used` has it.
-pub(crate) fn driver_json(used: &DriverUse) -> Value {
+pub fn driver_json(used: &DriverUse) -> Value {
     let DriverUse {
         cpu,
         children_cpu,
@@ -487,7 +486,7 @@ pub(crate) fn driver_json(used: &DriverUse) -> Value {
 }
 
 /// The [`DriverUse`] that a `driver` says, or why it isn't one.
-pub(crate) fn driver_use(driver: &Value) -> Result<DriverUse, String> {
+pub fn driver_use(driver: &Value) -> Result<DriverUse, String> {
     #[derive(Deserialize)]
     struct Driver {
         #[serde(deserialize_with = "logged::optional_nanos")]

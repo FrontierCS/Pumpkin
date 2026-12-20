@@ -31,7 +31,7 @@ impl From<ReadError> for String {
 }
 
 /// The bytes of `path`, or `None` if there is no such file.
-pub(crate) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, ReadError> {
+pub fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, ReadError> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -41,7 +41,7 @@ pub(crate) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, ReadError> {
 
 /// The file at `path`, which a record's form has: one that isn't there is a form this build
 /// doesn't read, and one that is there but can't be opened is a failure.
-pub(crate) fn open_required(path: &Path) -> Result<fs::File, ReadError> {
+pub fn open_required(path: &Path) -> Result<fs::File, ReadError> {
     fs::File::open(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => ReadError::Form(format!(
             "{} isn't there: expected the record of a run to have it",
@@ -52,11 +52,11 @@ pub(crate) fn open_required(path: &Path) -> Result<fs::File, ReadError> {
 }
 
 /// The [`ReadError::Failed`] that an I/O error on `path` makes.
-pub(crate) fn failed(path: impl Display) -> impl FnOnce(io::Error) -> ReadError {
+pub fn failed(path: impl Display) -> impl FnOnce(io::Error) -> ReadError {
     move |error| ReadError::Failed(format!("{path}: {error}"))
 }
 
 /// The [`ReadError::Form`] that `error`, from parsing the content of `path`, makes.
-pub(crate) fn form<E: Display>(path: impl Display) -> impl FnOnce(E) -> ReadError {
+pub fn form<E: Display>(path: impl Display) -> impl FnOnce(E) -> ReadError {
     move |error| ReadError::Form(format!("{path}: {error}"))
 }

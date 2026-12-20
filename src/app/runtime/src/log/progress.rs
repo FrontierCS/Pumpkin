@@ -1,11 +1,5 @@
-//! What a run's log says of the run so far: a [`Progress`], and the parts of the log that this
-//! build couldn't read ([`Unread`]).
-//!
-//! Each line of the log moves a `Reading` on, and a [`Readout`] completes it with what the log
-//! leaves out: each role's place, startup time and prices, from `ir.json` and `provider.json`
-//! (`Roles`), and what the record's directories hold when the readout is made, such as a sandbox's
-//! `sandbox.json`. Every `Duration` is a time since the run started, by the
-//! run's clock.
+//! A readout combines events from the log with the roles, prices and
+//! sandbox records available at read time. Times are relative to run start.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -18,56 +12,44 @@ use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, TransferEnd};
 use serde_json::Value;
 
-use super::Direction;
 use super::call::{CallEnd, CallOf, CallSpan};
 use super::logged::{self, CommandOf, Line};
 use super::model_use::{Answered, ModelUse};
 use super::roles::Roles;
-use crate::TokenPrices;
+use super::{Direction, Progress};
 use crate::read_error::{ReadError, form, read_optional};
 use crate::sandbox::SandboxName;
+
+impl CallSpan {
+    fn new(
+        job: u64,
+        caller: Option<logged::CallerName>,
+        of: CallOf,
+        role: Option<String>,
+        sandbox: Sandbox,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            job,
+            caller,
+            of,
+            role,
+            shared: None,
+            sandbox,
+            timeout,
+            stopped: false,
+            timed_out: false,
+            end: None,
+            model: ModelUse::default(),
+        }
+    }
+}
 
 /// Where a sandbox runs: a class of a provider, each by the name that `provider.json` gives it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place {
     pub provider: String,
     pub class: String,
-}
-
-/// A run as its log tells it, up to the last line read. A time is `None` until the log says that it
-/// happened.
-#[derive(Clone, Debug)]
-pub struct Progress {
-    /// When the run started, by the machine's clock.
-    pub started: UnixTime,
-    /// When the core abandons the run if it is still going.
-    pub hard_end: Duration,
-    /// The time all agents may work from their common start, if the IR gives it.
-    pub deadline: Option<Duration>,
-    /// When the latest line read was written.
-    pub last: Duration,
-    pub agents: BTreeMap<logged::CallerName, AgentSpan>,
-    pub shared: BTreeMap<usize, SharedSpan>,
-    // The provider listed an allocation the driver could not associate with a sandbox record.
-    pub(super) unplaced_sandbox: bool,
-    /// When the agents began work on their common clock.
-    pub work_started: Option<Duration>,
-    /// Each call, in the order the log started them.
-    pub calls: Vec<CallSpan>,
-    /// Each lease, in the order the log started them.
-    pub leases: Vec<LeaseSpan>,
-    /// The model requests of every role.
-    pub model: ModelUse,
-    /// When the last agent's work ended.
-    pub work_end: Option<Duration>,
-    /// When the core finished or abandoned the run.
-    pub end: Option<Duration>,
-    /// The price in US dollars an hour of each class of the run's providers that declared one, as
-    /// `provider.json` records it.
-    pub prices: BTreeMap<Place, f64>,
-    /// The prices of the tokens of each model of the run's routes that has them, by the route's
-    /// name for it, as `provider.json` records them.
-    pub token_prices: BTreeMap<String, TokenPrices>,
 }
 
 /// What a run's log tells of it, and what of the log couldn't be read.
@@ -361,7 +343,7 @@ impl LeaseSpan {
     }
 }
 
-pub(super) fn readout(
+pub fn readout(
     dir: &Path,
     roles: Option<&Roles>,
     mut reading: Reading,
@@ -457,7 +439,7 @@ fn set_place(
 }
 
 /// The JSON in `path`, or `null` if there is no such file.
-pub(super) fn json_file(path: &Path) -> Result<Value, ReadError> {
+pub fn json_file(path: &Path) -> Result<Value, ReadError> {
     match read_optional(path)? {
         Some(bytes) => serde_json::from_slice(&bytes).map_err(form(path.display())),
         None => Ok(Value::Null),
@@ -466,7 +448,7 @@ pub(super) fn json_file(path: &Path) -> Result<Value, ReadError> {
 
 /// Each role's place, by the role's name, from the `roles` of `provider.json`'s content `provided`;
 /// a role without a complete place is left out.
-pub(crate) fn places(provided: &Value) -> BTreeMap<String, Place> {
+pub fn places(provided: &Value) -> BTreeMap<String, Place> {
     let roles_placed = provided["roles"].as_object().into_iter().flatten();
     let places = roles_placed.filter_map(|(role, placed)| {
         let place = Place {
@@ -484,7 +466,7 @@ fn deleted(dir: &Path) -> Result<Option<bool>, ReadError> {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Reading {
+pub struct Reading {
     started: Option<(UnixTime, Duration)>,
     last: Duration,
     agents: BTreeMap<logged::CallerName, AgentSpan>,
@@ -525,7 +507,7 @@ impl Reading {
 }
 
 impl Reading {
-    pub(super) fn take(&mut self, line: &Line, roles: &Roles) {
+    pub fn take(&mut self, line: &Line, roles: &Roles) {
         self.last = self.last.max(line.at_ns);
         let at = line.when();
         let event = line.event.as_ref();
@@ -637,7 +619,7 @@ impl Reading {
                         .collect(),
                 );
                 if let Some(call) = self.call(*job) {
-                    call.end(at, end, *model_requests_over_budget);
+                    call.end = Some((at, end, *model_requests_over_budget));
                 }
             }
             logged::Event::CallFailed {
@@ -647,7 +629,7 @@ impl Reading {
             } => {
                 if let Some(call) = self.call(*job) {
                     let end = CallEnd::Failed(reason.clone());
-                    call.end(at, end, *model_requests_over_budget);
+                    call.end = Some((at, end, *model_requests_over_budget));
                 }
             }
             logged::Event::LeaseReady { lease } => {
@@ -708,10 +690,9 @@ impl Reading {
                     failed: failed.as_ref(),
                     usage: usage.as_ref().map(route::Usage::from),
                 };
-                self.model.take(at, &answered);
-                // The caller's own, which the run's count too.
+                answered.record(at, &mut self.model);
                 if let Some(model) = caller.and_then(|caller| self.model_of(caller)) {
-                    model.take(at, &answered);
+                    answered.record(at, model);
                 }
             }
             logged::Event::SandboxCreated {

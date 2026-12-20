@@ -1,9 +1,4 @@
-//! Readers of the run log that work on a file the run is still appending to, so a last line without
-//! its newline is a line not yet written, and is left until it is whole.
-//!
-//! A [`LogFold`] follows one log: each take reads the lines the log gained since the last, so a
-//! poll costs what the log gained, and the fold's [`Readout`] covers every line taken. The other
-//! readers read the log of a record's directory whole, once.
+//! Follow a growing log or read it once. Leave an unfinished line for the next read.
 
 use std::fmt::{self, Write as _};
 use std::fs::File;
@@ -20,6 +15,7 @@ use super::Cursor;
 use super::logged::{self, Line};
 use super::progress::{Reading, Readout, Unread, json_file, readout};
 use super::roles::Roles;
+use crate::Record;
 use crate::read_error::{ReadError, failed};
 
 fn records(dir: &Path, mut take: impl FnMut(Line)) -> Result<Option<Vec<Unread>>, String> {
@@ -44,7 +40,7 @@ fn records(dir: &Path, mut take: impl FnMut(Line)) -> Result<Option<Vec<Unread>>
 
 /// The number of the final call's job, from the log in `dir`. Fails if the log is missing, or
 /// holds no start of the final call, naming the parts it couldn't read.
-pub(crate) fn final_call(dir: &Path) -> Result<u64, String> {
+pub fn final_call(dir: &Path) -> Result<u64, String> {
     let mut job = None;
     let unread = records(dir, |line| {
         let started = line.actions.iter().find_map(logged::Action::final_call);
@@ -110,7 +106,7 @@ fn next_line<'a>(reader: &mut impl BufRead, line: &'a mut Vec<u8>) -> io::Result
     Ok(line.strip_suffix(b"\n"))
 }
 
-pub(crate) fn kept_request(record: &Path, number: u64) -> Result<Map<String, Value>, String> {
+pub fn kept_request(record: &Path, number: u64) -> Result<Map<String, Value>, String> {
     #[derive(Deserialize)]
     struct Entry {
         event: Event,
@@ -143,7 +139,7 @@ pub(crate) fn kept_request(record: &Path, number: u64) -> Result<Map<String, Val
 /// The lines of the log in `dir` within `bytes`, each without its newline and with the byte it
 /// starts at. The range must begin and end at lines' ends, as `TakenLine::byte` and the length of
 /// what a fold took give them; a last line without a newline is returned as it is.
-pub(crate) fn lines(dir: &Path, bytes: Range<u64>) -> Result<Vec<(u64, Vec<u8>)>, String> {
+pub fn lines(dir: &Path, bytes: Range<u64>) -> Result<Vec<(u64, Vec<u8>)>, String> {
     let path = dir.join("log.jsonl");
     let size = usize::try_from(bytes.end.saturating_sub(bytes.start)).map_err(|_| {
         format!(
@@ -165,9 +161,14 @@ pub(crate) fn lines(dir: &Path, bytes: Range<u64>) -> Result<Vec<(u64, Vec<u8>)>
     Ok(lines.collect())
 }
 
-/// What the whole log in `dir` says now. Fails if a file of the record can't be read, or, once the
-/// log exists, its `ir.json` or `provider.json` isn't JSON.
-pub(crate) fn progress(dir: &Path) -> Result<Readout, ReadError> {
+impl Record {
+    /// Start reading the run log incrementally from its first line.
+    pub fn fold(&self) -> LogFold {
+        LogFold::new(self.dir())
+    }
+}
+
+pub fn progress(dir: &Path) -> Result<Readout, ReadError> {
     let mut fold = LogFold::new(dir);
     let None = fold.take()? else {
         unreachable!("a fold that has taken nothing never starts over");
@@ -183,15 +184,8 @@ pub(crate) fn progress(dir: &Path) -> Result<Readout, ReadError> {
     readout(&dir, roles.as_ref(), reading, unread)
 }
 
-/// A run's log, as far as it was read, kept to be read on as the run appends to it.
-///
-/// Each [`take`](Self::take) reads only what the log gained, and a [`readout`](Self::readout) says
-/// what all it took says, as a read of those bytes whole would.
-///
-/// Modelled on sapling's indexedlog `FoldState`, which resumes a fold over an append-only log from
-/// the offset it reached, and starts over when `self.offset > log.disk_buf.len() as u64 ||
-/// self.epoch != log.meta.epoch`, a log's epoch here being its file's device and inode:
-/// <https://github.com/meta/sapling/blob/8a502b24d6777264898ad36acad97209e9ab1978/eden/scm/lib/indexedlog/src/log/fold.rs#L158-L216>.
+/// An incremental reader of one run's log. If the log disappears, shrinks
+/// or is replaced, the reader starts over.
 pub struct LogFold {
     dir: PathBuf,
     roles: Option<Roles>,
@@ -210,12 +204,7 @@ pub struct TakenLine<'l> {
     pub bytes: &'l [u8],
 }
 
-/// That a fold found the log no longer the one it had read, and read the log it found from its
-/// start.
-///
-/// It found no log at the log's path, a log shorter than it had taken, or another file, by
-/// its device and inode, none of which a run's log, which only grows, ever is. Its `Display` says
-/// which, for the person following the run.
+/// The reader discarded its previous results. Callers must discard theirs too.
 #[derive(Debug)]
 pub struct StartedOver {
     taken: u64,
@@ -253,7 +242,7 @@ impl fmt::Display for StartedOver {
 }
 
 impl LogFold {
-    pub(crate) fn new(dir: &Path) -> Self {
+    fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
             roles: None,
@@ -264,20 +253,15 @@ impl LogFold {
         }
     }
 
-    /// Reads the lines that the log gained since the last take, and adds what they say to the
-    /// readout. A log that isn't there yet is no error, and adds nothing. A failed take keeps the
-    /// lines it took, and the next goes on after them.
-    ///
-    /// If the log is gone, shorter than what was read, or another file, the fold forgets everything
-    /// it held and reads the log from its start, and says so. Fails if a file of the record can't
-    /// be read, or, once the log exists, its `ir.json` or `provider.json` isn't JSON.
+    /// Read complete lines appended since the last call. Missing logs are empty.
+    /// A read error leaves the reader past the lines it already consumed.
     pub fn take(&mut self) -> Result<Option<StartedOver>, ReadError> {
         self.take_each(|_| {})
     }
 
-    /// [`take`](LogFold::take), calling `each` with every line it takes, whether or not the line
-    /// could be read. After a start over, the lines are the new log's from its first, and what the
-    /// caller derived of the earlier ones is its to discard.
+    /// Visit each complete line, including those that could not be decoded.
+    /// On restart, the callbacks describe the new log. Discard any results
+    /// derived from the previous log.
     pub fn take_each(
         &mut self,
         mut each: impl FnMut(TakenLine<'_>),
@@ -309,8 +293,7 @@ impl LogFold {
             return Ok(started_over);
         };
         self.file = Some(file);
-        // Each of `ir.json` and `provider.json` is written whole, once, before the run creates its
-        // log, so they are read as the log is first found.
+        // The run fixes its roles and providers before it creates the log.
         let roles = if let Some(roles) = self.roles.take() {
             roles
         } else {

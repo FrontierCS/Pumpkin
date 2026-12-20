@@ -29,7 +29,7 @@ use stdx::{Context as _, unpoisoned};
 use crate::Clock;
 
 /// A role's route as served: each entry of it with the upstream that it reaches.
-pub(super) struct Served {
+pub struct Served {
     entries: Vec<(Route, Upstream)>,
     names: Vec<(Name, Api)>,
     failing: Mutex<Option<Failing>>,
@@ -50,7 +50,7 @@ impl fmt::Debug for Served {
 
 /// The servings of each role's route, with the models that the role's route allows, or why a role's
 /// route can't be served: no upstream serves an entry's API, or serves a model that it allows.
-pub(super) fn routes(
+pub fn routes(
     workflow: &Workflow,
     servings: &ByRole<Vec<Serving>>,
 ) -> Result<ByRole<Vec<Serving>>, String> {
@@ -107,7 +107,7 @@ fn route(
 
 impl Served {
     /// `None` if `servings` is empty.
-    pub(super) fn new(servings: &[Serving]) -> Option<Self> {
+    pub fn new(servings: &[Serving]) -> Option<Self> {
         let entries = servings.iter().map(|serving| {
             let route = Route::new(serving.api, serving.models.clone(), &serving.headers);
             (
@@ -127,7 +127,7 @@ impl Served {
     /// the index of the entry that takes it admits it: `forwarding` is called once if the request
     /// goes upstream, and `answered` once, with the name and API of the entry that took it, if one
     /// did, and the answer. It gives up at `by`, a time on the exchange's clock.
-    pub(super) fn serve<'b>(
+    pub fn serve<'b>(
         &self,
         (number, exchange): (u64, &Exchange<impl Clock>),
         incoming: IncomingModelRequest,
@@ -170,7 +170,7 @@ impl Served {
         };
     }
 
-    pub(super) fn key_refused_by(&self) -> Option<&Name> {
+    pub fn key_refused_by(&self) -> Option<&Name> {
         let refused = self
             .entries
             .iter()
@@ -180,7 +180,7 @@ impl Served {
 
     /// Fails with the upstream's reason if the last request it answered while this route was
     /// open failed.
-    pub(super) fn failed_last(&self) -> Result<(), String> {
+    pub fn failed_last(&self) -> Result<(), String> {
         let failing = unpoisoned(self.failing.lock());
         let failed = failing.as_ref();
         let Some(Failing { since, last }) = failed else {
@@ -195,7 +195,7 @@ impl Served {
     }
 
     /// Ends the route's every exchange in flight and every later one, unless it has ended.
-    pub(super) fn end(&self) {
+    pub fn end(&self) {
         if self.ended() {
             return;
         }
@@ -248,7 +248,7 @@ fn failure(answer: &Answer) -> Option<String> {
 
 /// The files of one model request that the route keeps as the exchange passes ([`Keep`]), on the
 /// thread that serves it.
-pub(super) struct Exchange<C> {
+pub struct Exchange<C> {
     clock: C,
     first: Cell<Option<(Duration, Option<Duration>)>>,
     dir: PathBuf,
@@ -289,7 +289,7 @@ struct Part {
 }
 
 impl<C: Clock> Exchange<C> {
-    pub(super) fn new(record: &Path, number: u64, clock: C) -> Self {
+    pub fn new(record: &Path, number: u64, clock: C) -> Self {
         let part = |name| Part {
             name,
             file: RefCell::new(None),
@@ -313,7 +313,7 @@ impl<C: Clock> Exchange<C> {
     /// also its `body_bytes` and `body_sha256`, those of the whole body as it went upstream;
     /// `items`, the conversation's `field` and `count`; `whole`, the fields kept whole, in their
     /// API's order; and `dropped_headers`.
-    pub(super) fn kept(&self) -> Value {
+    pub fn kept(&self) -> Value {
         let mut kept = json!({});
         for part in [&self.request, &self.response] {
             if part.file.borrow().is_some() {
@@ -345,13 +345,13 @@ impl<C: Clock> Exchange<C> {
 
     /// When the response's first byte arrived, and its first token of output if that began; `None`
     /// if no byte did. Both are times since the run started.
-    pub(super) fn timed(&self) -> Option<(Duration, Option<Duration>)> {
+    pub fn timed(&self) -> Option<(Duration, Option<Duration>)> {
         self.first.get()
     }
 
     /// What failed of keeping the exchange, if anything. Once a write has failed, the exchange
     /// keeps nothing more.
-    pub(super) fn finish(self) -> Option<String> {
+    pub fn finish(self) -> Option<String> {
         self.failed.into_inner()
     }
 
@@ -427,7 +427,7 @@ impl<C: Clock> Exchange<C> {
     }
 }
 
-pub(super) fn rebuilt_request(record: &Path, number: u64) -> Result<Vec<u8>, String> {
+pub fn rebuilt_request(record: &Path, number: u64) -> Result<Vec<u8>, String> {
     let kept = crate::log::kept_request(record, number)?;
     let body = rebuilt_body(record, number, &kept)?;
     if let Some(sent) = kept.get("body_sha256") {
@@ -497,7 +497,30 @@ fn file_name(number: u64, part: &str) -> String {
     format!("{number}.{part}")
 }
 
-pub(super) fn kept_file(record: &Path, number: u64, part: &str) -> Result<PathBuf, String> {
+pub fn kept_request(record: &Path, number: u64, kept: &Value) -> Result<KeptRequest, String> {
+    let Value::Object(kept) = kept else {
+        return Err(format!(
+            "the run log's `kept.request` is {kept}: expected an object"
+        ));
+    };
+    if let Some(parts) = kept_parts(record, number, kept)? {
+        return Ok(parts);
+    }
+    let path = kept_file(record, number, "request")?;
+    let bytes = fs::read(&path).context(path.display())?;
+    let Ok(Value::Object(fields)) = serde_json::from_slice(&bytes) else {
+        return Err(format!("{}: the body is no JSON object", path.display()));
+    };
+    let fields = fields.into_iter();
+    Ok(KeptRequest {
+        conversation: None,
+        fields: fields
+            .map(|(field, value)| (field, KeptPart::Sent(value)))
+            .collect(),
+    })
+}
+
+fn kept_file(record: &Path, number: u64, part: &str) -> Result<PathBuf, String> {
     linked(record.join("model").join(file_name(number, part)))
 }
 
@@ -512,14 +535,14 @@ fn linked(path: PathBuf) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(super) fn kept_response(record: &Path, number: u64) -> Result<Vec<u8>, String> {
+pub fn kept_response(record: &Path, number: u64) -> Result<Vec<u8>, String> {
     let path = kept_file(record, number, "response")?;
     fs::read(&path).context(path.display())
 }
 
 /// Request `number`'s kept parts, as the log's `kept.request`, `kept`, says them; `None` if it says
 /// the body was kept whole.
-pub(super) fn kept_parts(
+fn kept_parts(
     record: &Path,
     number: u64,
     kept: &Map<String, Value>,
@@ -583,7 +606,7 @@ pub(super) fn kept_parts(
     Ok(Some(request))
 }
 
-pub(super) fn kept_item(record: &Path, digest: &Sha256Digest) -> Result<Vec<u8>, String> {
+pub fn kept_item(record: &Path, digest: &Sha256Digest) -> Result<Vec<u8>, String> {
     let path = record.join("model/items").join(digest.hex());
     fs::read(&path).context(path.display())
 }

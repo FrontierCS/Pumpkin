@@ -1,18 +1,11 @@
-//! What a model's tokens cost: the prices that the operator's settings state, in US dollars a
-//! million tokens of each kind, and the one computation from a model's tokens to their cost.
-//!
-//! The kinds and the arithmetic are `LiteLLM`'s: input is priced by whether the upstream read it
-//! from its cache, wrote it to its cache, or neither, and reasoning as output,
-//! <https://github.com/BerriAI/litellm/blob/df78b16941697991a736fc224182fa17270420ed/litellm/litellm_core_utils/llm_cost_calc/utils.py#L1642>.
-//! The unit is the one providers publish, as Inspect AI's `ModelCost` takes it,
-//! <https://github.com/UKGovernmentBEIS/inspect_ai/blob/7cf09c929b3ea9138762ca9e4d8d23f119554ee6/src/inspect_ai/model/_model_data/model_data.py#L8-L29>.
+//! Prices are in US dollars per million tokens. A budget needs every rate,
+//! but a partial price list can still price a request that used only the
+//! kinds of tokens it covers.
 
 use serde::{Deserialize, Serialize};
 
 use crate::Tokens;
 
-/// The most a price may be, in US dollars a million tokens, as [`schema::workflow::UsdPerHour`]
-/// bounds a sandbox's.
 pub const MAX_USD_PER_MTOK: f64 = 1e6;
 
 /// Each kind's price, in US dollars a million tokens, at most [`MAX_USD_PER_MTOK`].
@@ -72,18 +65,41 @@ impl TryFrom<Stated> for TokenPrices {
     }
 }
 
-/// Prices of every kind of token, as [`TokenPrices`] holds them.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AllPrices {
+pub struct AllPrices {
     input: f64,
     cached: f64,
     cache_write: f64,
     output: f64,
 }
 
+impl TryFrom<&TokenPrices> for AllPrices {
+    type Error = &'static str;
+
+    fn try_from(prices: &TokenPrices) -> Result<Self, Self::Error> {
+        let TokenPrices {
+            input,
+            cached,
+            cache_write,
+            output,
+        } = *prices;
+        match (cached, cache_write) {
+            (Some(cached), Some(cache_write)) => Ok(Self {
+                input,
+                cached,
+                cache_write,
+                output,
+            }),
+            (None, Some(_)) => Err("`cached`"),
+            (Some(_), None) => Err("`cache_write`"),
+            (None, None) => Err("`cached` or `cache_write`"),
+        }
+    }
+}
+
 impl AllPrices {
     /// As [`TokenPrices::usd`].
-    pub(crate) fn usd(self, tokens: &Tokens) -> Option<f64> {
+    pub fn usd(self, tokens: &Tokens) -> Option<f64> {
         let Self {
             input,
             cached,
@@ -101,31 +117,8 @@ impl AllPrices {
 }
 
 impl TokenPrices {
-    /// These prices, if they price every kind of token; else the kinds they give no price, by
-    /// their names in the configuration, as a list for a message (`` `cached` or `cache_write` ``).
-    pub(crate) fn all(&self) -> Result<AllPrices, &'static str> {
-        let Self {
-            input,
-            cached,
-            cache_write,
-            output,
-        } = *self;
-        match (cached, cache_write) {
-            (Some(cached), Some(cache_write)) => Ok(AllPrices {
-                input,
-                cached,
-                cache_write,
-                output,
-            }),
-            (None, Some(_)) => Err("`cached`"),
-            (Some(_), None) => Err("`cache_write`"),
-            (None, None) => Err("`cached` or `cache_write`"),
-        }
-    }
-
-    /// What `tokens`, a model's, cost in US dollars at these prices; `None` if a kind that they
-    /// count tokens of has no price, or they count more input read from and written to the
-    /// cache than input. A count that no response gave is 0.
+    /// Returns no total if a used token kind has no price or if cache reads
+    /// and writes together exceed the input token count.
     pub fn usd(&self, tokens: &Tokens) -> Option<f64> {
         let Tokens {
             reported: _,

@@ -25,31 +25,31 @@ use super::{Asked, Clock, Host, Inbox, Input, Runtime};
 
 /// A child of the run, as its thread sees it, timed by the host `H`, whose driver
 /// takes orders of type `O`.
-pub(super) struct Child<'r, H: Host, O: Send + 'static> {
-    pub(super) which: Which,
-    pub(super) deadlines: Deadlines,
+pub struct Child<'r, H: Host, O: Send + 'static> {
+    pub which: Which,
+    pub deadlines: Deadlines,
     /// Its sandbox's hard end, when what it holds is to be collected, as its create takes it
     /// ([`Create::hard_end`](provider::Create::hard_end)).
-    pub(super) hard_end: UnixTime,
+    pub hard_end: UnixTime,
     /// Its directory in the record, which exists and is empty.
-    pub(super) dir: PathBuf,
-    pub(super) sandboxes: &'r Sandboxes<'r, H>,
-    pub(super) clock: H::Clock,
-    pub(super) inbox: <H::Clock as Clock>::Inbox<Message<O>>,
+    pub dir: PathBuf,
+    pub sandboxes: &'r Sandboxes<'r, H>,
+    pub clock: H::Clock,
+    pub inbox: <H::Clock as Clock>::Inbox<Message<O>>,
     /// A sender into the loop's inbox, which outlives every child's thread, so a send can't fail.
-    pub(super) reports: Sender<Input<H::Clock>>,
+    pub reports: Sender<Input<H::Clock>>,
 }
 
 /// By when each of a child's steps is to be done, as times since the run started.
 #[derive(Clone, Copy)]
-pub(super) struct Deadlines {
+pub struct Deadlines {
     /// Its sandbox's start: created, accepted and set up.
-    pub(super) startup: Duration,
+    pub startup: Duration,
     /// Its sandbox's freeze, and the collecting of what it holds.
-    pub(super) collect: Duration,
+    pub collect: Duration,
 }
 
-pub(super) enum Message<O> {
+pub enum Message<O> {
     /// Arrival stamped with observation time. A target's end may be injected by the loop.
     Session(ContainerId, Duration, Arrival),
     Stop,
@@ -57,7 +57,7 @@ pub(super) enum Message<O> {
     Order(O),
 }
 
-pub(super) enum Report {
+pub enum Report {
     /// An event, at the time the thread observed it: the core meters a child's time from its
     /// reports' times, which the loop's delays then don't lengthen.
     Event(Duration, Event),
@@ -90,7 +90,7 @@ pub(super) enum Report {
 }
 
 /// How a child ended, which its reports say.
-pub(super) enum End {
+pub enum End {
     /// The event of its end, reported once its sandbox is gone: a lease's, or the agent's failure.
     Event(Event),
     /// A call's end, reported before its target's delete: what its body returned, or why the call
@@ -100,7 +100,7 @@ pub(super) enum End {
 
 impl End {
     /// The end of `which`'s child, failed for `reason`.
-    pub(super) fn failed(which: Which, reason: String) -> Self {
+    pub fn failed(which: Which, reason: String) -> Self {
         match which {
             Which::Agent(agent) => Self::Event(Event::AgentFailed { agent, reason }),
             Which::Shared(target) => Self::Event(Event::SharedFailed { target, reason }),
@@ -111,7 +111,7 @@ impl End {
 
     /// What is reported of the end at `at`, a time since the run started: before its sandbox's
     /// delete, if anything, and the event after it.
-    pub(super) fn reports(self, at: Duration) -> (Option<Report>, Event) {
+    pub fn reports(self, at: Duration) -> (Option<Report>, Event) {
         match self {
             Self::Event(event) => (None, event),
             Self::Call(job, end) => (
@@ -127,7 +127,7 @@ impl End {
 /// it reports around the sandbox's delete ([`Child::close`]). A child whose start is due by a time
 /// that has passed fails at once, with nothing created, as one whose sandbox doesn't start does
 /// ([`End::failed`]).
-pub(super) fn run<H: Host, O: Send + 'static>(
+pub fn run<H: Host, O: Send + 'static>(
     child: &mut Child<'_, H, O>,
     ops: Option<OpPayloadLimit>,
     drive: impl FnOnce(&mut Child<'_, H, O>, &mut Sessions<H::Clock>) -> End,
@@ -171,18 +171,18 @@ impl<H: Host, O: Send + 'static> Child<'_, H, O> {
     /// Whether the core has stopped the child, by what its inbox holds, which this takes. Before
     /// its command starts, the only other message can be its session's end, after which what the
     /// child asks of the session fails for that reason.
-    pub(super) fn stopped(&mut self) -> bool {
+    pub fn stopped(&mut self) -> bool {
         iter::from_fn(|| self.inbox.take()).any(|message| matches!(message, Message::Stop))
     }
 
-    pub(super) fn event(&self, event: Event) {
+    pub fn event(&self, event: Event) {
         self.report(Report::Event(self.clock.now(), event));
     }
 
     /// Reports `end` around `delete`, which deletes what the child's sandbox left: a call's end
     /// before it, so that the call's caller hears it as the delete runs, and the call's teardown
     /// after it; any other end after it. A failed delete is reported in place of what follows it.
-    pub(super) fn close(&self, end: End, delete: impl FnOnce() -> Result<(), String>) {
+    pub fn close(&self, end: End, delete: impl FnOnce() -> Result<(), String>) {
         let (before, after) = end.reports(self.clock.now());
         if let Some(report) = before {
             self.report(report);
@@ -193,21 +193,21 @@ impl<H: Host, O: Send + 'static> Child<'_, H, O> {
         }
     }
 
-    pub(super) fn note(&self, note: String) {
+    pub fn note(&self, note: String) {
         self.log(Entry::Note(note));
     }
 
-    pub(super) fn log(&self, entry: Entry) {
+    pub fn log(&self, entry: Entry) {
         let _ = (self.reports).send(Input::Logged(entry));
     }
 
-    pub(super) fn report(&self, report: Report) {
+    pub fn report(&self, report: Report) {
         let _ = self.reports.send(Input::Child(report));
     }
 }
 
 impl<'r, H: Host + 'r> Runtime<'r, H> {
-    pub(super) fn report<'s>(
+    pub fn report<'s>(
         &mut self,
         scope: Option<&'s Scope<'s, 'r>>,
         core: &Core<'_>,

@@ -84,7 +84,7 @@ pub fn line(agent: &AgentSpan) -> String {
     line
 }
 
-pub(super) fn work(progress: &runtime::Progress, at: Duration) -> Phase {
+pub fn work(progress: &runtime::Progress, at: Duration) -> Phase {
     let agents = &progress.agents;
     let flying = in_flight(&progress.model, at);
     let working = agents
@@ -112,7 +112,7 @@ pub(super) fn work(progress: &runtime::Progress, at: Duration) -> Phase {
     }
 }
 
-pub(super) fn children(
+pub fn children(
     progress: &runtime::Progress,
     at: Duration,
 ) -> impl Iterator<Item = ((Duration, Duration), Phase)> {
@@ -134,7 +134,7 @@ pub(super) fn children(
         })
 }
 
-pub(super) fn summarize(
+pub fn summarize(
     summary: &mut String,
     progress: &runtime::Progress,
     prices: Option<&BTreeMap<String, runtime::TokenPrices>>,

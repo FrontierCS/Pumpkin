@@ -24,7 +24,7 @@ use serde_json::json;
 
 const NOTHING: &str = "the stand-in provider runs nothing: test only placing, preparing or reaping";
 
-pub(crate) struct Sim {
+pub struct Sim {
     ready: Ready,
     cpus: u64,
     publishes_assets: bool,
@@ -34,7 +34,7 @@ pub(crate) struct Sim {
 }
 
 impl Sim {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let offers = Offers {
             cpu_millis: NonZeroU64::new(1 << 20).unwrap(),
             memory_bytes: NonZeroU64::new(1 << 50).unwrap(),
@@ -63,7 +63,7 @@ impl Sim {
 
     /// Makes each class hold companions, though its sandboxes don't listen.
     #[must_use]
-    pub(crate) fn offering_companions(mut self) -> Self {
+    pub fn offering_companions(mut self) -> Self {
         for class in self.ready.classes.values_mut() {
             class.offers.companions = true;
         }
@@ -72,26 +72,29 @@ impl Sim {
 
     /// Makes each class hold assets, though the provider publishes none.
     #[must_use]
-    pub(crate) fn offering_assets(mut self) -> Self {
+    pub fn offering_assets(mut self) -> Self {
+        self.enable_assets();
+        self
+    }
+
+    fn enable_assets(&mut self) {
         for class in self.ready.classes.values_mut() {
             class.offers.assets = true;
         }
-        self
     }
 
     /// Makes it publish assets, and hold none at `path`.
     #[must_use]
-    pub(crate) fn holding_no_asset_at(self, path: &'static str) -> Self {
-        Self {
-            publishes_assets: true,
-            unheld: Some(path),
-            ..self.offering_assets()
-        }
+    pub fn holding_no_asset_at(mut self, path: &'static str) -> Self {
+        self.enable_assets();
+        self.publishes_assets = true;
+        self.unheld = Some(path);
+        self
     }
 
     /// Sets the simulated CPUs that reservations share, 1024 at first.
     #[must_use]
-    pub(crate) fn with_cpus(self, cpus: u64) -> Self {
+    pub fn with_cpus(self, cpus: u64) -> Self {
         Self { cpus, ..self }
     }
 }

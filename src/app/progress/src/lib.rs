@@ -1,9 +1,4 @@
-//! The words that say what a run is doing or did, made of the `Progress` that `runtime` reads of
-//! its record: the rows of `ls`, a run's summary and the milestones that following it says.
-//!
-//! `view` says of a run what these say, so the page and `ls` never differ. A listing's rows are
-//! in `row`, and its lines in `lines`. The words for what a run cost are in `cost`. [`listing`]
-//! lists a runs directory, and [`ending`] follows a run to its end and says how it ended.
+//! Shared presentation of run records for the command line and the controller page.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use provider::UnixTime;
 use runtime::{
-    CallOf, CallSpan, CallerName, Ending, LeaseSpan, Place, Progress, ReadError, Readout, Record,
-    Sandbox, Used, Writer,
+    CallOf, CallSpan, CallerName, DriverUse, Ending, LeaseSpan, Place, Progress, ReadError,
+    Readout, Record, Sandbox, Used, Writer,
 };
 use schema::ir::Name;
 use schema::sandbox::op::{CommandEnd, TransferEnd};
@@ -28,7 +23,6 @@ mod clip;
 mod cost;
 pub mod driver;
 pub mod ending;
-mod lines;
 pub mod listing;
 mod model;
 mod row;
@@ -38,13 +32,11 @@ use child::{call_end, call_name, command, exited, lease_end, lease_name, over_bu
 pub use child::{called, leased};
 use clip::Clip;
 pub use clip::clipped;
-pub use cost::Summary as CostSummary;
 use cost::usd;
-pub use lines::{ENDED_SHOWN, bound, time};
-use lines::{Layout, Scope, json, lines};
 pub use model::median;
 use model::model;
-use row::Spent;
+pub use row::lines::{ENDED_SHOWN, bound, time};
+use row::lines::{Layout, Scope, json, lines};
 pub use row::{Returned, Row, Step, Tokens};
 
 /// How long after a run ended `ls` lists it without a prefix that names it: what is live, and
@@ -191,7 +183,7 @@ impl State {
     }
 
     /// Whether a run in this state is live, or its job is yet to start it.
-    pub(crate) fn live(self) -> bool {
+    fn live(self) -> bool {
         match self {
             Self::Building | Self::Running => true,
             Self::Finished
@@ -552,7 +544,7 @@ pub fn span(span: Duration) -> String {
 }
 
 /// `42s`, `3m07s` or `2h05m`: of a span below a minute, below an hour, and longer.
-pub(crate) fn column_span(span: Duration) -> String {
+fn column_span(span: Duration) -> String {
     let seconds = span.as_secs();
     let (hours, minutes, seconds) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
     match (hours, minutes, seconds) {
@@ -619,7 +611,7 @@ pub fn summary_of(record: &Record, readout: &Readout) -> Summary {
         }
     }
     let _ = writeln!(summary, "  sandboxes: {}", sandboxes(progress));
-    driver::summarize(&mut summary, &driver);
+    summarize(&mut summary, &driver);
     if let Some(cost) = &cost {
         let _ = writeln!(summary, "  cost: {}", cost.said);
     }
@@ -748,7 +740,7 @@ fn clock(at: Duration) -> String {
 }
 
 /// The lines that say what the run has done so far, in the order of the time that each says.
-pub(crate) fn milestones(progress: &Progress) -> Vec<String> {
+fn milestones(progress: &Progress) -> Vec<String> {
     let mut milestones = Vec::new();
     for agent in progress.agents.values() {
         if let Some(at) = agent.sandbox.started {
@@ -807,4 +799,37 @@ pub(crate) fn milestones(progress: &Progress) -> Vec<String> {
         .into_iter()
         .map(|(at, milestone)| format!("{:>7} {milestone}", clock(at)))
         .collect()
+}
+
+fn summarize(summary: &mut String, used: &Result<Option<DriverUse>, ReadError>) {
+    let _ = match used {
+        Ok(None) => Ok(()),
+        Ok(Some(used)) => {
+            let (driver, job) = driver::figures(used);
+            let job = job.map(|job| format!("; job: {}", said(&job)));
+            writeln!(
+                summary,
+                "  driver: {}{}",
+                said(&driver),
+                job.unwrap_or_default()
+            )
+        }
+        Err(error) => {
+            let error = Text::line(&error.to_string());
+            writeln!(summary, "  what its driver used can't be read: {error}")
+        }
+    };
+}
+
+fn said(figures: &[(String, String)]) -> String {
+    let said: Vec<String> = (figures.iter())
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect();
+    said.join(", ")
+}
+
+#[derive(Serialize)]
+pub struct CostSummary {
+    shown: String,
+    said: String,
 }

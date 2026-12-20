@@ -1,6 +1,5 @@
-//! The model budget of each entry of a role's route as the run counts it, at the run's configured
-//! prices; the budget's own doc ([`ModelBudget`]) says what is counted and what a request past it
-//! gets.
+//! Each run starts with its own counters. A budget requires complete prices
+//! because an unpriced token could let a role exceed its limit.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +10,6 @@ use schema::workflow::{RoleId, Workflow};
 use crate::price::AllPrices;
 use crate::{TokenPrices, Tokens};
 
-/// What [`budgets`] returns.
 pub struct Budgets(BTreeMap<RoleId, Vec<Limit>>);
 
 struct Limit {
@@ -23,13 +21,7 @@ struct Limit {
     counted: BTreeMap<ModelName, AllPrices>,
 }
 
-/// The model budget of each entry of each route of `workflow` that has one, with what `prices`
-/// give each model of the entry.
-///
-/// # Errors
-///
-/// Fails unless `prices` give every model of an entry with a budget a price for every kind of
-/// token, naming the role, the model and the kinds of token that lack a price.
+/// Build the limits for each role. Reject a missing price before the run starts.
 pub fn budgets(
     workflow: &Workflow,
     prices: &BTreeMap<ModelName, TokenPrices>,
@@ -53,7 +45,7 @@ pub fn budgets(
             };
             let mut counted = BTreeMap::new();
             for model in models.as_slice() {
-                let kinds = match prices.get(model).map(TokenPrices::all) {
+                let kinds = match prices.get(model).map(AllPrices::try_from) {
                     Some(Ok(all)) => {
                         counted.insert(model.clone(), all);
                         continue;
@@ -81,18 +73,16 @@ pub fn budgets(
     Ok(Budgets(budgets))
 }
 
-impl Budgets {
-    pub(crate) fn unspent(&self) -> BTreeMap<RoleId, Budget<'_>> {
-        let budgets = self.0.iter().map(|(role, limits)| {
-            let spends = limits.iter().map(|limit| Spend { limit, usd: 0.0 });
-            (*role, Budget(spends.collect()))
-        });
-        budgets.collect()
-    }
+pub fn unspent(budgets: &Budgets) -> BTreeMap<RoleId, Budget<'_>> {
+    let unspent = budgets.0.iter().map(|(role, limits)| {
+        let spends = limits.iter().map(|limit| Spend { limit, usd: 0.0 });
+        (*role, Budget(spends.collect()))
+    });
+    unspent.collect()
 }
 
 /// What a role has spent of the budget of each entry of its route that has one.
-pub(crate) struct Budget<'r>(Vec<Spend<'r>>);
+pub struct Budget<'r>(Vec<Spend<'r>>);
 
 struct Spend<'r> {
     limit: &'r Limit,
@@ -103,7 +93,7 @@ struct Spend<'r> {
 impl<'r> Budget<'r> {
     /// Adds what the tokens that `answer`, through an entry for `api`, reported cost to the
     /// budget of the entry, if it has one.
-    pub(crate) fn add(&mut self, api: Api, answer: &Answer) {
+    pub fn add(&mut self, api: Api, answer: &Answer) {
         let (Answer::Forwarded {
             model,
             usage: Some(usage),
@@ -133,7 +123,7 @@ impl<'r> Budget<'r> {
     }
 
     /// The admission of the role's requests through each entry of its route, as spent so far.
-    pub(crate) fn spent(&self) -> Spent<'r> {
+    pub fn spent(&self) -> Spent<'r> {
         let spent = self
             .0
             .iter()
@@ -147,11 +137,11 @@ impl<'r> Budget<'r> {
 }
 
 /// The entries of a role's route whose budgets are spent, each by its index, with its budget.
-pub(crate) struct Spent<'r>(Vec<(usize, &'r ModelBudget)>);
+pub struct Spent<'r>(Vec<(usize, &'r ModelBudget)>);
 
 impl<'r> Spent<'r> {
     /// The admission of a request through the entry at index `entry`.
-    pub(crate) fn admission(&self, entry: usize) -> Admission<'r> {
+    pub fn admission(&self, entry: usize) -> Admission<'r> {
         match self.0.iter().find(|(spent, _)| *spent == entry) {
             Some((_, budget)) => Admission::Spent { budget },
             None => Admission::Open,

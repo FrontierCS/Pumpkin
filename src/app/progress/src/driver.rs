@@ -1,39 +1,16 @@
 //! What a run's driver used, as its `outcome.json` keeps it, in the words that `wait`'s summary and
 //! the page share.
 
-use std::fmt::Write as _;
-
-use runtime::{DriverUse, JobUse, ReadError};
+use runtime::{DriverUse, JobUse};
 use schema::words::size;
-use stdx::terminal::Text;
 
 use super::model::seconds;
 
 /// A figure of what a run's driver used: its name, and its value or [`UNREAD`].
-pub(crate) type Figure = (String, String);
+type Figure = (String, String);
 
 /// The value of a figure that the driver couldn't read.
 const UNREAD: &str = "unread";
-
-pub(super) fn summarize(summary: &mut String, used: &Result<Option<DriverUse>, ReadError>) {
-    let _ = match used {
-        Ok(None) => Ok(()),
-        Ok(Some(used)) => {
-            let (driver, job) = figures(used);
-            let job = job.map(|job| format!("; job: {}", said(&job)));
-            writeln!(
-                summary,
-                "  driver: {}{}",
-                said(&driver),
-                job.unwrap_or_default()
-            )
-        }
-        Err(error) => {
-            let error = Text::line(&error.to_string());
-            writeln!(summary, "  what its driver used can't be read: {error}")
-        }
-    };
-}
 
 /// The driver's CPU time, as its figure says it.
 pub fn cpu(used: &DriverUse) -> String {
@@ -74,11 +51,4 @@ pub fn figures(used: &DriverUse) -> (Vec<Figure>, Option<Vec<Figure>>) {
 
 fn value<T>(figure: Option<T>, shown: impl FnOnce(T) -> String) -> String {
     figure.map_or_else(|| UNREAD.to_owned(), shown)
-}
-
-fn said(figures: &[Figure]) -> String {
-    let said: Vec<String> = (figures.iter())
-        .map(|(name, value)| format!("{name} {value}"))
-        .collect();
-    said.join(", ")
 }

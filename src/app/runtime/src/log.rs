@@ -1,16 +1,7 @@
-//! The run log, `log.jsonl` in a run's record, and its readers. The log holds each fact once. It
-//! leaves a command's output, an op's payload, a model exchange's bodies and the outcome to the
-//! record's other files.
-//!
-//! docs/record.md gives its format.
-//!
-//! The runtime writes a line before acting on it, including delivering a runner receipt to a body.
-//! It doesn't sync the log, which a reap doesn't read: a crash of the machine may cut a lost run's
-//! log short.
-//!
-//! A reader takes a line only once it ends in a newline, skips an event or action `kind` it doesn't
-//! know, and counts any part it can't read so the operator can find it.
+//! Record decisions before acting on them. A crash may leave the last line incomplete,
+//! so readers consume only newline-terminated entries. Cleanup must work without the log.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::num::NonZeroU64;
@@ -31,31 +22,59 @@ use stdx::time::Clock;
 
 use super::Stopped;
 use super::sandbox::Deleted;
+use crate::TokenPrices;
 
 mod call;
 mod fold;
 mod logged;
 mod model_use;
-pub(super) mod outcome;
+pub mod outcome;
 mod progress;
 mod roles;
 mod usage;
 
 pub use call::{CallEnd, CallOf, CallSpan, CallStart};
-pub use fold::{LogFold, StartedOver, TakenLine};
-pub(super) use fold::{final_call, kept_request, lines, progress};
+pub use fold::{LogFold, StartedOver, TakenLine, final_call, kept_request, lines, progress};
 pub use logged::{CallerName, Direction};
 pub use model_use::{ModelUse, Tokens};
-pub(super) use progress::places;
 pub use progress::{
-    AgentEnd, AgentSpan, Closed, LeaseSpan, Part, Place, Progress, Readout, Sandbox, SandboxStart,
-    SharedSpan, StartPhase, Unread, Work,
+    AgentEnd, AgentSpan, Closed, LeaseSpan, Part, Place, Readout, Sandbox, SandboxStart,
+    SharedSpan, StartPhase, Unread, Work, places,
 };
-pub(super) use roles::ir_in;
-pub use usage::{Cost, DriverUse, JobUse, PlaceUse, Priced, TokensCost, Used};
-pub(super) use usage::{Report, driver_json, driver_use, used};
+pub use roles::ir_in;
+pub use usage::{
+    Cost, DriverUse, JobUse, PlaceUse, Priced, Report, TokensCost, Used, driver_json, driver_use,
+    used,
+};
 
-pub(super) struct Log<C> {
+/// A run reconstructed from a prefix of its log. Elapsed times are relative to
+/// `started`. A missing timestamp means the reader hasn't seen that event.
+#[derive(Clone, Debug)]
+pub struct Progress {
+    pub started: UnixTime,
+    pub hard_end: Duration,
+    pub deadline: Option<Duration>,
+    /// Elapsed time recorded on the latest line.
+    pub last: Duration,
+    pub agents: BTreeMap<CallerName, AgentSpan>,
+    pub shared: BTreeMap<usize, SharedSpan>,
+    // The provider listed an allocation the driver couldn't match to a sandbox record.
+    unplaced_sandbox: bool,
+    pub work_started: Option<Duration>,
+    /// Calls in start order.
+    pub calls: Vec<CallSpan>,
+    /// Leases in start order.
+    pub leases: Vec<LeaseSpan>,
+    pub model: ModelUse,
+    pub work_end: Option<Duration>,
+    pub end: Option<Duration>,
+    /// Hourly rates in US dollars at the time of the run.
+    pub prices: BTreeMap<Place, f64>,
+    /// Keyed by the model name the sandbox used.
+    pub token_prices: BTreeMap<String, TokenPrices>,
+}
+
+pub struct Log<C> {
     path: PathBuf,
     file: File,
     written: Option<Cursor>,
@@ -71,11 +90,7 @@ struct Cursor {
 
 impl<C: Clock> Log<C> {
     /// `published` waits for [`start`](Self::start), as `run_started` is the log's first line.
-    pub(super) fn create(
-        clock: C,
-        dir: &Path,
-        published: Vec<AssetPublished>,
-    ) -> Result<Self, String> {
+    pub fn create(clock: C, dir: &Path, published: Vec<AssetPublished>) -> Result<Self, String> {
         let path = dir.join("log.jsonl");
         let file = OpenOptions::new()
             .append(true)
@@ -91,7 +106,7 @@ impl<C: Clock> Log<C> {
         })
     }
 
-    pub(super) fn start(
+    pub fn start(
         &mut self,
         workflow: &Workflow,
         unix: UnixTime,
@@ -122,7 +137,7 @@ impl<C: Clock> Log<C> {
         Ok(())
     }
 
-    pub(super) fn event(
+    pub fn event(
         &mut self,
         workflow: &Workflow,
         observed: Duration,
@@ -132,7 +147,7 @@ impl<C: Clock> Log<C> {
         self.decided(workflow, observed, event_json(event), actions)
     }
 
-    pub(super) fn refused(&mut self, caller: Caller, refused: &RefusedOp) -> Result<(), String> {
+    pub fn refused(&mut self, caller: Caller, refused: &RefusedOp) -> Result<(), String> {
         let mut request = json!(refused.call());
         let (size, over) = (refused.size(), refused.payload_limit().bytes());
         request["payload"] = json!({ "size": size, "over": over });
@@ -288,7 +303,7 @@ impl<C: Clock> Log<C> {
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm per entry")]
-    pub(super) fn entry(&mut self, entry: Entry) -> Result<(), String> {
+    pub fn entry(&mut self, entry: Entry) -> Result<(), String> {
         match entry {
             Entry::Note(note) => self.note(&note),
             Entry::AgentCollected(id) => self.told(agent_event("agent_collected", id)),
@@ -419,7 +434,7 @@ impl<C: Clock> Log<C> {
         self.append(record)
     }
 
-    pub(super) fn note(&mut self, note: &str) -> Result<(), String> {
+    fn note(&mut self, note: &str) -> Result<(), String> {
         self.append(json!({ "note": note }))
     }
 
@@ -452,19 +467,19 @@ impl<C: Clock> Log<C> {
         Ok(())
     }
 
-    pub(super) fn incomplete(&self) -> bool {
+    pub fn incomplete(&self) -> bool {
         self.written.is_none()
     }
 }
 
-pub(super) struct AssetPublished {
-    pub(super) provider: Name,
-    pub(super) digest: AssetDigest,
-    pub(super) fetched: bool,
-    pub(super) took: Duration,
+pub struct AssetPublished {
+    pub provider: Name,
+    pub digest: AssetDigest,
+    pub fetched: bool,
+    pub took: Duration,
 }
 
-pub(super) enum Entry {
+pub enum Entry {
     Note(String),
     /// The agent's sandbox frozen and what it left collected, as `agent_collected`: the run is
     /// done with it.
@@ -517,7 +532,7 @@ pub(super) enum Entry {
 
 /// What a body asked of its target, as the log's `target_put`, `target_run`, `command_ended` and
 /// `target_get` hold it.
-pub(super) enum Targeted {
+pub enum Targeted {
     /// The call's payload is now at `path` in the target; `put` names it by its size and digest.
     Put { path: AbsolutePath, put: PayloadRef },
     /// A command has started, the body's `command`th, whose output the job's `log/<command>`
@@ -534,17 +549,17 @@ pub(super) enum Targeted {
     Get { path: AbsolutePath, got: PayloadRef },
 }
 
-pub(super) struct ModelAnswer {
+pub struct ModelAnswer {
     /// The name and API of the upstream entry that took the request, if one did, even if the route
     /// barred the request itself and never sent it upstream.
-    pub(super) taken: Option<(Name, Api)>,
-    pub(super) answer: Answer,
-    pub(super) kept: Value,
+    pub taken: Option<(Name, Api)>,
+    pub answer: Answer,
+    pub kept: Value,
     /// When the response's first bytes came and, if its stream's output began, when that did;
     /// `None` if no byte came.
-    pub(super) first: Option<(Duration, Option<Duration>)>,
+    pub first: Option<(Duration, Option<Duration>)>,
     /// When the answer ended.
-    pub(super) ended: Duration,
+    pub ended: Duration,
 }
 
 /// A response's usage: `input_tokens` and `output_tokens`, and `cached_tokens`,
@@ -587,7 +602,7 @@ fn phases_json(began: Duration, phases: &[Phase]) -> Value {
 
 /// `duration` as the log gives times and durations: its whole nanoseconds, as decimal digits, at
 /// most `u64::MAX`.
-pub(super) fn nanos(duration: Duration) -> String {
+pub fn nanos(duration: Duration) -> String {
     // A decimal string, since a reader that reads JSON numbers as doubles rounds integers past
     // 2^53, and a time since the Unix epoch in nanoseconds is past 2^53.
     u64::try_from(duration.as_nanos())
@@ -898,7 +913,7 @@ fn action_json(workflow: &Workflow, action: &Action) -> Value {
 }
 
 /// How a run ended, for `outcome.json`, in the form of [`outcome::Ended`].
-pub(super) fn outcome_json(workflow: &Workflow, ended: &Result<Outcome, Stopped>) -> Value {
+pub fn outcome_json(workflow: &Workflow, ended: &Result<Outcome, Stopped>) -> Value {
     json!(outcome::Ended::of(workflow, ended))
 }
 

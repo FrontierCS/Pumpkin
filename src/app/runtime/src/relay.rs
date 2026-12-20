@@ -14,12 +14,12 @@ use crate::child::{Child, Message, Report};
 use crate::{Host, Inbox, request};
 
 /// Separate destinations for the sandbox's outstanding op and the body's session operation.
-pub(super) enum Order {
+pub enum Order {
     Sandbox(OpReply),
     Body(Result<LeaseStatusReply, String>),
 }
 
-pub(super) enum Waited<T = ExitStatus> {
+pub enum Waited<T = ExitStatus> {
     Finished(T),
     /// Its timeout passed first.
     TimedOut,
@@ -30,9 +30,9 @@ pub(super) enum Waited<T = ExitStatus> {
 /// The end of a job's session, at the time the run observed it. That is when the session's
 /// reader handed it over, or when the loop ended a shared target.
 #[derive(Clone)]
-pub(super) struct SessionEnd {
-    pub(super) at: Duration,
-    pub(super) reason: String,
+pub struct SessionEnd {
+    pub at: Duration,
+    pub reason: String,
 }
 
 /// What a job's thread relays between its sandbox's session and the loop: each op its sandbox
@@ -40,7 +40,7 @@ pub(super) struct SessionEnd {
 /// loop answers. The session hands out an op only once the one before it has been answered, so
 /// at most one is unanswered, which a later wait answers if the command that made it has exited.
 #[derive(Default)]
-pub(super) struct Relay {
+pub struct Relay {
     asked: Option<IncomingOp>,
     closed: Option<SessionEnd>,
 }
@@ -55,7 +55,7 @@ enum Arrived {
 impl Relay {
     /// Waits for the command that job `job` runs to exit, until `timeout`, a time since the run
     /// started, or for a stop, relaying meanwhile. Fails with the session's end, if it came first.
-    pub(super) fn wait<H: Host>(
+    pub fn wait<H: Host>(
         &mut self,
         child: &mut Child<'_, H, Order>,
         job: JobId,
@@ -69,7 +69,7 @@ impl Relay {
         })
     }
 
-    pub(super) fn runner<H: Host>(
+    pub fn runner<H: Host>(
         &mut self,
         child: &mut Child<'_, H, Order>,
         job: JobId,
@@ -124,7 +124,7 @@ impl Relay {
     /// Relays what job `job`'s inbox holds, while none of its commands runs, without waiting for
     /// more, and returns whether the core stopped the job. Fails with the session's end, if it
     /// has come.
-    pub(super) fn idle<H: Host>(
+    pub fn idle<H: Host>(
         &mut self,
         child: &mut Child<'_, H, Order>,
         job: JobId,

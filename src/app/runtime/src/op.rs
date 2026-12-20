@@ -11,7 +11,7 @@ use crate::record;
 
 // Whether the core took the op that this answers: the record keeps the payload of such an op
 // alone.
-pub(crate) fn accepts(reply: &OpReply) -> bool {
+pub fn accepts(reply: &OpReply) -> bool {
     match reply {
         OpReply::Call(_) => true,
         OpReply::Ops(_)
@@ -22,7 +22,7 @@ pub(crate) fn accepts(reply: &OpReply) -> bool {
     }
 }
 
-pub(crate) enum Unanswered {
+pub enum Unanswered {
     Query(IncomingOp),
     Call {
         incoming: IncomingOp,
@@ -32,14 +32,14 @@ pub(crate) enum Unanswered {
 }
 
 impl Unanswered {
-    pub(crate) fn into_incoming(self) -> IncomingOp {
+    pub fn into_incoming(self) -> IncomingOp {
         match self {
             Self::Query(incoming) | Self::Call { incoming, .. } => incoming,
         }
     }
 }
 
-pub(crate) fn request(mut incoming: IncomingOp) -> (Request, Unanswered) {
+pub fn request(mut incoming: IncomingOp) -> (Request, Unanswered) {
     // The request takes the op's fields, and what stays of the op only answers it.
     let request = match mem::replace(&mut incoming.op, Op::Ops) {
         Op::Call {
