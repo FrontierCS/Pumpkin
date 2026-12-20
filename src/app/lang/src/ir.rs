@@ -16,8 +16,8 @@
 //! once read, as a name's does; for an unknown field or kind, it is at the key, and for a
 //! missing field, at the dict. Its note is the place in the IR, as a JSON Pointer.
 //!
-//! The read notes the span of each value it reads at the value's place in the IR, which makes the
-//! workflow's [`SourceMap`].
+//! The workflow's [`SourceMap`] holds the span of each value at its place in the IR, a shared
+//! value's once.
 
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeMap;
@@ -36,7 +36,7 @@ use serde::{Deserialize, forward_to_deserialize_any};
 
 use crate::problem::{Fault, Sources, list};
 use crate::syntax::Type;
-use crate::value::{Entry, Function, ImageId, Key, Kind, Span, Value, escape, quote};
+use crate::value::{Entry, Function, ImageId, Key, Kind, Span, Steps, Value, escape, quote};
 
 pub(crate) type ImageRefs = Vec<(JsonPointer, ImageId)>;
 
@@ -48,15 +48,15 @@ pub(crate) fn workflow(
     fields: &Value,
     images: &[Option<ir::Image>],
     sources: &Sources,
+    steps: &Steps,
 ) -> Result<(ir::Workflow, SourceMap, ImageRefs), Fault> {
-    let mut spans = BTreeMap::new();
     let mut image_refs = Vec::new();
     let de = De {
         value: fields,
         pointer: JsonPointer::root(),
         images,
         sources,
-        spans: &mut spans,
+        steps,
         image_refs: &mut image_refs,
     };
     let workflow = ir::Workflow::deserialize(de).map_err(|error| {
@@ -73,12 +73,55 @@ pub(crate) fn workflow(
         let message = message.read(&tokens);
         Fault::new(at.unwrap_or(fields.span), message).note(place(&pointer), None)
     })?;
+    let mut below = Below::default();
+    let root = below.place(fields);
     let map = SourceMap {
         sources: sources.clone(),
         whole: fields.span,
-        spans,
+        root,
+        below: below.spans,
     };
     Ok((workflow, map, image_refs))
+}
+
+#[derive(Default)]
+struct Below {
+    places: BTreeMap<*const (), usize>,
+    spans: BTreeMap<(usize, String), (Span, Option<usize>)>,
+}
+
+impl Below {
+    fn place(&mut self, value: &Value) -> Option<usize> {
+        let (address, items, entries): (*const (), &[Value], &[Entry]) = match &value.kind {
+            Kind::List(items) | Kind::Tuple(items) => (items.as_ptr().cast(), items, &[]),
+            Kind::Dict(dict) => (dict.as_ptr().cast(), &[], dict),
+            Kind::None
+            | Kind::Bool(_)
+            | Kind::Int(_)
+            | Kind::Float(_)
+            | Kind::Str(_)
+            | Kind::Function(_)
+            | Kind::Builtin(_)
+            | Kind::Image(_)
+            | Kind::Module(_)
+            | Kind::Hosted(_) => return None,
+        };
+        if let Some(place) = self.places.get(&address) {
+            return Some(*place);
+        }
+        let place = self.places.len();
+        self.places.insert(address, place);
+        let indexed = (items.iter().enumerate()).map(|(index, item)| (index.to_string(), item));
+        let keyed = entries.iter().filter_map(|entry| match &entry.key {
+            Key::Str(key) => Some((String::from(&**key), &entry.value)),
+            Key::Number(_) => None,
+        });
+        for (token, below) in indexed.chain(keyed) {
+            let own = self.place(below);
+            self.spans.insert((place, token), (below.span, own));
+        }
+        Some(place)
+    }
 }
 
 /// Where a task's source wrote each value of its workflow's IR, by the value's place in the IR.
@@ -88,8 +131,10 @@ pub struct SourceMap {
     sources: Sources,
     /// The span of the whole IR: the `workflow()` call's.
     whole: Span,
-    /// The span of each value below the whole IR.
-    spans: BTreeMap<JsonPointer, Span>,
+    root: Option<usize>,
+    /// The span of each value below a list, a tuple or a dict, by that one's place and the value's
+    /// token, with the value's own place.
+    below: BTreeMap<(usize, String), (Span, Option<usize>)>,
 }
 
 impl SourceMap {
@@ -101,14 +146,12 @@ impl SourceMap {
     }
 
     fn span(&self, pointer: &JsonPointer) -> Span {
-        let mut reached = JsonPointer::root();
-        let mut span = self.whole;
+        let (mut span, mut place) = (self.whole, self.root);
         for token in pointer.tokens() {
-            reached = reached.token(token);
-            match self.spans.get(&reached) {
-                Some(below) => span = *below,
-                None => break,
-            }
+            let Some(&below) = place.and_then(|place| self.below.get(&(place, token))) else {
+                break;
+            };
+            (span, place) = below;
         }
         span
     }
@@ -354,25 +397,23 @@ struct De<'v, 'm> {
     pointer: JsonPointer,
     images: &'v [Option<ir::Image>],
     sources: &'v Sources,
-    /// The span of each value read so far, at its place in the IR.
-    spans: &'m mut BTreeMap<JsonPointer, Span>,
+    steps: &'v Steps,
     /// Each `Kind::Image` encountered, with its place in the IR.
     image_refs: &'m mut Vec<(JsonPointer, ImageId)>,
 }
 
 impl<'v> De<'v, '_> {
-    /// `value`, the value at `token` of this one, which is read next, noting its span.
-    fn of(&mut self, token: impl fmt::Display, value: &'v Value) -> De<'v, '_> {
-        let pointer = self.pointer.token(token);
-        self.spans.insert(pointer.clone(), value.span);
-        De {
+    /// `value`, the value at `token` of this one, which is read next.
+    fn of(&mut self, token: impl fmt::Display, value: &'v Value) -> Result<De<'v, '_>, Error> {
+        self.steps.take().map_err(de::Error::custom)?;
+        Ok(De {
             value,
-            pointer,
+            pointer: self.pointer.token(token),
             images: self.images,
             sources: self.sources,
-            spans: self.spans,
+            steps: self.steps,
             image_refs: self.image_refs,
-        }
+        })
     }
 
     // The body that `function` is, `visitor`'s map: its file's label, its name, and, if the type
@@ -401,7 +442,10 @@ impl<'v> De<'v, '_> {
                 let Some(argument) = argument(param.annotation.as_ref(), default.as_ref()) else {
                     continue;
                 };
-                arguments.insert(param.name.text.clone(), argument);
+                let name = ir::Name::try_from(param.name.text.clone()).map_err(|message| {
+                    Error::new(Message::Whole(message)).at_key(param.name.span)
+                })?;
+                arguments.insert(name, argument);
             }
             if !arguments.is_empty() {
                 let arguments = serde_json::to_value(arguments).map_err(de::Error::custom)?;
@@ -648,7 +692,7 @@ impl<'de> SeqAccess<'de> for &mut Seq<'_, '_> {
         let Some((index, item)) = self.1.next() else {
             return Ok(None);
         };
-        let element = seed.deserialize(self.0.of(index, item));
+        let element = self.0.of(index, item).and_then(|de| seed.deserialize(de));
         element
             .map(Some)
             .map_err(|error| error.at(item.span, Token::Index(index)))
@@ -699,7 +743,7 @@ impl<'de> MapAccess<'de> for Map<'_, '_> {
                  ask for a value only after its key"
             )
         };
-        let value = seed.deserialize(self.de.of(key, &entry.value));
+        let value = (self.de.of(key, &entry.value)).and_then(|de| seed.deserialize(de));
         value.map_err(|error| error.at(entry.value.span, Token::Key(String::from(key))))
     }
 
@@ -790,7 +834,7 @@ impl<'v> Variant<'v, '_> {
         error.at(self.entry.value.span, Token::Key(String::from(self.kind)))
     }
 
-    fn value(&mut self) -> De<'v, '_> {
+    fn value(&mut self) -> Result<De<'v, '_>, Error> {
         self.de.of(self.kind, &self.entry.value)
     }
 }
@@ -799,12 +843,11 @@ impl<'de> VariantAccess<'de> for Variant<'_, '_> {
     type Error = Error;
 
     fn unit_variant(mut self) -> Result<(), Error> {
-        <()>::deserialize(self.value()).map_err(|error| self.below(error))
+        (self.value().and_then(<()>::deserialize)).map_err(|error| self.below(error))
     }
 
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(mut self, seed: T) -> Result<T::Value, Error> {
-        seed.deserialize(self.value())
-            .map_err(|error| self.below(error))
+        (self.value().and_then(|de| seed.deserialize(de))).map_err(|error| self.below(error))
     }
 
     fn tuple_variant<V: Visitor<'de>>(
@@ -812,7 +855,9 @@ impl<'de> VariantAccess<'de> for Variant<'_, '_> {
         _len: usize,
         visitor: V,
     ) -> Result<V::Value, Error> {
-        de::Deserializer::deserialize_seq(self.value(), visitor).map_err(|error| self.below(error))
+        let value = self.value();
+        (value.and_then(|de| de::Deserializer::deserialize_seq(de, visitor)))
+            .map_err(|error| self.below(error))
     }
 
     fn struct_variant<V: Visitor<'de>>(
@@ -820,7 +865,9 @@ impl<'de> VariantAccess<'de> for Variant<'_, '_> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        de::Deserializer::deserialize_map(self.value(), visitor).map_err(|error| self.below(error))
+        let value = self.value();
+        (value.and_then(|de| de::Deserializer::deserialize_map(de, visitor)))
+            .map_err(|error| self.below(error))
     }
 }
 

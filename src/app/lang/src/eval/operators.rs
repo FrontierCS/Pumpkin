@@ -37,14 +37,14 @@ pub(super) fn binary(
     let (symbol, operands) = (operator.symbol(), (left, right));
     let ordered = |test: fn(Ordering) -> bool| order(symbol, at, operands, test).map(Kind::Bool);
     match operator {
-        Operator::Equal => Ok(Kind::Bool(left.equals(right))),
-        Operator::NotEqual => Ok(Kind::Bool(!left.equals(right))),
+        Operator::Equal => Ok(Kind::Bool(equal(at, operands, budget)?)),
+        Operator::NotEqual => Ok(Kind::Bool(!equal(at, operands, budget)?)),
         Operator::Less => ordered(Ordering::is_lt),
         Operator::LessEqual => ordered(Ordering::is_le),
         Operator::Greater => ordered(Ordering::is_gt),
         Operator::GreaterEqual => ordered(Ordering::is_ge),
-        Operator::In => contains(symbol, at, operands).map(Kind::Bool),
-        Operator::NotIn => contains(symbol, at, operands).map(|found| Kind::Bool(!found)),
+        Operator::In => contains(symbol, at, operands, budget).map(Kind::Bool),
+        Operator::NotIn => contains(symbol, at, operands, budget).map(|found| Kind::Bool(!found)),
         Operator::Union => union(at, operands, budget),
         Operator::Arithmetic(arithmetic) => self::arithmetic(arithmetic, at, operands, budget),
     }
@@ -89,13 +89,29 @@ fn order(
     Ok(test(ordering))
 }
 
+fn equal(at: Span, operands: (&Value, &Value), budget: &Budget) -> Result<bool, Fault> {
+    (operands.0.equals(operands.1, &budget.steps)).map_err(|message| Fault::new(at, message))
+}
+
 /// Whether the left of `operands` is in the right.
-fn contains(symbol: &str, at: Span, operands: (&Value, &Value)) -> Result<bool, Fault> {
+fn contains(
+    symbol: &str,
+    at: Span,
+    operands: (&Value, &Value),
+    budget: &Budget,
+) -> Result<bool, Fault> {
     let (needle, haystack) = operands;
     match &haystack.kind {
-        Kind::List(items) | Kind::Tuple(items) => Ok(items.iter().any(|item| item.equals(needle))),
+        Kind::List(items) | Kind::Tuple(items) => {
+            for item in items.iter() {
+                if equal(at, (item, needle), budget)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
         Kind::Dict(dict) => {
-            let key = Key::of(needle)
+            let key = Key::of(needle, &budget.steps)
                 .map_err(|message| origin(Fault::new(at, message), "the left operand", needle))?;
             Ok(dict.get(&key).is_some())
         }
@@ -291,7 +307,12 @@ fn overflow(at: Span, operation: &str) -> Fault {
     Fault::new(at, message)
 }
 
-pub(super) fn index(object: &Value, key: &Value, at: Span) -> Result<Value, Fault> {
+pub(super) fn index(
+    object: &Value,
+    key: &Value,
+    at: Span,
+    budget: &Budget,
+) -> Result<Value, Fault> {
     let message = match &object.kind {
         Kind::List(items) | Kind::Tuple(items) => {
             let Kind::Int(index) = key.kind else {
@@ -326,7 +347,7 @@ pub(super) fn index(object: &Value, key: &Value, at: Span) -> Result<Value, Faul
             }
         }
         Kind::Dict(dict) => {
-            let lookup = Key::of(key)
+            let lookup = Key::of(key, &budget.steps)
                 .map_err(|message| origin(Fault::new(at, message), "the index", key))?;
             if let Some(entry) = dict.get(&lookup) {
                 return Ok(entry.value.clone());

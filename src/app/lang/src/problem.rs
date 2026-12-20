@@ -110,6 +110,19 @@ impl Problem {
             message: message.into(),
         }
     }
+
+    fn after(self, files: usize) -> Self {
+        match self {
+            Self::At(Fault(mut found)) => {
+                found.at.file.0 += files;
+                for at in found.notes.iter_mut().filter_map(|note| note.at.as_mut()) {
+                    at.file.0 += files;
+                }
+                Self::At(Fault(found))
+            }
+            file @ Self::File { .. } => file,
+        }
+    }
 }
 
 impl From<Fault> for Vec<Problem> {
@@ -225,7 +238,7 @@ struct Location<'t> {
 // length, and this many keep it linear in the sources.
 const MAX_SHOWN: usize = 20;
 
-/// The problems an evaluation found, in the order it found them, never empty.
+/// The problems that evaluations found, in the order they found them, never empty.
 ///
 /// Each reads as GNU's form has it: `<file>:<line>:<column>: <message>`, the file being its path
 /// below the root, the line and the column counted from 1, the column in Unicode scalar values.
@@ -251,6 +264,16 @@ impl Problems {
     /// included.
     pub fn count(&self) -> usize {
         self.problems.len()
+    }
+}
+
+impl Extend<Self> for Problems {
+    fn extend<I: IntoIterator<Item = Self>>(&mut self, more: I) {
+        for Self { sources, problems } in more {
+            let files = self.sources.0.len();
+            self.sources.0.extend(sources.0);
+            (self.problems).extend(problems.into_iter().map(|problem| problem.after(files)));
+        }
     }
 }
 

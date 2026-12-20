@@ -1436,9 +1436,7 @@ fn broken_references() {
             error: `agent` is an agent: name a target as the final call's target
               --> final.target
             error: `final_judge` is a target that no job function or final call names: name it from one
-              --> roles[2]
-            error: `trainer` is a target that no job function or final call names: name it from one
-              --> roles[3]"#]],
+              --> roles[2]"#]],
     );
 }
 

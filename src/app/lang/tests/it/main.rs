@@ -2017,9 +2017,16 @@ X = FINAL.update({})"#,
     check(
         r#"X = "{} {}".format(1)"#,
         &expect![[r#"
-            text.star:1:5: `{}` names no argument of this `format` call, which has 1 by position: give it one more
+            text.star:1:5: `{}` names no argument of this `format` call, which has 1 by position: give it at least 2
                 1 | X = "{} {}".format(1)
                   |     ^^^^^^^"#]],
+    );
+    check(
+        r#"X = "{3}".format(1)"#,
+        &expect![[r#"
+            text.star:1:5: `{3}` names no argument of this `format` call, which has 1 by position: give it at least 4
+                1 | X = "{3}".format(1)
+                  |     ^^^^^"#]],
     );
     check(
         r#"X = "{x}".format(y = 1)"#,
@@ -2448,7 +2455,7 @@ fn bounds() {
         steps(126),
         counted,
         &expect![[r#"
-        text.star:2:11: this evaluation runs past 126 steps, an expression's evaluation each: compute less, as with fewer `for` clauses or smaller lists
+        text.star:2:11: this evaluation runs past 126 steps: compute less, as with fewer `for` clauses or smaller lists
             2 | fail(len([0 for a in L for b in L]))
               |           ^"#]],
     );
@@ -2608,6 +2615,42 @@ fail(int(X == ""))"#,
             1 | X = "ab{{{missing}".format()
               |     ^^^^^^^^^^^^^^^^^^^^^^^^"#]],
     );
+}
+
+#[test]
+fn walks_over_shared_values_take_steps() {
+    use std::fmt::Write as _;
+
+    let steps = Bounds {
+        steps: 100,
+        ..Bounds::WORKFLOW
+    };
+    let mut doubled = String::from("X0 = \"a\"\nT0 = (\"a\",)\n");
+    for n in 0..7 {
+        writeln!(doubled, "X{} = [X{n}, X{n}]", n + 1).unwrap();
+        writeln!(doubled, "T{} = (T{n}, T{n})", n + 1).unwrap();
+    }
+    let annotation = format!("{}str{}", "list[".repeat(7), "]".repeat(7));
+    let cases = [
+        format!("{doubled}Y = X7 == X7"),
+        format!("{doubled}Y = T7 in {{}}"),
+        format!(
+            "#- //text.star\nload(\"//lib.star\", \"f\")\n{doubled}Y = f(X7)\n#- //lib.star\ndef \
+             f(x: {annotation}):\n    return x\n"
+        ),
+        format!(
+            "{doubled}workflow(final = {{\"keywords\": {{\"data\": X7}}}}, name = \"x\", roles = \
+             [], deadline_seconds = 1)"
+        ),
+    ];
+    let shown: Vec<String> = (cases.iter())
+        .map(|case| shown(steps, case).lines().next().unwrap().to_owned())
+        .collect();
+    expect![[r#"
+        text.star:17:8: this evaluation runs past 100 steps: compute less, as with fewer `for` clauses or smaller lists
+        text.star:17:8: this evaluation runs past 100 steps: compute less, as with fewer `for` clauses or smaller lists
+        text.star:18:5: this evaluation runs past 100 steps: compute less, as with fewer `for` clauses or smaller lists
+        text.star:5:6: this evaluation runs past 100 steps: compute less, as with fewer `for` clauses or smaller lists"#]].assert_eq(&shown.join("\n"));
 }
 
 #[test]
@@ -4161,9 +4204,16 @@ X = image("Dockerfile", context = "//images")"#,
     check(
         r#"X = image("Dockerfile", context = "//images", mount = {"shared": "//"})"#,
         &expect![[r#"
-            text.star:1:66: `//` names no directory below the root: write `.` for the entry file's directory, a path below it, or `//` and a path below the root, each in `/`-separated components of ASCII letters, digits, `.`, `_` and `-`, none of them empty, `.` or `..`
+            text.star:1:66: `//` names the root, which can't be a context or a mount: name a directory below it
                 1 | X = image("Dockerfile", context = "//images", mount = {"shared": "//"})
                   |                                                                  ^^^^"#]],
+    );
+    check(
+        r#"X = image("Dockerfile", context = ".")"#,
+        &expect![[r#"
+            text.star:1:35: `.` names the root, which can't be a context or a mount: name a directory below it
+                1 | X = image("Dockerfile", context = ".")
+                  |                                   ^^^"#]],
     );
     check(
         r#"X = image("Dockerfile", context = "//images", mount = {1: "//shared"})"#,
@@ -5061,6 +5111,15 @@ fn workflow_bodies_come_from_functions() {
     let dict = r#"{"file": "//judge.star", "def": "judge"}"#;
     let raw_final = BODY_WORKFLOW.replace("\"body\": judge", &format!("\"body\": {dict}"));
     assert!(checked(&raw_final).unwrap_err().contains("/final/body"));
+    let named = format!(
+        "{BODY_WORKFLOW}#- //lib/verify.star\ndef verify(target, payload, Strict: bool = False, \
+         *, metrics):\n    return {{}}\n"
+    );
+    let problems = checked(&named).unwrap_err();
+    assert!(
+        problems.starts_with("lib/verify.star:1:29: `Strict` is not a valid name"),
+        "{problems}"
+    );
 }
 
 #[test]

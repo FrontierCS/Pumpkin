@@ -31,7 +31,7 @@ use super::call::{Caller, refusal_inside};
 use super::{Evaluation, Purpose};
 use crate::builtins::{Call, Takes, origin, place, positional, string};
 use crate::problem::{Fault, Problem, count, list};
-use crate::syntax::{Def, Misfit, Name, Type};
+use crate::syntax::{Def, Misfit, Name, Param, Type};
 use crate::value::{self, Budget, Element as _, FileId, Function, Hosted, Key, Span, Text, Value};
 use crate::{Label, Loader, json};
 
@@ -320,24 +320,11 @@ impl<L: Loader> Evaluation<'_, '_, L> {
                     continue;
                 }
             };
-            if let Some(annotation) = &param.annotation {
-                match annotation.misfit(&value) {
-                    None => {}
-                    Some(Misfit::Whole) => {
-                        let message = format!(
-                            "{from} keyword `{keyword}` can't be {}: `{name}` takes {}",
-                            value.shown(),
-                            annotation.describe()
-                        );
-                        faults.push(Fault::new(param.name.span, message));
-                        continue;
-                    }
-                    Some(Misfit::Inside(inside)) => {
-                        let whole = format!("{from} keyword `{keyword}`");
-                        faults.push(refusal_inside(&inside, &whole, param.name.span));
-                        continue;
-                    }
-                }
+            if let Some(refusal) = (param.annotation.as_ref()).and_then(|annotation| {
+                annotation_refusal(annotation, &value, from, keyword, param, name, self.budget)
+            }) {
+                faults.push(refusal);
+                continue;
             }
             let name = Name {
                 text: keyword.clone(),
@@ -350,6 +337,33 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         } else {
             Err(faults)
         }
+    }
+}
+
+fn annotation_refusal(
+    annotation: &Type,
+    value: &Value,
+    from: &str,
+    keyword: &str,
+    param: &Param,
+    def_name: &str,
+    budget: &Budget,
+) -> Option<Fault> {
+    match annotation.misfit(value, &budget.steps) {
+        Ok(None) => None,
+        Ok(Some(Misfit::Whole)) => {
+            let message = format!(
+                "{from} keyword `{keyword}` can't be {}: `{def_name}` takes {}",
+                value.shown(),
+                annotation.describe()
+            );
+            Some(Fault::new(param.name.span, message))
+        }
+        Ok(Some(Misfit::Inside(inside))) => {
+            let whole = format!("{from} keyword `{keyword}`");
+            Some(refusal_inside(&inside, &whole, param.name.span))
+        }
+        Err(message) => Some(Fault::new(param.name.span, message)),
     }
 }
 

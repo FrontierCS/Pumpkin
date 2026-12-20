@@ -40,7 +40,7 @@ pub(crate) use parse::parse;
 pub(crate) use resolve::resolve;
 
 use crate::Label;
-use crate::value::{Hosted, Key, Kind, Number, Span, Value};
+use crate::value::{Hosted, Key, Kind, Number, Span, Steps, Value};
 
 /// A file's statements: its loads, and the others, each in the order written.
 pub(crate) struct Module {
@@ -189,8 +189,9 @@ impl Type {
     /// and value fits its own type, as starlark-rust's matchers check:
     /// <https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/values/typing/type_compiled/matchers.rs#L92-L206>.
     /// The first that doesn't fit is the one found.
-    pub(crate) fn misfit(&self, value: &Value) -> Option<Misfit> {
-        match (self, &value.kind) {
+    pub(crate) fn misfit(&self, value: &Value, steps: &Steps) -> Result<Option<Misfit>, String> {
+        steps.take()?;
+        Ok(match (self, &value.kind) {
             (Self::None, Kind::None)
             | (Self::Bool, Kind::Bool(_))
             | (Self::Int, Kind::Int(_))
@@ -200,19 +201,29 @@ impl Type {
                 (made.ty() != *hosted).then_some(Misfit::Whole)
             }
             (Self::List(element), Kind::List(elements)) => {
-                (elements.iter()).find_map(|value| element.held(value, Part::Element))
-            }
-            (Self::Dict(key, value), Kind::Dict(dict)) => dict.iter().find_map(|entry| {
-                if !key.fits(&entry.key) {
-                    return Some(Misfit::Inside(Inside {
-                        found: entry.key_value(),
-                        fits: key.as_type().describe(),
-                        part: Part::Key,
-                        outer: Vec::new(),
-                    }));
+                for value in elements.iter() {
+                    if let Some(misfit) = element.held(value, Part::Element, steps)? {
+                        return Ok(Some(misfit));
+                    }
                 }
-                value.held(&entry.value, Part::Value)
-            }),
+                None
+            }
+            (Self::Dict(key, value), Kind::Dict(dict)) => {
+                for entry in dict.iter() {
+                    if !key.fits(&entry.key) {
+                        return Ok(Some(Misfit::Inside(Inside {
+                            found: entry.key_value(),
+                            fits: key.as_type().describe(),
+                            part: Part::Key,
+                            outer: Vec::new(),
+                        })));
+                    }
+                    if let Some(misfit) = value.held(&entry.value, Part::Value, steps)? {
+                        return Ok(Some(misfit));
+                    }
+                }
+                None
+            }
             (
                 Self::None
                 | Self::Bool
@@ -224,13 +235,16 @@ impl Type {
                 | Self::Hosted(_),
                 _,
             ) => Some(Misfit::Whole),
-        }
+        })
     }
 
     // Where `value`, which a list or a dict holds as `part`, doesn't fit this type, as a misfit
     // inside that list or dict.
-    fn held(&self, value: &Value, part: Part) -> Option<Misfit> {
-        let inside = match self.misfit(value)? {
+    fn held(&self, value: &Value, part: Part, steps: &Steps) -> Result<Option<Misfit>, String> {
+        let Some(misfit) = self.misfit(value, steps)? else {
+            return Ok(None);
+        };
+        let inside = match misfit {
             Misfit::Whole => Inside {
                 found: value.clone(),
                 fits: self.describe(),
@@ -242,7 +256,7 @@ impl Type {
                 inside
             }
         };
-        Some(Misfit::Inside(inside))
+        Ok(Some(Misfit::Inside(inside)))
     }
 
     /// How a message names a value of this type, as `Kind::describe` names a value's kind.

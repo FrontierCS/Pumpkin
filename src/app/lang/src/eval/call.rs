@@ -10,7 +10,7 @@ use super::{Evaluation, Locals, MAX_CALLS, Scope, assign};
 use crate::builtins::{Call, called, lacks, origin, place};
 use crate::problem::Fault;
 use crate::syntax::{Def, Inside, Misfit, Simple, Step};
-use crate::value::{FileId, Function, Kind, Span, Value};
+use crate::value::{FileId, Function, Kind, Span, Steps, Value};
 use crate::{Loader, MAX_NESTING};
 
 #[derive(Clone, Copy)]
@@ -35,7 +35,8 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             // takes it, as Bazel checks it:
             // https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/java/net/starlark/java/eval/Eval.java#L260-L270
             if let Some(annotation) = &param.annotation {
-                match annotation.misfit(&value) {
+                let misfit = annotation.misfit(&value, &self.budget.steps);
+                match misfit.map_err(|message| Fault::new(default.span, message))? {
                     None => {}
                     Some(Misfit::Whole) => {
                         let message = format!(
@@ -110,7 +111,8 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         {
             super::body::check_reply(value)?;
         }
-        let returned = returned.and_then(|returned| checked_return(def, returned, at));
+        let steps = &self.budget.steps;
+        let returned = returned.and_then(|returned| checked_return(def, returned, at, steps));
         returned.map_err(|fault| fault.note(called(def), Some(at)))
     }
 
@@ -194,7 +196,8 @@ fn bind<'d>(function: &'d Function, call: &Call<'_>) -> Result<Locals<'d>, Fault
     // https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/eval/compiler/def.rs#L796-L815
     for (param, value) in arguments {
         if let Some(annotation) = &param.annotation {
-            match annotation.misfit(&value) {
+            let misfit = annotation.misfit(&value, &call.budget.steps);
+            match misfit.map_err(|message| Fault::new(call.at, message))? {
                 None => {}
                 Some(Misfit::Whole) => {
                     let message = format!(
@@ -224,14 +227,19 @@ fn bind<'d>(function: &'d Function, call: &Call<'_>) -> Result<Locals<'d>, Fault
 // statement, a span that the subset's steps don't hold:
 // https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/eval/bc/compiler/stmt.rs#L185-L196
 // https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/eval/bc/compiler/stmt.rs#L267-L279
-fn checked_return(def: &Def, returned: Option<(Span, Value)>, at: Span) -> Result<Value, Fault> {
+fn checked_return(
+    def: &Def,
+    returned: Option<(Span, Value)>,
+    at: Span,
+    steps: &Steps,
+) -> Result<Value, Fault> {
     let none = Value {
         kind: Kind::None,
         span: at,
     };
     let (end, value) = returned.unwrap_or((def.name.span, none));
     if let Some(returns) = &def.returns {
-        match returns.misfit(&value) {
+        match (returns.misfit(&value, steps)).map_err(|message| Fault::new(end, message))? {
             None => {}
             Some(Misfit::Whole) => {
                 let message = format!(

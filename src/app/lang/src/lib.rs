@@ -67,8 +67,9 @@ const MAX_NESTING: usize = 128;
 // `bad/stack` nests in the shape measured deepest, so that growth past the margin aborts them.
 pub const STACK_BYTES: usize = 8 << 20;
 
-/// How much an evaluation may compute and make: it evaluates at most `steps` expressions, and
-/// its values take at most `bytes`, as `value`'s budget counts them.
+/// How much an evaluation may compute and make: it takes at most `steps` steps, each an
+/// expression evaluated or a value visited, and its values take at most `bytes`, as `value`'s
+/// budget counts them.
 #[derive(Clone, Copy)]
 pub struct Bounds {
     pub steps: u64,
@@ -77,7 +78,7 @@ pub struct Bounds {
 
 impl Bounds {
     // So that a file that would run for minutes or never end, as nested comprehensions can, or
-    // would ask for gigabytes, as doubling a string or a list can, ends at once: over 1,000 times
+    // would ask for gigabytes, as doubling a string or a list can, ends at once: over 80 times
     // the steps, and 2,000 times the bytes, of the heaviest workflow of the task repository.
     pub const WORKFLOW: Self = Self {
         steps: 1_000_000,
@@ -100,17 +101,22 @@ pub fn evaluate(
     args: &Args,
     bounds: Bounds,
 ) -> Result<Plan, Problems> {
-    let budget = value::Budget::new(bounds.bytes);
+    let budget = value::Budget::new(bounds);
     let planned = Planned::new(args);
     let package = entry.path().rsplit_once('/').map_or("", |(dir, _)| dir);
     let purpose = Purpose::Workflow {
         package: String::from(package),
     };
-    let mut evaluation = eval::Evaluation::new(loader, purpose, planned, bounds.steps, &budget);
+    let mut evaluation = eval::Evaluation::new(loader, purpose, planned, &budget);
     if let Err(problems) = evaluation.entry(entry) {
         return Err(Problems::new(evaluation.sources, problems));
     }
-    Plan::new(entry, evaluation.sources, evaluation.planned)
+    Plan::new(
+        entry,
+        evaluation.sources,
+        evaluation.planned,
+        budget.steps.clone(),
+    )
 }
 
 /// Checks, without calling it, that `body` takes a call of `kind`, on an evaluation of its file,
@@ -129,10 +135,10 @@ pub fn check(
     args: &Args,
     bounds: Bounds,
 ) -> Result<(), Problems> {
-    let budget = value::Budget::new(bounds.bytes);
+    let budget = value::Budget::new(bounds);
     let planned = Planned::new(args);
     let purpose = Purpose::Check;
-    let mut evaluation = eval::Evaluation::new(loader, purpose, planned, bounds.steps, &budget);
+    let mut evaluation = eval::Evaluation::new(loader, purpose, planned, &budget);
     match evaluation.body(body, kind) {
         Ok(_) => Ok(()),
         Err(problems) => Err(Problems::new(evaluation.sources, problems)),
@@ -156,11 +162,11 @@ pub fn call(
     args: &Args,
     bounds: Bounds,
 ) -> Result<Vec<(schema::ir::Name, serde_json::Value)>, Problems> {
-    let budget = value::Budget::new(bounds.bytes);
+    let budget = value::Budget::new(bounds);
     let planned = Planned::new(args);
     let kind = host.kind();
     let purpose = Purpose::Call(host);
-    let mut evaluation = eval::Evaluation::new(loader, purpose, planned, bounds.steps, &budget);
+    let mut evaluation = eval::Evaluation::new(loader, purpose, planned, &budget);
     let returned = match evaluation.body(body, kind) {
         Ok(read) => (evaluation.returned(&read, arguments)).map_err(Vec::from),
         Err(problems) => Err(problems),

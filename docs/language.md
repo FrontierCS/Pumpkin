@@ -197,12 +197,14 @@ Each workflow evaluation and each body call has its own limits.
 <!-- prettier-ignore -->
 | Limit | Maximum |
 | --- | --- |
-| Expressions evaluated | 1000000 |
+| Steps | 1000000 |
 | Memory for values | 256 MiB |
 | Nesting depth of code and values | 128 |
 | Active function calls | 48 |
 
 <!-- endsnapshot -->
+
+A step is one expression evaluated, or one value visited while comparing values, checking one against an annotation, using one as a dict key, or reading the workflow into its IR.
 
 Pumpkin reports the expression that exceeded a limit.
 

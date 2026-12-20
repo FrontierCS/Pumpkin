@@ -92,7 +92,7 @@ fn language_reference() {
         &table(
             ("Limit", "Maximum"),
             [
-                ("Expressions evaluated", steps.to_string()),
+                ("Steps", steps.to_string()),
                 ("Memory for values", memory),
                 ("Nesting depth of code and values", MAX_NESTING.to_string()),
                 ("Active function calls", MAX_CALLS.to_string()),

@@ -499,7 +499,7 @@ fn sorted(argument: &(Span, Value), budget: &Budget) -> Result<Nested<Value>, Fa
         }
     };
     let keyed: Option<Vec<(Key, Value)>> = (elements.into_iter())
-        .map(|element| Some((Key::of(&element).ok()?, element)))
+        .map(|element| Some((Key::of(&element, &budget.steps).ok()?, element)))
         .collect();
     let one_kind = keyed.filter(|keyed| {
         keyed.iter().all(|(key, _)| matches!(key, Key::Number(_)))
@@ -716,8 +716,8 @@ fn get(name: &str, dict: &Dict, call: &Call<'_>) -> Result<Value, Fault> {
             return Err(Fault::new(call.at, message));
         }
     };
-    let lookup =
-        Key::of(&key.1).map_err(|message| origin(Fault::new(key.0, message), "the key", &key.1))?;
+    let lookup = Key::of(&key.1, &call.budget.steps)
+        .map_err(|message| origin(Fault::new(key.0, message), "the key", &key.1))?;
     Ok(match (dict.get(&lookup), default) {
         (Some(entry), _) => entry.value.clone(),
         (None, Some(default)) => default.clone(),
@@ -986,9 +986,13 @@ impl Fields<'_, '_> {
         let given = self.call.positional.len();
         let argument = index.and_then(|index| self.call.positional.get(index));
         argument.cloned().ok_or_else(|| {
+            let more = match index.and_then(|index| index.checked_add(1)) {
+                Some(least) => format!("give it at least {least}"),
+                None => String::from("number it with fewer digits"),
+            };
             reject(format!(
                 "`{{{shown}}}` names no argument of this `format` call, which has {given} by \
-                 position: give it one more"
+                 position: {more}"
             ))
         })
     }
