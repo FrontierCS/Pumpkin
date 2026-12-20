@@ -18,7 +18,7 @@ use crate::hpack;
 const MAX_DECODING_BYTES: usize = 16 << 20;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn parse_namespace(namespace: &str) -> Result<String, String> {
     if namespace.is_empty() {
@@ -160,8 +160,6 @@ pub(crate) struct Session<'a, S = UnixStream> {
 }
 
 enum DialError {
-    // containerd is listening, but its socket's accept queue is full.
-    Full(String),
     Unreachable(String),
     Failed(String),
 }
@@ -178,7 +176,7 @@ impl<'a> Session<'a> {
         let stream = match stdx::net::connect_unix(socket) {
             Ok(stream) => stream,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                return Err(DialError::Full(format!(
+                return Err(DialError::Failed(format!(
                     "{}: containerd's socket accepts no more connections right now, so try again \
                      later",
                     failed(&error)
@@ -205,9 +203,9 @@ impl<'a> Session<'a> {
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
         Self::dial(socket, namespace, deadline).map_err(|error| match error {
-            DialError::Full(message)
-            | DialError::Unreachable(message)
-            | DialError::Failed(message) => GrpcError::Transport(message),
+            DialError::Unreachable(message) | DialError::Failed(message) => {
+                GrpcError::Transport(message)
+            }
         })
     }
 
@@ -217,7 +215,7 @@ impl<'a> Session<'a> {
         deadline: Deadline,
     ) -> Result<Self, String> {
         Self::dial(socket, namespace, deadline).map_err(|error| match error {
-            DialError::Full(message) | DialError::Failed(message) => message,
+            DialError::Failed(message) => message,
             DialError::Unreachable(message) => format!(
                 "{message}: check that containerd is running and that this user can access its \
                  socket"

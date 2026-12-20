@@ -20,7 +20,7 @@ use crate::proto::{
 };
 use crate::spec::{ContainerSpec, build_oci_spec_json};
 use crate::transport::{CALL_TIMEOUT, GrpcCode, GrpcError, Session, format_status};
-use crate::{Mount, RUNTIME, SNAPSHOTTER};
+use crate::{RUNTIME, SNAPSHOTTER};
 
 const KILL_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 const LEASE_DELETE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -46,7 +46,7 @@ const PATH_TASKS_WAIT: &str = "/containerd.services.tasks.v1.Tasks/Wait";
 const PATH_TASKS_KILL: &str = "/containerd.services.tasks.v1.Tasks/Kill";
 const PATH_TASKS_DELETE: &str = "/containerd.services.tasks.v1.Tasks/Delete";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct RunConfig {
     pub id: String,
     pub image: String,
@@ -56,7 +56,7 @@ pub struct RunConfig {
     pub spec: ContainerSpec,
     /// Absolute host path where the shim appends stdout and stderr (`file://`).
     pub log_path: AbsolutePath,
-    pub timeout: Duration,
+    pub deadline: Deadline,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,7 +180,7 @@ fn prepare_snapshot(
     key: &str,
     parent_chain_id: &str,
     deadline: Deadline,
-) -> Result<Vec<Mount>, String> {
+) -> Result<Vec<proto::Mount>, String> {
     let response: PrepareSnapshotResponse = session
         .unary(
             PATH_SNAPSHOTS_PREPARE,
@@ -193,17 +193,7 @@ fn prepare_snapshot(
             deadline,
         )
         .map_err(|status| format_status(&format!("preparing snapshot `{key}`"), &status))?;
-
-    Ok(response
-        .mounts
-        .into_iter()
-        .map(|mount| Mount {
-            kind: mount.r#type,
-            source: mount.source,
-            target: mount.target,
-            options: mount.options,
-        })
-        .collect())
+    Ok(response.mounts)
 }
 
 fn remove_snapshot(
@@ -245,7 +235,7 @@ pub(crate) fn create_and_start(
     }
     let spec_json = build_oci_spec_json(&spec_input)?;
 
-    let deadline = Deadline::after(config.timeout);
+    let deadline = config.deadline;
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("creating container `{}`", config.id), &status))?;
 
@@ -266,7 +256,9 @@ pub(crate) fn create_and_start(
             session = match release_lease(socket, namespace, session, &lease_id, deadline) {
                 Ok(session) => session,
                 Err(status) => {
-                    let error = format_status(&format!("creating task `{}`", config.id), &status);
+                    let releasing =
+                        format!("releasing lease `{lease_id}` of container `{}`", config.id);
+                    let error = format_status(&releasing, &status);
                     return Err(rollback(socket, namespace, &config.id, error));
                 }
             };
@@ -337,19 +329,10 @@ fn create_container(
 fn create_task(
     session: &mut Session<'_>,
     id: &str,
-    mounts: Vec<Mount>,
+    rootfs: Vec<proto::Mount>,
     log_uri: &str,
     deadline: Deadline,
 ) -> Result<(), String> {
-    let rootfs = mounts
-        .into_iter()
-        .map(|mount| proto::Mount {
-            r#type: mount.kind,
-            source: mount.source,
-            target: mount.target,
-            options: mount.options,
-        })
-        .collect();
     let _: CreateTaskResponse = session
         .unary(
             PATH_TASKS_CREATE,
@@ -592,7 +575,7 @@ fn remove_on(
     if let Some(log) = log {
         match fs::remove_file(log) {
             Err(why) if why.kind() == io::ErrorKind::NotFound => {}
-            result => result.context(log.display())?,
+            result => result.context(format_args!("removing {} failed", log.display()))?,
         }
     }
     delete_container(session, id, deadline)

@@ -73,7 +73,7 @@ impl Containerd {
         check_seccomp()?;
         let version = client.version();
         let memory_bytes = host_memory_bytes()?;
-        let id = ledger_id(client.socket(), client.namespace());
+        let id = ledger_id(&client.server_uuid()?);
         let cpus = Cpus::of_machine(&id)?;
         let offers = HOST.offers(cpus.cpu_millis(), memory_bytes, cpus::flags()?);
         let ready = ready(client.socket(), client.namespace(), version, offers);
@@ -139,17 +139,8 @@ impl Provider for Containerd {
         if interrupted() {
             return Err(PublishError::Interrupted);
         }
-        let info = self
-            .client
-            .find_image_by_digest(image.as_str())
-            .map_err(PublishError::Failed)?
-            .ok_or_else(|| {
-                PublishError::Failed(format!(
-                    "containerd namespace `{}` has no image {image}: build or import it there, \
-                     as Pumpkin pulls none into local containerd",
-                    self.client.namespace()
-                ))
-            })?;
+        let lookup = Deadline::after(containerd::CALL_TIMEOUT);
+        let info = found(&self.client, image.as_str(), lookup).map_err(PublishError::Failed)?;
         let expected = Platform::linux_amd64();
         if info.platform != expected {
             return Err(PublishError::Failed(format!(
@@ -158,7 +149,7 @@ impl Provider for Containerd {
                 info.platform
             )));
         }
-        Ok(ImageRef::from(info.name))
+        Ok(ImageRef::from(image.as_str().to_owned()))
     }
 
     fn publish_sandboxd(
@@ -166,8 +157,8 @@ impl Provider for Containerd {
         path: &Path,
         _interrupted: &dyn Fn() -> bool,
     ) -> Result<SandboxdRef, PublishError> {
-        let path = mountable(path, SANDBOXD_PATH).context("publishing `sandboxd` failed")?;
-        Ok(SandboxdRef::from(path))
+        let path = mountable_path(path, SANDBOXD_PATH).context("publishing `sandboxd` failed")?;
+        Ok(SandboxdRef::from(String::from(path)))
     }
 
     fn meeting(&self) -> Meeting<'_> {
@@ -179,8 +170,7 @@ impl Provider for Containerd {
     }
 
     fn console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
-        let filter = format!("labels.\"{RUN_LABEL}\"=={}", run.as_str());
-        let containers = self.client.list_containers(&filter)?;
+        let containers = self.client.list_containers(&run_filter(run))?;
         let Some(found) = containers.iter().find(|c| c.id == id.as_str()) else {
             return Err(format!(
                 "container {} is no sandbox of run {}: name one that the run's list finds",
@@ -188,11 +178,10 @@ impl Provider for Containerd {
                 run.as_str()
             ));
         };
-        let log_path = found.labels.get(LOG_LABEL).map_or_else(
-            || self.logs_dir.join(format!("{}.log", id.as_str())),
-            PathBuf::from,
-        );
-        let text = tail_log(&log_path, CONSOLE_TAIL_LINES)?;
+        let text = match found.labels.get(LOG_LABEL) {
+            Some(log) => tail_log(Path::new(log), CONSOLE_TAIL_LINES)?,
+            None => String::new(),
+        };
         Ok(Console { text })
     }
 }
@@ -216,11 +205,11 @@ impl Creator<SocketDial> for Containerd {
         let role_name = &role.name;
 
         let deadline = Deadline::at_unix(by.since_epoch());
-        let timeout = deadline
-            .remaining()
-            .ok_or_else(|| "creating container timed out before starting".to_owned())?;
+        if deadline.remaining().is_none() {
+            return Err("creating container timed out before starting".to_owned());
+        }
 
-        let info = resolve_image(&self.client, image.as_str())?;
+        let info = found(&self.client, image.as_str(), deadline)?;
         let share = cpus::share(&self.cpus, run, role_name, *instance)?;
 
         let logs_dir = ensure_logs_dir(&self.logs_dir)?;
@@ -244,7 +233,7 @@ impl Creator<SocketDial> for Containerd {
             labels,
             spec,
             log_path: log_path.clone(),
-            timeout,
+            deadline,
         };
         if let Err(error) = self.client.create_and_start(&config) {
             let _ = fs::remove_file(log_path.as_str());
@@ -340,19 +329,15 @@ fn build_spec(
     })
 }
 
-fn resolve_image(client: &Client, reference: &str) -> Result<ImageInfo, String> {
-    if let Some(info) = client.get_image(reference)? {
-        return Ok(info);
-    }
-    if reference.starts_with("sha256:")
-        && let Some(info) = client.find_image_by_digest(reference)?
-    {
-        return Ok(info);
-    }
-    Err(format!(
-        "containerd namespace `{}` has no image `{reference}`",
-        client.namespace()
-    ))
+fn found(client: &Client, digest: &str, deadline: Deadline) -> Result<ImageInfo, String> {
+    let info = client.find_image_by_digest(digest, deadline)?;
+    info.ok_or_else(|| {
+        format!(
+            "containerd namespace `{}` has no image {digest}: build or import it there, as \
+             Pumpkin pulls none into local containerd",
+            client.namespace()
+        )
+    })
 }
 
 #[derive(Serialize)]
@@ -412,13 +397,12 @@ fn mountable_path(host: &Path, container: &str) -> Result<AbsolutePath, String> 
         .map_err(|why| format!("{} can't be mounted at {container}: {why}", host.display()))
 }
 
-fn mountable(host: &Path, container: &str) -> Result<String, String> {
-    mountable_path(host, container).map(String::from)
+fn run_filter(run: &RunTag) -> String {
+    format!("labels.\"{RUN_LABEL}\"=={}", run.as_str())
 }
 
 fn of_run(client: &Client, run: &RunTag) -> Result<Vec<Listed>, String> {
-    let filter = format!("labels.\"{RUN_LABEL}\"=={}", run.as_str());
-    let containers = client.list_containers(&filter)?;
+    let containers = client.list_containers(&run_filter(run))?;
     let mut listed = Vec::with_capacity(containers.len());
     for summary in containers {
         let status = client.task_status(&summary.id)?;
@@ -437,17 +421,15 @@ fn delete(client: &Client, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undele
         let removed = client.remove_checked(id, |labels| {
             if labels.get(RUN_LABEL).map(String::as_str) != Some(run.as_str()) {
                 return Err(format!(
-                    "container {id} is another run's sandbox, not run {}'s, so it was left: name \
-                     only the run's own, which its list finds",
+                    "it is another run's sandbox, not run {}'s: name only the run's own, which \
+                     its list finds",
                     run.as_str()
                 ));
             }
             Ok(labels.get(LOG_LABEL).map(PathBuf::from))
         });
         removed
-            .context(format_args!(
-                "container {id} is left, as removing it failed"
-            ))
+            .context(format_args!("container {id} is left"))
             .err()
             .map(|why| (sandbox.clone(), why))
     });
@@ -471,13 +453,9 @@ fn host_memory_bytes() -> Result<NonZeroU64, String> {
     Err("`/proc/meminfo` has no `MemTotal:` entry".to_owned())
 }
 
-fn ledger_id(socket: &Path, namespace: &str) -> String {
+fn ledger_id(server_uuid: &str) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut hasher = Sha256::new();
-    hasher.update(socket.as_os_str().as_encoded_bytes());
-    hasher.update(b"\0");
-    hasher.update(namespace.as_bytes());
-    let digest = hasher.finalize();
+    let digest = Sha256::digest(server_uuid.as_bytes());
     let mut hex = String::with_capacity(16);
     for &byte in &digest[..8] {
         hex.push(char::from(DIGITS[usize::from(byte >> 4)]));

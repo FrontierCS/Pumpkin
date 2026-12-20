@@ -1448,7 +1448,7 @@ impl Network {
             spec,
             log_path: AbsolutePath::try_from(self.log_path(host).to_str().unwrap().to_owned())
                 .unwrap(),
-            timeout: HUNG,
+            deadline: Deadline::after(HUNG),
         };
         self.client.create_and_start(&config).unwrap();
     }

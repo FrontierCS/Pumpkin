@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fmt, fs};
 
-use proto::{Empty, VersionResponse};
+use proto::{Empty, ServerResponse, VersionResponse};
 use stdx::Deadline;
-use transport::{CALL_TIMEOUT, Session, format_status, parse_namespace};
+pub use transport::CALL_TIMEOUT;
+use transport::{Session, format_status, parse_namespace};
 
 mod containers;
 mod h2;
@@ -37,6 +38,7 @@ pub fn validate_namespace(namespace: &str) -> Result<(), String> {
 }
 
 const PATH_VERSION: &str = "/containerd.services.version.v1.Version/Version";
+const PATH_SERVER: &str = "/containerd.services.introspection.v1.Introspection/Server";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const SELF_CGROUP_PATH: &str = "/proc/self/cgroup";
 const SELF_STATUS_PATH: &str = "/proc/self/status";
@@ -73,14 +75,6 @@ impl fmt::Display for Platform {
             _ => write!(f, "{}/{}", self.os, self.architecture),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Mount {
-    pub(crate) kind: String,
-    pub(crate) source: String,
-    pub(crate) target: String,
-    pub(crate) options: Vec<String>,
 }
 
 /// Synchronous containerd gRPC client bound to one Unix socket and namespace.
@@ -128,6 +122,17 @@ impl Client {
         &self.version
     }
 
+    pub fn server_uuid(&self) -> Result<String, String> {
+        let deadline = Deadline::after(CALL_TIMEOUT);
+        let asked = "querying containerd's server UUID";
+        let mut session = Session::connect(&self.socket, &self.namespace, deadline)
+            .map_err(|status| format_status(asked, &status))?;
+        let response: ServerResponse = session
+            .unary(PATH_SERVER, &Empty {}, deadline)
+            .map_err(|status| format_status(asked, &status))?;
+        Ok(response.uuid)
+    }
+
     /// Reads an image's manifest and config, returning `None` if absent and rejecting index
     /// manifests.
     pub fn get_image(&self, name: &str) -> Result<Option<ImageInfo>, String> {
@@ -136,8 +141,12 @@ impl Client {
 
     /// Finds an image by target manifest `digest`, returning `None` if absent and rejecting index
     /// manifests.
-    pub fn find_image_by_digest(&self, digest: &str) -> Result<Option<ImageInfo>, String> {
-        images::find_image_by_digest(&self.socket, &self.namespace, digest)
+    pub fn find_image_by_digest(
+        &self,
+        digest: &str,
+        deadline: Deadline,
+    ) -> Result<Option<ImageInfo>, String> {
+        images::find_image_by_digest(&self.socket, &self.namespace, digest, deadline)
     }
 
     pub fn list_images(&self) -> Result<Vec<ListedImage>, String> {

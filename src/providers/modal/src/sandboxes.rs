@@ -28,7 +28,14 @@ struct Running {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Deleted {
-    failed: BTreeMap<String, String>,
+    failed: BTreeMap<String, Undone>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Undone {
+    Error(String),
+    Refused(String),
 }
 
 pub(crate) fn publish_sandboxd(path: &Path) -> Result<SandboxdRef, String> {
@@ -118,14 +125,18 @@ impl Sweep for Reached {
                 return Undeleted::of(failed.collect());
             }
         };
-        let failed = (failed.into_iter()).map(|(id, why)| {
-            let why = format!("Modal failed to delete sandbox {id}: {why}");
+        let failed = (failed.into_iter()).map(|(id, undone)| {
+            let why = match undone {
+                Undone::Error(why) => {
+                    format!(
+                        "Modal failed to delete sandbox {id}: {}: fix what Modal reports",
+                        why.trim_end_matches('.')
+                    )
+                }
+                Undone::Refused(why) => why,
+            };
             (SandboxId::from(id), why)
         });
-        let mut failed: Vec<(SandboxId, String)> = failed.collect();
-        if let Some((_, why)) = failed.last_mut() {
-            why.push_str(": fix what Modal reports");
-        }
-        Undeleted::of(failed)
+        Undeleted::of(failed.collect())
     }
 }

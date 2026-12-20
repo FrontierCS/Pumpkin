@@ -110,6 +110,14 @@ pub struct Process {
     pub exited_at: Option<Timestamp>,
 }
 
+// containerd.services.introspection.v1
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct ServerResponse {
+    #[prost(string, tag = "1")]
+    pub uuid: String,
+}
+
 // containerd.services.version.v1
 
 #[derive(Clone, PartialEq, Eq, Message)]

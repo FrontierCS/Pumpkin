@@ -1,6 +1,6 @@
 //! Whole-core CPU reservation across concurrent Pumpkin runs on one host.
 //!
-//! Each engine keeps a lock-coordinated ledger directory of `<run>.json` files. The reserving
+//! Each daemon keeps a lock-coordinated ledger directory of `<run>.json` files. The reserving
 //! driver holds an exclusive `flock` on its entry until exit, so the kernel releases cores
 //! automatically on crash. The ledger coordinates Pumpkin runs on one daemon, not hostile users or
 //! unrelated containers.
@@ -105,14 +105,7 @@ pub(crate) struct Cpus {
 }
 
 impl Cpus {
-    pub(crate) fn of_machine(engine: &str) -> Result<Self, String> {
-        let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | ':' | '_');
-        if engine.is_empty() || !engine.chars().all(named) {
-            return Err(format!(
-                "the ledger ID `{}` must hold only letters, digits, `-`, `:` and `_`",
-                engine.escape_debug()
-            ));
-        }
+    pub(crate) fn of_machine(ledger: &str) -> Result<Self, String> {
         let read = |path: &Path| {
             let list = fs::read_to_string(path).context(path.display())?;
             CpuList::parse(&list).context(path.display())
@@ -136,7 +129,7 @@ impl Cpus {
         Ok(Self {
             cores: cores.into_values().collect(),
             cpu_millis,
-            ledger: Path::new(LEDGERS).join(engine),
+            ledger: Path::new(LEDGERS).join(ledger),
         })
     }
 
