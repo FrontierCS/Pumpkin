@@ -2,7 +2,6 @@
 
 mod helper;
 mod oci;
-mod platform;
 
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -12,18 +11,18 @@ use base64::Engine as _;
 use schema::ir::{Image, Sha256Digest};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::helper::docker_credential_key;
-pub use self::oci::Registry;
+pub use self::helper::docker_credential_key;
+pub use self::oci::{Registry, is_plain_http, tag_digest};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Host {
+enum Host {
     Ipv4(Ipv4Addr),
     Ipv6(Ipv6Addr),
     Dns(String),
 }
 
 impl Host {
-    pub(crate) fn is_loopback(&self) -> bool {
+    fn is_loopback(&self) -> bool {
         match self {
             Self::Ipv4(ip) => ip.is_loopback(),
             Self::Ipv6(ip) => ip.is_loopback(),
@@ -33,7 +32,7 @@ impl Host {
 
     /// Parses a URI host (as returned by `http::uri::Authority::host()`, where IPv6 literals are
     /// bracketed).
-    pub(crate) fn parse_uri_host(raw: &str) -> Option<Self> {
+    fn parse_uri_host(raw: &str) -> Option<Self> {
         if let Some(inside) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             return inside.parse::<Ipv6Addr>().ok().map(Self::Ipv6);
         }
@@ -56,7 +55,7 @@ pub struct RegistryAddress {
 }
 
 impl RegistryAddress {
-    pub fn as_str(&self) -> &str {
+    fn as_str(&self) -> &str {
         &self.authority
     }
 
@@ -78,13 +77,19 @@ impl RegistryAddress {
         }
     }
 
-    pub fn is_loopback(&self) -> bool {
+    #[cfg(test)]
+    fn is_loopback(&self) -> bool {
         self.host.is_loopback()
     }
+}
 
-    pub(crate) fn has_port(&self) -> bool {
-        self.port.is_some()
+pub fn tcp_address(authority: &str) -> Result<RegistryAddress, &'static str> {
+    let address =
+        RegistryAddress::try_from(authority.to_owned()).map_err(|_| "invalid tcp host or port")?;
+    if address.port.is_none() {
+        return Err("tcp address must include a port");
     }
+    Ok(address)
 }
 
 impl fmt::Display for RegistryAddress {
@@ -260,7 +265,7 @@ impl CredentialHelper {
         &self.0
     }
 
-    pub fn program(&self) -> String {
+    fn program(&self) -> String {
         format!("docker-credential-{}", self.0)
     }
 }
@@ -305,12 +310,6 @@ impl TryFrom<String> for CredentialHelper {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Tag(String);
-
-impl Tag {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 impl From<&Image> for Tag {
     fn from(image: &Image) -> Self {
@@ -357,35 +356,6 @@ impl TryFrom<String> for Tag {
     }
 }
 
-/// A validated OCI manifest reference: either a digest or a tag.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ManifestRef<'a> {
-    Digest(&'a Image),
-    Tag(&'a Tag),
-}
-
-impl ManifestRef<'_> {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Digest(image) => image.as_str(),
-            Self::Tag(tag) => tag.as_str(),
-        }
-    }
-
-    pub(crate) fn qualified(self, repository: &RepositoryName) -> String {
-        match self {
-            Self::Digest(image) => format!("{repository}@{image}"),
-            Self::Tag(tag) => format!("{repository}:{tag}"),
-        }
-    }
-}
-
-impl fmt::Display for ManifestRef<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 // Without `deny_unknown_fields`, so a controller's settings may add keys in a later minor envelope.
 #[derive(Clone, Debug, Deserialize)]
 pub struct RegistryConfig {
@@ -398,17 +368,17 @@ pub struct RegistryConfig {
 }
 
 /// Credentials returned by a registry credential helper. Its `Debug` hides secrets.
-pub struct Login {
+struct Login {
     credentials: Credentials,
 }
 
-pub(crate) enum Credentials {
+enum Credentials {
     Basic { username: String, password: String },
     IdentityToken(String),
 }
 
 impl Credentials {
-    pub(crate) fn basic_header(username: &str, password: &str) -> String {
+    fn basic_header(username: &str, password: &str) -> String {
         let auth =
             base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
         format!("Basic {auth}")
@@ -416,7 +386,7 @@ impl Credentials {
 }
 
 impl Login {
-    pub fn basic(username: String, password: String) -> Result<Self, String> {
+    fn basic(username: String, password: String) -> Result<Self, String> {
         if username.contains(':') {
             return Err("registry username must not contain `:`".to_owned());
         }
@@ -428,7 +398,7 @@ impl Login {
         })
     }
 
-    pub fn identity_token(token: String) -> Result<Self, String> {
+    fn identity_token(token: String) -> Result<Self, String> {
         if token.is_empty() {
             return Err("registry identity token must not be empty".to_owned());
         }
@@ -437,7 +407,7 @@ impl Login {
         })
     }
 
-    pub(crate) fn credentials(&self) -> &Credentials {
+    fn credentials(&self) -> &Credentials {
         &self.credentials
     }
 }
@@ -454,5 +424,54 @@ impl fmt::Debug for Login {
             }
         }
         s.finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CredentialHelper, Login, RegistryAddress, RegistryConfig};
+    use crate::Registry;
+
+    fn address(raw: &str) -> RegistryAddress {
+        RegistryAddress::try_from(raw.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn addresses_know_their_loopback() {
+        for (raw, loopback) in [
+            ("ghcr.io", false),
+            ("localhost:5000", true),
+            ("127.0.0.1:5000", true),
+            ("[::1]", true),
+            ("[0:0:0:0:0:0:0:1]:5000", true),
+        ] {
+            assert_eq!(address(raw).is_loopback(), loopback, "{raw}");
+        }
+        for ok in ["ecr-login", "gcr", "pass_helper.v1"] {
+            let helper = CredentialHelper::try_from(ok.to_owned()).unwrap();
+            assert_eq!(helper.program(), format!("docker-credential-{ok}"));
+        }
+    }
+
+    #[test]
+    fn plain_http_only_reaches_loopback() {
+        let config = |raw: &str| RegistryConfig {
+            address: address(raw),
+            credential_helper: None,
+            cache: None,
+        };
+        assert!(Registry::loopback_http(config("127.0.0.1:5000")).is_ok());
+        let refused = Registry::loopback_http(config("ghcr.io")).unwrap_err();
+        assert!(refused.contains("loopback"), "{refused}");
+    }
+
+    #[test]
+    fn logins_refuse_malformed_credentials() {
+        assert!(Login::basic("alice:bob".into(), "pw".into()).is_err());
+        assert!(Login::basic("alice".into(), String::new()).is_err());
+        assert!(Login::identity_token("tok".into()).is_ok());
+        assert!(Login::identity_token(String::new()).is_err());
+        let login = Login::basic("alice".into(), "super-secret".into()).unwrap();
+        assert!(!format!("{login:?}").contains("super-secret"));
     }
 }

@@ -3,7 +3,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use containerd::MANIFEST_MEDIA_TYPES as MANIFEST_TYPES;
 use engine::prune::{self, Collected, Disk, Held, ImageStore, ListedImage, StoredImage};
 use expect_test::{Expect, expect};
 use schema::ir::Image;
@@ -48,7 +47,7 @@ impl ImageStore for FakeStore {
             .map(|(name, (d, _))| ListedImage {
                 name: name.clone(),
                 digest: d.as_str().to_owned(),
-                media_type: MANIFEST_TYPES[0].to_owned(),
+                media_type: "application/vnd.oci.image.manifest.v1+json".to_owned(),
             })
             .collect())
     }

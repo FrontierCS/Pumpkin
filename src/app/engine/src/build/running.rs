@@ -1,6 +1,3 @@
-//! Running build process lifecycle: scratch directories, process-group cancellation on drop,
-//! completion reaping, and failure output reporting.
-
 use std::fs::{self, File, Permissions};
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -13,20 +10,20 @@ use stdx::Context as _;
 use stdx::terminal::Relay;
 use tempfile::TempDir;
 
-use super::Built;
-use crate::buildkit::{RegistryTargets, lookup_registry_targets, parse_metadata_digest};
+use super::buildkit::{lookup_registry_targets, parse_metadata_digest};
+use super::{Built, RegistryTargets};
 use crate::registry::Tag;
 
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
-pub(crate) enum Scratch {
+pub enum Scratch {
     Shared(TempDir),
     Split { build: TempDir, stage: TempDir },
 }
 
 impl Scratch {
-    pub(crate) fn make(build_dir: &Path, staging: &crate::Staging) -> Result<Self, String> {
+    pub fn make(build_dir: &Path, staging: &crate::Staging) -> Result<Self, String> {
         let build = make_scratch(build_dir, "build")?;
         match staging {
             crate::Staging::InEngineDir => Ok(Self::Shared(build)),
@@ -37,19 +34,19 @@ impl Scratch {
         }
     }
 
-    pub(crate) fn build_dir(&self) -> &Path {
+    pub fn build_dir(&self) -> &Path {
         match self {
             Self::Shared(build) | Self::Split { build, .. } => build.path(),
         }
     }
 
-    pub(crate) fn context(&self) -> PathBuf {
+    pub fn context(&self) -> PathBuf {
         match self {
             Self::Shared(dir) | Self::Split { stage: dir, .. } => dir.path().join("context"),
         }
     }
 
-    pub(crate) fn remove<T>(self, done: Result<T, String>) -> Result<T, String> {
+    pub fn remove<T>(self, done: Result<T, String>) -> Result<T, String> {
         match self {
             Self::Shared(build) => removed(build, "build", done),
             Self::Split { build, stage } => {
@@ -61,7 +58,7 @@ impl Scratch {
 }
 
 #[derive(Debug)]
-pub(crate) enum BuildOutput {
+pub enum BuildOutput {
     Containerd {
         name: String,
         logical_tag: String,
@@ -74,13 +71,13 @@ pub(crate) enum BuildOutput {
 }
 
 #[derive(Debug)]
-pub(crate) struct ChildGroup {
+struct ChildGroup {
     child: Child,
     reaped: bool,
 }
 
 impl ChildGroup {
-    pub(crate) fn new(child: Child) -> Self {
+    fn new(child: Child) -> Self {
         Self {
             child,
             reaped: false,
@@ -104,16 +101,16 @@ impl Drop for ChildGroup {
     }
 }
 
-/// Running image build; dropping it terminates its process group before removing scratch files and
-/// releasing its lock.
+/// Dropping a build terminates its process group.
 #[derive(Debug)]
 pub struct Building {
-    // Drop order: child group -> scratch -> inflight lock.
-    pub(crate) child: ChildGroup,
-    pub(crate) scratch: Scratch,
-    pub(crate) recipe: String,
-    pub(crate) output: BuildOutput,
-    pub(crate) _inflight_lock: Option<File>,
+    // Fields drop in order. The child must stop using scratch before removal,
+    // and a competing build must wait until cleanup finishes.
+    child: ChildGroup,
+    scratch: Scratch,
+    recipe: String,
+    output: BuildOutput,
+    _inflight_lock: File,
 }
 
 /// Cancels every build in `building` under one grace period and returns their keys in order.
@@ -131,22 +128,7 @@ pub fn cancel_all<K>(building: &mut Vec<(K, Building)>) -> Vec<K> {
     drained.into_iter().map(|(key, _)| key).collect()
 }
 
-/// Waits until one build in `building` finishes, flushing failed output to stderr.
-///
-/// # Panics
-///
-/// Panics if `building` is empty.
-pub fn finish<K>(building: &mut Vec<(K, Building)>) -> (K, Result<Built, String>) {
-    let mut children: Vec<&mut Child> = building
-        .iter_mut()
-        .map(|(_, b)| b.child.child_mut())
-        .collect();
-    let (index, status) = stdx::process::wait_any(&mut children);
-    let (key, ended) = building.remove(index);
-    (key, finish_ended(ended, status))
-}
-
-/// Non-blocking [`finish`].
+/// One build in `building` that has finished, if any, flushing failed output to stderr.
 pub fn try_finish<K>(building: &mut Vec<(K, Building)>) -> Option<(K, Result<Built, String>)> {
     let mut children: Vec<&mut Child> = building
         .iter_mut()
@@ -206,6 +188,22 @@ fn finish_ended(mut ended: Building, status: io::Result<ExitStatus>) -> Result<B
     result
 }
 
+pub fn building(
+    child: Child,
+    scratch: Scratch,
+    recipe: String,
+    output: BuildOutput,
+    inflight_lock: File,
+) -> Building {
+    Building {
+        child: ChildGroup::new(child),
+        scratch,
+        recipe,
+        output,
+        _inflight_lock: inflight_lock,
+    }
+}
+
 impl Building {
     fn shown(&self) -> Result<FailureOutput, String> {
         let path = self.scratch.build_dir().join("output");
@@ -242,7 +240,7 @@ impl Building {
         Some(Built::in_registry(
             found,
             logical_tag.clone(),
-            targets.primary(),
+            &targets.primary,
         ))
     }
 
@@ -267,7 +265,7 @@ impl Building {
             } => Ok(Built::in_registry(
                 image,
                 logical_tag.clone(),
-                targets.primary(),
+                &targets.primary,
             )),
         }
     }

@@ -1,25 +1,30 @@
+#![expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
+
 use std::collections::BTreeMap;
-use std::fs::{self, File, TryLockError};
 use std::io::{BufRead, BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::{fs, thread};
 
-use engine::{
-    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform, PreparedBuild, Recipe,
-    Registry, RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets, RepositoryName,
-    Started, Tag, finish, sandboxd_tag,
-};
+mod inflight;
+
 use http_client::http::Request;
 use recipe::Given;
 use schema::ir::{Image, Sha256Digest};
 use sha2::{Digest as _, Sha256};
 use test_support::TestDir;
 
-use crate::registry::EnvGuard;
+use super::{local_image_name, sandboxd_tag};
+use crate::registry::Tag;
+use crate::test_env::EnvGuard;
+use crate::{
+    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform, PreparedBuild, Recipe,
+    Registry, RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets, RepositoryName,
+    TryStarted,
+};
 
 #[test]
 fn buildkit_host_parsing() {
@@ -102,38 +107,10 @@ fn registry_targets_deduplication_and_scheme_isolation() {
     };
 
     let targets = RegistryTargets::new(t1.clone(), vec![t1.clone(), t2.clone(), t2]).unwrap();
-    assert_eq!(targets.len(), 2);
-    assert_eq!(targets.primary().repository.as_str(), "pumpkin/a");
+    assert_eq!(targets.primary.repository.as_str(), "pumpkin/a");
 
     let mixed = RegistryTargets::new(t1, vec![t_https]);
     assert!(mixed.is_err(), "expected mixed HTTP/HTTPS targets to fail");
-}
-
-#[test]
-fn sandboxd_tag_determinism() {
-    let dir = tempfile::tempdir().unwrap();
-    let bin1 = dir.path().join("sandboxd");
-    let bin2 = dir.path().join("sandboxd-copy");
-    let bin3 = dir.path().join("sandboxd-other");
-    fs::write(&bin1, b"binary-v1").unwrap();
-    fs::write(&bin2, b"binary-v1").unwrap();
-    fs::write(&bin3, b"binary-v2").unwrap();
-
-    let tag_a = sandboxd_tag(&[("/sandboxd", &bin1)]).unwrap();
-    let tag_b = sandboxd_tag(&[("/sandboxd", &bin2)]).unwrap();
-    let tag_c = sandboxd_tag(&[("/sandboxd", &bin3)]).unwrap();
-    let tag_path = sandboxd_tag(&[("/usr/bin/sandboxd", &bin1)]).unwrap();
-
-    assert_eq!(tag_a, tag_b);
-    assert_ne!(tag_a, tag_c);
-    assert_ne!(tag_a, tag_path);
-
-    for bad_path in ["", "relative/sandboxd", "/with space", "/with\nnewline"] {
-        assert!(
-            sandboxd_tag(&[(bad_path, &bin1)]).is_err(),
-            "expected `{bad_path}` to be rejected"
-        );
-    }
 }
 
 #[derive(Clone)]
@@ -479,21 +456,24 @@ fn loopback_registry(addr: &str) -> Registry {
     .unwrap()
 }
 
-fn scratch_start(
-    bk: &BuildKit,
+fn start(
+    kit: &BuildKit,
+    repository: &str,
     targets: &RegistryTargets,
     platform: &Platform,
-) -> Result<Started, String> {
-    let ctx = BuildContext::default();
-    let recipe = Recipe::Text("FROM scratch\n".to_owned());
-    bk.start_to_registry(
-        &ctx,
-        &recipe,
+) -> Result<TryStarted, String> {
+    let prepared = PreparedBuild::prepare(
+        &BuildContext::default(),
+        &Recipe::Text("FROM scratch\n".to_owned()),
         &Given::default(),
-        "pumpkin/role",
-        targets,
-        platform,
-    )
+        repository,
+        Some(platform),
+    )?;
+    if let Some(built) = kit.probe_registry(&prepared, targets)? {
+        return Ok(TryStarted::Found(built));
+    }
+    kit.try_start_prepared_to_registry(prepared, BTreeMap::new(), targets.clone(), &|| false)
+        .map_err(|e| e.to_string())
 }
 
 #[test]
@@ -535,14 +515,20 @@ fn multi_target_lookup_rejects_partial_hit_and_digest_mismatch() {
     let platform = Platform::sandboxd();
 
     for (first, second) in [("pumpkin/a", "pumpkin/b"), ("pumpkin/b", "pumpkin/a")] {
-        let err = scratch_start(&bk, &pair(first, second), &platform).unwrap_err();
+        let err = start(&bk, "pumpkin/role", &pair(first, second), &platform).unwrap_err();
         assert!(
             err.contains("pumpkin/a") && err.contains(digest_a.as_str()),
             "{err}"
         );
         assert!(err.contains("pumpkin/b"), "{err}");
     }
-    let err = scratch_start(&bk, &pair("pumpkin/a", "pumpkin/c"), &platform).unwrap_err();
+    let err = start(
+        &bk,
+        "pumpkin/role",
+        &pair("pumpkin/a", "pumpkin/c"),
+        &platform,
+    )
+    .unwrap_err();
     assert!(
         err.contains("pumpkin/a") && err.contains(digest_a.as_str()),
         "{err}"
@@ -552,8 +538,14 @@ fn multi_target_lookup_rejects_partial_hit_and_digest_mismatch() {
         "{err}"
     );
 
-    let started = scratch_start(&bk, &pair("pumpkin/a", "pumpkin/d"), &platform).unwrap();
-    assert!(matches!(started, Started::Found(b) if b.image() == &digest_a));
+    let started = start(
+        &bk,
+        "pumpkin/role",
+        &pair("pumpkin/a", "pumpkin/d"),
+        &platform,
+    )
+    .unwrap();
+    assert!(matches!(started, TryStarted::Found(b) if b.image() == &digest_a));
     assert!(!built_marker.exists(), "buildctl build must not be invoked");
 
     shutdown(&addr);
@@ -592,10 +584,12 @@ fn registry_cache_tag_varies_by_platform() {
         assert!(Platform::try_from(bad.to_owned()).is_err(), "{bad}");
     }
 
-    let Started::Found(built_amd64) = scratch_start(&bk, &targets, &amd64).unwrap() else {
+    let TryStarted::Found(built_amd64) = start(&bk, "pumpkin/role", &targets, &amd64).unwrap()
+    else {
         panic!("expected cache hit for amd64");
     };
-    let Started::Found(built_arm64) = scratch_start(&bk, &targets, &arm64).unwrap() else {
+    let TryStarted::Found(built_arm64) = start(&bk, "pumpkin/role", &targets, &arm64).unwrap()
+    else {
         panic!("expected cache hit for arm64");
     };
     assert_ne!(built_amd64.tag(), built_arm64.tag());
@@ -636,494 +630,57 @@ JSON
     let mismatch = bk.check_containerd_worker("other").unwrap_err();
     assert!(mismatch.contains("pumpkin"), "{mismatch}");
     assert!(mismatch.contains("other"), "{mismatch}");
+}
 
+#[test]
+fn sandboxd_tag_determinism() {
+    let dir = TestDir::new();
+    let bin1 = dir.path().join("sandboxd");
+    let bin2 = dir.path().join("sandboxd-copy");
+    let bin3 = dir.path().join("sandboxd-other");
+    fs::write(&bin1, b"binary-v1").unwrap();
+    fs::write(&bin2, b"binary-v1").unwrap();
+    fs::write(&bin3, b"binary-v2").unwrap();
+
+    let tag_a = sandboxd_tag(&[("/sandboxd", &bin1)]).unwrap();
+    let tag_b = sandboxd_tag(&[("/sandboxd", &bin2)]).unwrap();
+    let tag_c = sandboxd_tag(&[("/sandboxd", &bin3)]).unwrap();
+    let tag_path = sandboxd_tag(&[("/usr/bin/sandboxd", &bin1)]).unwrap();
+
+    assert_eq!(tag_a, tag_b);
+    assert_ne!(tag_a, tag_c);
+    assert_ne!(tag_a, tag_path);
+
+    for bad_path in ["", "relative/sandboxd", "/with space", "/with\nnewline"] {
+        assert!(
+            sandboxd_tag(&[(bad_path, &bin1)]).is_err(),
+            "expected `{bad_path}` to be rejected"
+        );
+    }
+}
+
+#[test]
+fn local_image_name_holds_the_repository_and_digest() {
     let digest = Tag::try_from("a".repeat(64)).unwrap();
     assert_eq!(
-        engine::local_image_name("pumpkin/hello", &digest),
+        local_image_name("pumpkin/hello", &digest),
         format!("pumpkin.invalid/pumpkin/hello:{digest}")
     );
 }
 
-type DynamicRoutes = Arc<Mutex<BTreeMap<String, MockResponse>>>;
-
-fn spawn_dynamic_registry() -> (
-    String,
-    DynamicRoutes,
-    RecordedRequests,
-    thread::JoinHandle<()>,
-) {
-    let routes: DynamicRoutes = Arc::new(Mutex::new(BTreeMap::new()));
-    let routes_bg = Arc::clone(&routes);
-    let (addr, seen, handle) =
-        spawn_mock_http(move |path| routes_bg.lock().unwrap().get(path).cloned());
-    (addr, routes, seen, handle)
-}
-
-fn install_fake_buildctl(dir: &Path, build_body: &str) -> EnvGuard {
-    let bin = dir.join("bin");
-    let state = dir.join("state");
-    let runtime = dir.join("runtime");
-    fs::create_dir_all(&bin).unwrap();
-    fs::create_dir_all(&state).unwrap();
-    fs::create_dir_all(&runtime).unwrap();
-    let body = format!(
-        r#"set -eu
-STATE="{state}"
-if [ "${{1:-}}" = "--addr" ]; then
-    shift 2
-fi
-case "${{1:-}}" in
-    debug)
-        printf '[{{"id":"w1","platforms":[{{"os":"linux","architecture":"amd64"}}]}}]\n'
-        ;;
-    build)
-        shift
-        METADATA=""
-        while [ $# -gt 0 ]; do
-            if [ "$1" = "--metadata-file" ]; then
-                METADATA="$2"
-                shift 2
-            else
-                shift
-            fi
-        done
-        {build_body}
-        ;;
-    *)
-        exit 1
-        ;;
-esac"#,
-        state = state.display(),
-    );
-    write_stub_buildctl(&bin, &body);
-    EnvGuard::set_all(vec![
-        ("PATH", EnvGuard::prepended_path(&bin)),
-        ("XDG_RUNTIME_DIR", runtime.into_os_string()),
-    ])
-}
-
-fn connect_fake_buildkit(dir: &Path) -> BuildKit {
-    let host = BuildKitHost::try_from("unix:///run/buildkit/test.sock".to_owned()).unwrap();
-    BuildKit::connect(BuildKitConfig { host }, &dir.join("buildkit")).unwrap()
-}
-
-fn wait_until(timeout: Duration, check: impl Fn() -> bool, what: &str) {
-    let deadline = Instant::now() + timeout;
-    while !check() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn loopback_targets(addr: &str) -> RegistryTargets {
+#[test]
+fn registry_targets_deduplicate() {
     let registry = Registry::loopback_http(RegistryConfig {
-        address: RegistryAddress::try_from(addr.to_owned()).unwrap(),
+        address: RegistryAddress::try_from("127.0.0.1:5000".to_owned()).unwrap(),
         credential_helper: None,
         cache: None,
     })
     .unwrap();
-    RegistryTargets::single(RegistryTarget {
-        registry,
-        repository: RepositoryName::try_from("pumpkin/roles".to_owned()).unwrap(),
-    })
-}
-
-fn publish_mock_tag(routes: &DynamicRoutes, tag: &str, digest: &Image, manifest: Vec<u8>) {
-    routes.lock().unwrap().insert(
-        format!("/v2/pumpkin/roles/manifests/{tag}"),
-        ok_response(
-            "application/vnd.oci.image.manifest.v1+json",
-            vec![(
-                "Docker-Content-Digest".to_owned(),
-                digest.as_str().to_owned(),
-            )],
-            manifest,
-        ),
-    );
-}
-
-fn read_pid(path: &Path) -> u32 {
-    fs::read_to_string(path).unwrap().trim().parse().unwrap()
-}
-
-fn build_count(state: &Path) -> usize {
-    fs::read_to_string(state.join("builds"))
-        .unwrap()
-        .lines()
-        .count()
-}
-
-fn prepare_three_node_dag(
-    ctx_a: &Path,
-    file_contents: &str,
-) -> (PreparedBuild, PreparedBuild, PreparedBuild) {
-    fs::write(ctx_a.join("file.txt"), file_contents).unwrap();
-    let platform = Platform::sandboxd();
-    let a = PreparedBuild::prepare(
-        &BuildContext {
-            dir: Some(ctx_a.to_owned()),
-            mounts: BTreeMap::new(),
-        },
-        &Recipe::Text("FROM scratch\nCOPY file.txt /file.txt\n".to_owned()),
-        &Given::default(),
-        "pumpkin/a",
-        Some(&platform),
-    )
-    .unwrap();
-    let b = PreparedBuild::prepare(
-        &BuildContext::default(),
-        &Recipe::Text("FROM a\n".to_owned()),
-        &Given {
-            contexts: BTreeMap::from([("a".to_owned(), a.tag())]),
-            ..Given::default()
-        },
-        "pumpkin/b",
-        Some(&platform),
-    )
-    .unwrap();
-    let c = PreparedBuild::prepare(
-        &BuildContext::default(),
-        &Recipe::Text("FROM b\n".to_owned()),
-        &Given {
-            contexts: BTreeMap::from([("b".to_owned(), b.tag())]),
-            ..Given::default()
-        },
-        "pumpkin/c",
-        Some(&platform),
-    )
-    .unwrap();
-    (a, b, c)
-}
-
-fn start_scratch_registry_build(
-    buildkit: &BuildKit,
-    repository: &str,
-    targets: &RegistryTargets,
-) -> Started {
-    buildkit
-        .start_to_registry(
-            &BuildContext::default(),
-            &Recipe::Text("FROM scratch\n".to_owned()),
-            &Given::default(),
-            repository,
-            targets,
-            &Platform::sandboxd(),
-        )
-        .unwrap()
-}
-
-#[test]
-fn singleflight_flock_deduplicates_concurrent_builds() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("state");
-    let (digest, manifest, _, _) = manifest_fixture(br#"{"architecture":"amd64","os":"linux"}"#);
-    let build_body = format!(
-        r#"printf 'x\n' >> "$STATE/builds"
-        printf '{{"containerimage.digest":"{digest}"}}\n' > "$METADATA"
-        printf '1' > "$STATE/started"
-        while [ ! -f "$STATE/release" ]; do sleep 0.01; done"#
-    );
-    let _env = install_fake_buildctl(dir.path(), &build_body);
-    let buildkit = Arc::new(connect_fake_buildkit(dir.path()));
-    let (addr, routes, _, server) = spawn_dynamic_registry();
-    let targets = loopback_targets(&addr);
-    let input_digest = PreparedBuild::prepare(
-        &BuildContext::default(),
-        &Recipe::Text("FROM scratch\n".to_owned()),
-        &Given::default(),
-        "pumpkin/app",
-        Some(&Platform::sandboxd()),
-    )
-    .unwrap()
-    .digest()
-    .clone();
-
-    let (bk1, targets1) = (Arc::clone(&buildkit), targets.clone());
-    let t1 = thread::spawn(move || {
-        let Started::Building(building) =
-            start_scratch_registry_build(&bk1, "pumpkin/app", &targets1)
-        else {
-            unreachable!("first caller must start building");
-        };
-        finish(&mut vec![((), building)]).1.unwrap()
-    });
-    wait_until(
-        Duration::from_secs(5),
-        || state.join("started").exists(),
-        "first build to start",
-    );
-
-    let t2 =
-        thread::spawn(move || start_scratch_registry_build(&buildkit, "pumpkin/app", &targets));
-    // Give thread 2 time to probe (404) and block on the singleflight flock.
-    thread::sleep(Duration::from_millis(100));
-    assert_eq!(build_count(&state), 1);
-
-    publish_mock_tag(&routes, input_digest.as_str(), &digest, manifest);
-    fs::write(state.join("release"), "go").unwrap();
-
-    let built1 = t1.join().unwrap();
-    let Started::Found(built2) = t2.join().unwrap() else {
-        unreachable!("second caller must hit cache after acquiring singleflight lock");
+    let target = |repository: &str| RegistryTarget {
+        registry: registry.clone(),
+        repository: RepositoryName::try_from(repository.to_owned()).unwrap(),
     };
-    assert_eq!(built1.image(), &digest);
-    assert_eq!(built2.image(), &digest);
-    assert_eq!(build_count(&state), 1);
-
-    let lock_path = dir
-        .path()
-        .join("runtime/pumpkin/inflight")
-        .join(format!("{input_digest}.lock"));
-    assert!(lock_path.exists(), "lockfile must not be unlinked");
-    assert!(File::open(&lock_path).unwrap().try_lock().is_ok());
-
-    shutdown(&addr);
-    server.join().unwrap();
-}
-
-#[test]
-fn dropping_building_terminates_process_group_and_releases_lock() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("state");
-    let build_body = r#"sleep 30 &
-        echo $! > "$STATE/grandchild.pid"
-        echo $$ > "$STATE/child.pid"
-        : > "$STATE/started"
-        wait"#;
-    let _env = install_fake_buildctl(dir.path(), build_body);
-    let buildkit = connect_fake_buildkit(dir.path());
-    let (addr, _, _, server) = spawn_dynamic_registry();
-    let targets = loopback_targets(&addr);
-    let context = BuildContext::default();
-    let recipe = Recipe::Text("FROM scratch\n".to_owned());
-    let input_digest = PreparedBuild::prepare(
-        &context,
-        &recipe,
-        &Given::default(),
-        "pumpkin/cancel",
-        Some(&Platform::sandboxd()),
-    )
-    .unwrap()
-    .digest()
-    .clone();
-
-    let Started::Building(building) = buildkit
-        .start_to_registry(
-            &context,
-            &recipe,
-            &Given::default(),
-            "pumpkin/cancel",
-            &targets,
-            &Platform::sandboxd(),
-        )
-        .unwrap()
-    else {
-        unreachable!("expected Building");
-    };
-    wait_until(
-        Duration::from_secs(5),
-        || state.join("started").exists(),
-        "child and grandchild pids",
-    );
-    let (child_pid, grandchild_pid) = (
-        read_pid(&state.join("child.pid")),
-        read_pid(&state.join("grandchild.pid")),
-    );
-    let lock_path = dir
-        .path()
-        .join("runtime/pumpkin/inflight")
-        .join(format!("{input_digest}.lock"));
-    assert!(matches!(
-        File::open(&lock_path).unwrap().try_lock(),
-        Err(TryLockError::WouldBlock)
-    ));
-
-    drop(building);
-
-    wait_until(
-        Duration::from_secs(5),
-        || {
-            !Path::new("/proc").join(child_pid.to_string()).exists()
-                && !Path::new("/proc").join(grandchild_pid.to_string()).exists()
-        },
-        "child and grandchild processes to exit",
-    );
-    assert!(File::open(&lock_path).unwrap().try_lock().is_ok());
-
-    shutdown(&addr);
-    server.join().unwrap();
-}
-
-#[test]
-fn prepared_build_digest_propagates_and_invalidates_across_dag() {
-    let dir = tempfile::tempdir().unwrap();
-    let _env = install_fake_buildctl(dir.path(), "exit 1");
-    let buildkit = connect_fake_buildkit(dir.path());
-
-    let ctx_a = dir.path().join("a");
-    fs::create_dir_all(&ctx_a).unwrap();
-    let (a1, b1, c1) = prepare_three_node_dag(&ctx_a, "v1");
-    let (a2, b2, c2) = prepare_three_node_dag(&ctx_a, "v2");
-    assert_ne!(a1.digest(), a2.digest());
-    assert_ne!(b1.digest(), b2.digest());
-    assert_ne!(c1.digest(), c2.digest());
-
-    let (addr, routes, seen, server) = spawn_dynamic_registry();
-    let (c_digest, c_manifest, _, _) =
-        manifest_fixture(br#"{"architecture":"amd64","os":"linux"}"#);
-    publish_mock_tag(&routes, c1.digest().as_str(), &c_digest, c_manifest);
-    let targets = loopback_targets(&addr);
-
-    let found = buildkit
-        .probe_registry(&c1, &targets)
-        .unwrap()
-        .expect("root C should hit registry cache");
-    assert_eq!(found.image(), &c_digest);
-    assert_eq!(found.tag(), c1.tag());
-    let requests = seen.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].0.ends_with(c1.digest().as_str()));
-    drop(requests);
-
-    // Changing ancestor A invalidates C's digest so C now misses.
-    assert!(buildkit.probe_registry(&c2, &targets).unwrap().is_none());
-
-    shutdown(&addr);
-    server.join().unwrap();
-}
-
-fn prepare_drift_build(ctx_dir: &Path, contents: &str) -> PreparedBuild {
-    fs::write(ctx_dir.join("file.txt"), contents).unwrap();
-    let context = BuildContext {
-        dir: Some(ctx_dir.to_owned()),
-        mounts: BTreeMap::new(),
-    };
-    let recipe = Recipe::Text("FROM scratch\nCOPY file.txt /file.txt\n".to_owned());
-    PreparedBuild::prepare(
-        &context,
-        &recipe,
-        &Given::default(),
-        "pumpkin/drift",
-        Some(&Platform::sandboxd()),
-    )
-    .unwrap()
-}
-
-#[test]
-fn buildkit_file_drift_switches_lock_and_reprobes_new_digest() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("state");
-    let (v2_digest, v2_manifest, _, _) =
-        manifest_fixture(br#"{"architecture":"amd64","os":"linux"}"#);
-    let build_body = format!(
-        r#"printf 'x\n' >> "$STATE/builds"
-        printf '{{"containerimage.digest":"{v2_digest}"}}\n' > "$METADATA"
-        printf '1' > "$STATE/started"
-        while [ ! -f "$STATE/release" ]; do sleep 0.01; done"#
-    );
-    let _env = install_fake_buildctl(dir.path(), &build_body);
-    let buildkit = connect_fake_buildkit(dir.path());
-    let (addr, routes, _, server) = spawn_dynamic_registry();
-    let targets = loopback_targets(&addr);
-
-    let ctx_dir = dir.path().join("ctx");
-    fs::create_dir_all(&ctx_dir).unwrap();
-    let prep_v1_cached = prepare_drift_build(&ctx_dir, "v1");
-    let prep_v1_build = prepare_drift_build(&ctx_dir, "v1");
-    let d1 = prep_v1_cached.digest().clone();
-
-    // Mutate file.txt on disk between prepare and start.
-    let d2 = prepare_drift_build(&ctx_dir, "v2").digest().clone();
-    assert_ne!(d1, d2);
-
-    // Case 1: v2 is already cached -> drift switches to d2's lock, probes d2, hits cache.
-    publish_mock_tag(&routes, d2.as_str(), &v2_digest, v2_manifest);
-    let engine::TryStarted::Found(found) = buildkit
-        .try_start_prepared_to_registry(prep_v1_cached, BTreeMap::new(), targets.clone(), &|| false)
-        .unwrap()
-    else {
-        unreachable!("drifted file already in registry must hit cache");
-    };
-    assert_eq!(found.image(), &v2_digest);
-    assert_eq!(found.tag(), format!("pumpkin/drift:{d2}"));
-    assert!(!state.join("builds").exists());
-
-    // Case 2: v2 is not cached -> drift releases d1's lock and holds d2's lock while building.
-    routes.lock().unwrap().clear();
-    let engine::TryStarted::Building(building) = buildkit
-        .try_start_prepared_to_registry(prep_v1_build, BTreeMap::new(), targets, &|| false)
-        .unwrap()
-    else {
-        unreachable!("drifted file missing from registry must start building under new lock");
-    };
-    wait_until(
-        Duration::from_secs(5),
-        || state.join("started").exists(),
-        "drifted build to start",
-    );
-    let inflight = dir.path().join("runtime/pumpkin/inflight");
-    assert!(
-        File::open(inflight.join(format!("{d1}.lock")))
-            .unwrap()
-            .try_lock()
-            .is_ok()
-    );
-    assert!(matches!(
-        File::open(inflight.join(format!("{d2}.lock")))
-            .unwrap()
-            .try_lock(),
-        Err(TryLockError::WouldBlock)
-    ));
-    fs::write(state.join("release"), "go").unwrap();
-    let built = finish(&mut vec![((), building)]).1.unwrap();
-    assert_eq!(built.tag(), format!("pumpkin/drift:{d2}"));
-
-    shutdown(&addr);
-    server.join().unwrap();
-}
-
-#[test]
-fn buildkit_parent_tag_drift_recomputes_child_digest_before_locking() {
-    let dir = tempfile::tempdir().unwrap();
-    let _env = install_fake_buildctl(dir.path(), "exit 1");
-    let buildkit = connect_fake_buildkit(dir.path());
-    let (addr, routes, _, server) = spawn_dynamic_registry();
-    let targets = loopback_targets(&addr);
-
-    let ctx_a = dir.path().join("a");
-    fs::create_dir_all(&ctx_a).unwrap();
-    let (_a1, b1, _c1) = prepare_three_node_dag(&ctx_a, "v1");
-    let (a2, b2, _c2) = prepare_three_node_dag(&ctx_a, "v2");
-
-    // Publish both A_v2 and B(a = A_v2) in the mock registry.
-    let (a2_img, a2_manifest, _, _) =
-        manifest_fixture(br#"{"architecture":"amd64","os":"linux","a":"v2"}"#);
-    let (b2_img, b2_manifest, _, _) =
-        manifest_fixture(br#"{"architecture":"amd64","os":"linux","b":"v2"}"#);
-    publish_mock_tag(&routes, a2.digest().as_str(), &a2_img, a2_manifest);
-    publish_mock_tag(&routes, b2.digest().as_str(), &b2_img, b2_manifest);
-
-    // Resolve actual parent A_v2 via probe_registry.
-    let built_a2 = buildkit
-        .probe_registry(&a2, &targets)
-        .unwrap()
-        .expect("A_v2 must hit");
-
-    // Pass B's stale PreparedBuild (prepared against A_v1) with actual parent A_v2.
-    let engine::TryStarted::Found(found_b) = buildkit
-        .try_start_prepared_to_registry(
-            b1,
-            BTreeMap::from([("a".to_owned(), built_a2)]),
-            targets,
-            &|| false,
-        )
-        .unwrap()
-    else {
-        unreachable!("B must refresh its digest from A_v2 and hit B_v2 in registry");
-    };
-    assert_eq!(found_b.image(), &b2_img);
-    assert_eq!(found_b.tag(), b2.tag());
-
-    shutdown(&addr);
-    server.join().unwrap();
+    let (a, b) = (target("pumpkin/a"), target("pumpkin/b"));
+    let targets = RegistryTargets::new(a.clone(), vec![a, b.clone(), b]).unwrap();
+    assert_eq!(targets.len(), 2);
 }

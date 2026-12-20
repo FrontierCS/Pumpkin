@@ -25,14 +25,14 @@ struct HelperOutput {
 /// Matches `buildkit`'s `authprovider.go` and `docker-cli`'s `configfile/file.go`: Docker Hub's
 /// v2 host (`registry-1.docker.io`) maps to `https://index.docker.io/v1/`, and every other registry
 /// uses its `host` or `host:port`.
-pub(crate) fn docker_credential_key(address: &RegistryAddress) -> &str {
+pub fn docker_credential_key(address: &RegistryAddress) -> &str {
     match address.as_str() {
         "registry-1.docker.io" => "https://index.docker.io/v1/",
         other => other,
     }
 }
 
-pub(super) fn get(helper: &CredentialHelper, address: &RegistryAddress) -> Result<Login, String> {
+pub fn get(helper: &CredentialHelper, address: &RegistryAddress) -> Result<Login, String> {
     let program = helper.program();
     let mut command = process::command(&program, Environment::Inherited);
     command.arg("get");

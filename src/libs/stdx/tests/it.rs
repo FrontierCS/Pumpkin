@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
-use std::process::{ExitStatus, Output, Stdio};
+use std::process::{Child, ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use expect_test::{Expect, expect};
@@ -31,6 +31,15 @@ const LIMIT: Duration = Duration::from_millis(1);
 // Where the bound isn't what a test is about: one that no test comes near, as nextest ends each
 // test within 5 s.
 const LONG_BOUND: Bound = Bound::Within(Duration::from_mins(1));
+
+#[test]
+fn unix_deadlines_outside_the_clock_range() {
+    assert_eq!(Deadline::at_unix(Duration::ZERO).remaining(), None);
+    assert_eq!(
+        Deadline::at_unix(Duration::MAX).remaining(),
+        Some(Duration::MAX)
+    );
+}
 
 #[derive(Clone, Copy)]
 enum Caller<'a> {
@@ -682,10 +691,16 @@ fn first_exited() {
     // `cat` exits only once its input closes.
     let (mut waiting, mut exiting) = (spawn("cat >/dev/null; exit 4"), spawn("exit 3"));
     let mut shown = Vec::new();
-    let (index, status) = stdx::process::wait_any(&mut [&mut waiting, &mut exiting]);
+    let first = |children: &mut [&mut Child]| loop {
+        if let Some(ended) = stdx::process::try_wait_any(children) {
+            return ended;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let (index, status) = first(&mut [&mut waiting, &mut exiting]);
     shown.push(format!("child {index}: {}", status.unwrap()));
     drop(waiting.stdin.take());
-    let (index, status) = stdx::process::wait_any(&mut [&mut waiting]);
+    let (index, status) = first(&mut [&mut waiting]);
     shown.push(format!("child {index}: {}", status.unwrap()));
     expect![[r#"
         child 1: exit status: 3
