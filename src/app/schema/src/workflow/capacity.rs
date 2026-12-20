@@ -1,5 +1,3 @@
-//! How many sandboxes of each role a run runs at once.
-
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -10,9 +8,8 @@ use super::{
 };
 use crate::ir::TargetLifetime;
 
-/// The simultaneous instances of each role in each phase. Each function whose target is per call
-/// owns one slot of it; each session owns a range of runner slots for every instance of its
-/// holder.
+/// The work and final phases do not overlap. Within each phase, functions
+/// and sessions sharing a role need disjoint slots.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capacity {
     work: BTreeMap<RoleId, NonZeroU32>,
@@ -21,33 +18,32 @@ pub struct Capacity {
     sessions: BTreeMap<SessionId, u32>,
 }
 
-impl Capacity {
-    /// Counts from a workflow's parsed parts, each indexed as the workflow holds it.
-    pub(super) fn of(
-        roles: &[Sandbox],
-        agents: impl Iterator<Item = AgentId>,
-        targets: &BTreeMap<RoleId, Target>,
-        job_functions: &[JobFunction],
-        sessions: &[Session],
-        final_call: &Final,
-    ) -> Result<Self, ParseErrors> {
-        let mut errors = Errors::default();
-        let counted = Self::count(agents, targets, job_functions, sessions, final_call);
-        let counted = counted.map_err(|role| {
-            let sandbox = &roles[role.0];
-            errors.report(
-                sandbox.at.clone(),
-                format!(
-                    "role `{}` needs more than {} simultaneous sandboxes: ask for fewer in the \
-                     grants that name it",
-                    sandbox.name,
-                    u32::MAX
-                ),
-            )
-        });
-        errors.finish(counted)
-    }
+pub fn for_workflow(
+    roles: &[Sandbox],
+    agents: impl Iterator<Item = AgentId>,
+    targets: &BTreeMap<RoleId, Target>,
+    job_functions: &[JobFunction],
+    sessions: &[Session],
+    final_call: &Final,
+) -> Result<Capacity, ParseErrors> {
+    let mut errors = Errors::default();
+    let counted = Capacity::count(agents, targets, job_functions, sessions, final_call);
+    let counted = counted.map_err(|role| {
+        let sandbox = &roles[role.0];
+        errors.report(
+            sandbox.at.clone(),
+            format!(
+                "role `{}` needs more than {} simultaneous sandboxes: ask for fewer in the \
+                 grants that name it",
+                sandbox.name,
+                u32::MAX
+            ),
+        )
+    });
+    errors.finish(counted)
+}
 
+impl Capacity {
     /// Fails with the role whose count overflows.
     fn count(
         agents: impl Iterator<Item = AgentId>,

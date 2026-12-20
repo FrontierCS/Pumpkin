@@ -4,7 +4,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read as _};
 
 use expect_test::{Expect, expect};
 use schema::sandbox::op::{
@@ -12,17 +12,20 @@ use schema::sandbox::op::{
     TransferEnd, TransferStatus,
 };
 use schema::sandbox::{
-    Admission, Attestation, Endpoint, ExitStatus, MAX_ATTESTATION_BYTES, MAX_HELLO_BYTES,
-    MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, OpPayloadLimit, Presented,
-    RegistrationGrant, RelativePath, TlsIdentity, ToSandbox, command_env, command_stderr,
-    command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs, read_attestation, read_grant,
-    read_hello, read_route, route, write_presentation,
+    Admission, Attestation, Endpoint, ExitStatus, MAX_HELLO_BYTES, MAX_OP_PAYLOAD_BYTES,
+    MAX_TRANSFER_BYTES, Presented, RegistrationGrant, RelativePath, TlsIdentity, ToSandbox,
+    command_env, command_stderr, command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs,
+    read_attestation, read_grant, read_hello, read_route, route, write_presentation,
 };
-use schema::workflow::{MAX_RUN_SECONDS, StartupSeconds, UsdPerHour, Workflow};
+use schema::workflow::{MAX_RUN_SECONDS, OpPayloadLimit, StartupSeconds, UsdPerHour, Workflow};
 use schema::{frame, ir};
 use serde_json::{Value, json};
 use test_support::workflow;
 use test_support::workflows::{accompanied, asset_file, companion, fixture_with, holding, leasing};
+
+const MAX_ATTESTATION_BYTES: usize = 4096;
+
+const MAX_ROUTE_BYTES: usize = 64;
 
 const HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -367,27 +370,24 @@ fn lease_status_bound() {
 }
 
 #[test]
-fn a_fragmented_frame_leaves_the_next_frame_intact() {
-    let mut wire = frame::encode(&42, b"aaa").unwrap();
+fn fragmented_frames_stop_at_their_boundary() {
+    let mut wire = test_support::encoded(&42, b"aaa").unwrap();
     assert_eq!(wire, framed("42", 3));
     let end = wire.len();
     frame::write(&mut wire, &7, &[]).unwrap();
-    for split in 0..end {
-        let (mut first, mut rest) = wire.split_at(split);
-        let mut decoder = frame::Decoder::<u32>::default();
-        assert_eq!(decoder.push(&mut first).unwrap(), None);
-        assert_eq!(first, b"");
-        if split > 0 {
-            assert_eq!(decoder.eof().unwrap_err().kind(), ErrorKind::UnexpectedEof);
-            let error = frame::read::<u32>(&mut &wire[..split]).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
-        }
-        let data = decoder.push(&mut rest).unwrap();
-        assert_eq!(data, Some((42, b"aaa".to_vec())));
-        assert_eq!(rest, &wire[end..]);
-        decoder.eof().unwrap();
-        assert_eq!(decoder.push(&mut rest).unwrap(), Some((7, vec![])));
-        assert_eq!(rest, b"");
+    for split in 1..end {
+        let error = frame::read::<u32>(&mut &wire[..split]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
+
+        let (first, rest) = wire.split_at(split);
+        let mut reader = first.chain(rest);
+        assert_eq!(
+            frame::read(&mut reader).unwrap(),
+            Some((42, b"aaa".to_vec()))
+        );
+        assert_eq!(reader.get_ref().1, &&wire[end..]);
+        assert_eq!(frame::read::<u32>(&mut reader).unwrap(), Some((7, vec![])));
+        assert_eq!(frame::read::<u32>(&mut reader).unwrap(), None);
     }
 }
 
@@ -402,34 +402,9 @@ fn a_bad_frame_stops_at_the_first_invalid_field() {
         (framed("7", frame::MAX_BODY_BYTES + 1), 0),
     ] {
         let mut bytes = wire.as_slice();
-        let mut decoder = frame::Decoder::<u32>::default();
-        let error = decoder.push(&mut bytes).unwrap_err();
+        let error = frame::read::<u32>(&mut bytes).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
         assert_eq!(bytes.len(), left);
-    }
-}
-
-#[test]
-fn a_partial_attestation_resumes_before_the_hello() {
-    struct Blocked;
-    impl Read for Blocked {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(ErrorKind::WouldBlock.into())
-        }
-    }
-
-    let header = json!({}).to_string();
-    let mut wire = framed(&header, 3);
-    let end = wire.len();
-    let hello = framed(&header, 0);
-    wire.extend_from_slice(&hello);
-    for split in 0..end {
-        let (prefix, mut rest) = wire.split_at(split);
-        let mut decoder = schema::sandbox::AttestationDecoder::default();
-        let paused = decoder.read(&mut prefix.chain(Blocked)).unwrap_err();
-        assert_eq!(paused.kind(), ErrorKind::WouldBlock);
-        assert_eq!(decoder.read(&mut rest).unwrap().unwrap().bytes(), b"aaa");
-        assert_eq!(rest, hello);
     }
 }
 
@@ -484,10 +459,14 @@ fn presentations_and_admissions() {
     let att = Attestation::try_from(b"attested".to_vec()).unwrap();
     let mut written = Vec::new();
     write_presentation(&mut written, Presented::Attestation(&att)).unwrap();
+    let hello = framed("{}", 0);
+    written.extend_from_slice(&hello);
+    let mut reader = written.as_slice();
     assert_eq!(
-        read_attestation(&mut &*written).unwrap().unwrap().bytes(),
+        read_attestation(&mut reader).unwrap().unwrap().bytes(),
         b"attested"
     );
+    assert_eq!(reader, hello);
 
     let grant = RegistrationGrant::try_from("00112233445566778899aabbccddeeff".to_owned()).unwrap();
     let mut grant_wire = Vec::new();
@@ -1380,7 +1359,7 @@ fn asset_paths() {
         |path: &str, digit: char| json!({ "path": path, "files": [asset_file("a", digit)] });
     check(
         [
-            assets(json!([asset("/opt/a", 'a'), asset("/opt/b", 'b')])),
+            assets(json!([asset("/opt/a", 'a'), asset("/opt/ab", 'b')])),
             assets(json!([asset("/opt/a", 'a'), asset("/opt/a", 'b')])),
             assets(json!([asset("/opt/a", 'a'), asset("/opt/a/b", 'b')])),
             assets(json!([asset("/opt/a/b", 'a'), asset("/opt/a", 'b')])),

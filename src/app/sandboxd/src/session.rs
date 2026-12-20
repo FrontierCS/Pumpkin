@@ -20,7 +20,7 @@ use crate::ops::Ops;
 // that, the start goes on without a fact that it can do without.
 const GPUS_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) fn serve(
+pub fn serve(
     (carried, at): (Carried, &dyn fmt::Display),
     gpus: Option<Vec<GpuModel>>,
     (serve_ops, serve_model): (bool, bool),
@@ -54,7 +54,7 @@ pub(crate) fn serve(
     served.context("the session with the gateway failed")
 }
 
-pub(crate) fn gpus() -> Option<Vec<GpuModel>> {
+pub fn gpus() -> Option<Vec<GpuModel>> {
     let mut nvidia_smi = process::command("nvidia-smi", Environment::Inherited);
     nvidia_smi.args(["--query-gpu=name", "--format=csv,noheader"]);
     let how = Run::new(Bound::Within(GPUS_TIMEOUT), Echo::Silent);
@@ -82,15 +82,15 @@ fn open(mut carried: &Carried, hello: &Hello) -> Result<(), String> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Sender(Arc<(Carried, Mutex<()>)>);
+pub struct Sender(Arc<(Carried, Mutex<()>)>);
 
 impl Sender {
-    pub(crate) fn send(&self, message: &FromSandbox, body: &[u8]) -> io::Result<()> {
+    pub fn send(&self, message: &FromSandbox, body: &[u8]) -> io::Result<()> {
         let _guard = unpoisoned(self.0.1.lock());
         frame::write(&mut &self.0.0, message, body)
     }
 
-    pub(crate) fn reply(&self, stream: u32, outcome: Result<(), String>) -> io::Result<()> {
+    pub fn reply(&self, stream: u32, outcome: Result<(), String>) -> io::Result<()> {
         let message = match outcome {
             Ok(()) => FromSandbox::Done { stream },
             Err(message) => FromSandbox::Failed { stream, message },

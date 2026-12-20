@@ -6,7 +6,6 @@ use std::process::Stdio;
 use std::{env, iter};
 
 use expect_test::expect;
-use schema::sandbox::RESULT_MAX_DEPTH;
 use serde_json::{Value, json};
 
 use super::{
@@ -14,6 +13,8 @@ use super::{
     lease_places, lease_task, lock_driver, logged, older_finished, payload, ran, report, returned,
     started_work, whole_log, write_record, write_run,
 };
+
+const RESULT_MAX_DEPTH: usize = 120;
 
 #[test]
 #[expect(

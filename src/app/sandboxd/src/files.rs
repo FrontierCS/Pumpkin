@@ -22,13 +22,13 @@ use crate::session::Sender;
 use crate::sys;
 
 #[derive(Default)]
-pub(crate) struct Puts {
+pub struct Puts {
     /// The tree being put on each stream: `None` once it has failed, until its end arrives.
     trees: BTreeMap<u32, Option<tree::Writer>>,
 }
 
 impl Puts {
-    pub(crate) fn begin(
+    pub fn begin(
         &mut self,
         sender: &Sender,
         stream: u32,
@@ -57,11 +57,11 @@ impl Puts {
         }
     }
 
-    pub(crate) fn entry(&mut self, sender: &Sender, stream: u32, entry: &Entry) -> io::Result<()> {
+    pub fn entry(&mut self, sender: &Sender, stream: u32, entry: &Entry) -> io::Result<()> {
         self.write(sender, stream, |tree| tree.entry(entry))
     }
 
-    pub(crate) fn data(&mut self, sender: &Sender, stream: u32, bytes: &[u8]) -> io::Result<()> {
+    pub fn data(&mut self, sender: &Sender, stream: u32, bytes: &[u8]) -> io::Result<()> {
         self.write(sender, stream, |tree| tree.data(bytes))
     }
 
@@ -89,7 +89,7 @@ impl Puts {
 
     /// Finishes the tree being put on `stream` and replies with the outcome, unless an earlier
     /// part failed, which has been replied to already.
-    pub(crate) fn end(&mut self, sender: &Sender, stream: u32) -> io::Result<()> {
+    pub fn end(&mut self, sender: &Sender, stream: u32) -> io::Result<()> {
         match self.trees.remove(&stream) {
             None => Err(protocol_error(stream, "is putting no tree")),
             Some(None) => Ok(()),
@@ -128,7 +128,7 @@ fn protocol_error(stream: u32, what: &str) -> io::Error {
     )
 }
 
-pub(crate) fn collect(sender: &Sender, stream: u32, dir: &Path) -> io::Result<()> {
+pub fn collect(sender: &Sender, stream: u32, dir: &Path) -> io::Result<()> {
     let mut entries = Vec::new();
     let listed = match fs::symlink_metadata(dir) {
         Ok(metadata) if metadata.is_file() => one_file(dir, &metadata).map(|one| entries.push(one)),

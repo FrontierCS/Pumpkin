@@ -35,7 +35,7 @@ pub fn write(output: &mut impl Write, message: Message<'_>) -> io::Result<()> {
         Message::Logged(bytes) => frame::write(output, &Followed::Logged, bytes),
         Message::Said(message) => {
             let body_bytes = message.len() as u64;
-            if body_bytes > stream::MAX_ANSWER_BODY_BYTES {
+            if body_bytes > crate::MAX_ANSWER_BODY_BYTES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "milestone exceeds the answer size limit",
@@ -85,7 +85,7 @@ impl Follower {
         progress: &mut dyn FnMut(),
     ) -> Result<ControlFlow<Result<Finished, String>>, Unanswered> {
         use Unanswered::Failed;
-        let (item, body) = match stream::item::<Followed>(input)? {
+        let (item, body) = match crate::item::<Followed>(input)? {
             Ok(frame) => frame,
             Err(message) => return Ok(ControlFlow::Break(Err(message))),
         };

@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::ir::{
     self, AbsolutePath, Asset, Command, Companion, CpuFlag, CpuModel, Dir, Env, File, Gpu, Image,
-    JsonPointer, ModelRoute, Name, TargetLifetime, User, WorkflowName,
+    JsonPointer, ModelRoute, Name, TargetLifetime, User,
 };
-use crate::sandbox::OpPayloadLimit;
+use crate::sandbox::MAX_OP_PAYLOAD_BYTES;
 
 pub mod body;
 mod capacity;
@@ -46,10 +46,6 @@ pub struct Workflow {
 impl Workflow {
     pub fn ir(&self) -> &crate::ir::Workflow {
         &self.ir
-    }
-
-    pub fn name(&self) -> &WorkflowName {
-        &self.ir.name
     }
 
     /// Each agent in the IR's role order.
@@ -103,6 +99,10 @@ impl Workflow {
 
     /// Each role, by its id, and its sandbox, in the IR's order.
     pub fn roles(&self) -> impl Iterator<Item = (RoleId, &Sandbox)> {
+        self.indexed_roles()
+    }
+
+    fn indexed_roles(&self) -> impl ExactSizeIterator<Item = (RoleId, &Sandbox)> {
         (self.roles.iter().enumerate()).map(|(index, sandbox)| (RoleId(index), sandbox))
     }
 
@@ -112,7 +112,10 @@ impl Workflow {
         &self,
         f: impl FnMut((RoleId, &Sandbox)) -> Result<T, E>,
     ) -> Result<ByRole<T>, E> {
-        self.roles().map(f).collect::<Result<_, _>>().map(ByRole)
+        self.indexed_roles()
+            .map(f)
+            .collect::<Result<_, _>>()
+            .map(ByRole)
     }
 
     /// Checks every role in declaration order, returning all errors or one value per role.
@@ -120,9 +123,10 @@ impl Workflow {
         &self,
         mut check: impl FnMut((RoleId, &Sandbox)) -> Result<T, Box<ParseError>>,
     ) -> Result<ByRole<T>, ParseErrors> {
-        let mut values = Vec::with_capacity(self.roles.len());
+        let roles = self.indexed_roles();
+        let mut values = Vec::with_capacity(roles.len());
         let mut errors = Vec::new();
-        for role in self.roles() {
+        for role in roles {
             match check(role) {
                 Ok(value) => values.push(value),
                 Err(error) => errors.push(*error),
@@ -480,7 +484,7 @@ pub struct Sandbox {
     pub user: User,
     pub needs: Needs,
     /// The role's place in the IR, where placing it reports what is wrong.
-    pub(crate) at: JsonPointer,
+    at: JsonPointer,
 }
 
 impl Sandbox {
@@ -673,9 +677,29 @@ impl Final {
             ir::OutputMode::Finish => OpPayloadLimit::NONE,
         }
     }
+}
 
-    /// See [`ir::Final::payload_max_bytes`](crate::ir::Final::payload_max_bytes).
-    pub fn payload_max_bytes(&self) -> NonZeroU64 {
-        self.payload_max_bytes
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OpPayloadLimit(u64);
+
+impl OpPayloadLimit {
+    pub const NONE: Self = Self(0);
+
+    pub fn bytes(self) -> u64 {
+        self.0
+    }
+}
+
+impl TryFrom<u64> for OpPayloadLimit {
+    type Error = String;
+
+    fn try_from(bytes: u64) -> Result<Self, Self::Error> {
+        if bytes > MAX_OP_PAYLOAD_BYTES {
+            return Err(format!(
+                "the op payload limit is {bytes} bytes, over the protocol's \
+                 {MAX_OP_PAYLOAD_BYTES}: give at most that"
+            ));
+        }
+        Ok(Self(bytes))
     }
 }

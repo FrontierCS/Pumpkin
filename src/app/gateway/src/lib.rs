@@ -1,27 +1,10 @@
-//! The host's end of the sessions that sandboxes open, by [the protocol](schema::sandbox).
+//! The gateway binds each [`Session`] to one sandbox. Its owner decides which
+//! operations to authorize. The gateway checks framing and delivery, discards late
+//! replies and ends the session on protocol errors.
 //!
-//! A [`Session`] opens on a connection that a carrier has bound to one sandbox ([`Session::open`]).
-//! It knows no carrier, and so no provider. One owner drives it: it puts and collects trees, starts
-//! commands, and hears of whatever the sandbox sends, as the [`Arrival`]s that the session's
-//! reader thread hands it. What an op or a model request means is the owner's to decide: the
-//! gateway authorizes nothing, but bounds what they cost the host. The owner answers an op with
-//! [`Session::reply`] or [`Session::refuse`], and a model request with
-//! [`IncomingModelRequest::respond`], which may run on any thread.
-//!
-//! A sandbox, however buggy, can't harm the host through its session: a message that fails to
-//! parse or comes out of turn, more replies than a waiting request takes, and a malformed tree
-//! end the session, which stops the sandbox. A late reply, on a stream whose request has given
-//! up, is dropped. A collected tree is written into a new directory of its own, within
-//! [`Limits`]: a tree that passes them fails only its collect.
-//!
-//! # Deadlines
-//!
-//! Every request waits on the sandbox until its caller's deadline, a time on the session's
-//! [`Clock`], so a slow link makes it wait, never fail. A wait blocks no longer than the clock's
-//! [`Clock::look`] before it reads the clock again. A request whose deadline passes fails with
-//! [`io::ErrorKind::TimedOut`] and ends the session; so does a sandbox that closes its connection,
-//! at once. A request takes an answer already waiting, however late it looks. A frame may also
-//! wait behind another writer's, until that writer's deadline.
+//! Deadlines use the session's [`Clock`]. A waiting request takes an available
+//! reply before checking the deadline. A timeout ends the session. A writer can
+//! also wait behind a frame being sent under another deadline.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufReader};
@@ -37,15 +20,14 @@ use bound::{Bound, Until};
 use carrier::Carried;
 use ended::Ended;
 pub use op::Op;
-pub use process::Process;
 use schema::ir::{AbsolutePath, GpuModel, Mode};
 use schema::sandbox::op::{OpCall, OpReply};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
     Entry, ExitStatus, FromSandbox, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT,
-    MAX_OP_PAYLOAD_BYTES, OpPayloadLimit, RelativePath, Root, ToSandbox, dir_mode, pumpkin_dir,
-    pumpkin_subdirs,
+    MAX_OP_PAYLOAD_BYTES, RelativePath, Root, ToSandbox, dir_mode, pumpkin_dir, pumpkin_subdirs,
 };
+use schema::workflow::OpPayloadLimit;
 use stdx::time::Clock;
 
 mod bound;
@@ -55,23 +37,24 @@ mod open;
 mod process;
 mod trees;
 
-// Tells one session's handles from another's: `kill`, `reply` and `refuse` check it. Every
-// thread that makes a session shares the count.
+/// A command handle belongs to the session that started it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Process {
+    session: u64,
+    stream: u32,
+}
+
+// Stream numbers can repeat on other sessions. Reject handles from those sessions.
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
 
-/// One sandbox's session, driven by its owner, whose requests each take their deadline as a time
-/// on its clock, `C`.
+/// One owner drives a sandbox session. After the session ends, requests fail with
+/// [`io::ErrorKind::ConnectionAborted`] and the reason.
 ///
-/// Once the session has ended, every call fails with `ConnectionAborted` and the reason. It ends
-/// when the sandbox ends it, when the sandbox breaks the protocol, when a call's deadline passes
-/// ([deadlines](crate#deadlines)), and when the owner drops it, which stops the sandbox and
-/// returns once the reader has sent its last arrival, the end. That waits for a collect through
-/// [`Trees`] to take the part the reader holds.
+/// Dropping the session waits for the reader to finish. A collection in progress
+/// must drain the reader's last part through [`Trees`].
 #[derive(Debug)]
 pub struct Session<C> {
     id: u64,
-    // Shared with the reader thread, and with the responses to model requests, which stream from
-    // the threads that serve them while the owner sends requests.
     shared: Arc<Shared>,
     reader: Option<JoinHandle<()>>,
     gpus: Option<Vec<GpuModel>>,
@@ -80,8 +63,7 @@ pub struct Session<C> {
 
 #[derive(Debug)]
 struct Shared {
-    // Every writer writes it and the reader reads it, and it ends the session without waiting for
-    // a writer.
+    // Ending the session must not wait for a blocked writer.
     connection: Carried,
     // Held for a whole frame, so that the frames of different threads don't interleave.
     writer: Mutex<()>,
@@ -92,18 +74,15 @@ struct Shared {
 
 #[derive(Debug)]
 struct Routes {
-    // The requests that wait for the sandbox, by the stream each opened.
     open: BTreeMap<u32, Route>,
     // Requests open streams in order from 1, so every stream from 1 below it has been opened.
     next_stream: u32,
-    // The op in flight: a session has one at most.
     op: Option<u32>,
     models: BTreeSet<u32>,
 }
 
-// Where the frames on a stream go. Each route takes only the replies its variant is for: any other
-// breaks the protocol. A `Start` becomes `Running` once its command has started, and its stream
-// then carries only the command's exit.
+// A command stream changes from Start to Running after the sandbox
+// acknowledges the start. Only an exit can follow on that stream.
 #[derive(Debug)]
 enum Route {
     Reply(SyncSender<Result<(), String>>),
@@ -138,7 +117,6 @@ impl Reply {
     }
 }
 
-/// An entry of a tree to put.
 #[derive(Debug)]
 pub enum Put<'a> {
     Dir(RelativePath, Mode),
@@ -170,19 +148,18 @@ pub struct IncomingOp {
               flight: answer each with `Session::reply`, `Session::refuse` or \
               `IncomingModelRequest::respond`"]
 pub enum Arrival {
-    /// An op that arrived whole, for the owner to answer.
     Op(IncomingOp),
     /// An op whose payload was over the session's limit, for the owner to refuse.
     Refused(RefusedOp),
-    /// A model request that arrived whole, for the owner to answer.
     ModelRequest(IncomingModelRequest),
     /// The exit of the command that [`Session::start`] returned `process` for.
     Exited {
         process: Process,
         status: ExitStatus,
     },
-    /// The session's end, for `reason`.
-    Ended { reason: String },
+    Ended {
+        reason: String,
+    },
 }
 
 /// An op whose payload was over the session's limit, which all arrived and was dropped, in flight
@@ -240,13 +217,8 @@ pub struct ModelRequest {
     pub body: Vec<u8>,
 }
 
-/// The response to a model request, streaming to its client by the deadline, a time on its clock,
-/// `C`, that [`respond`](IncomingModelRequest::respond) gave.
-///
-/// A response that hasn't ended by then ends the session at its next frame, or as it drops.
-/// [`end`](Self::end) ends it whole; [`cut`](Self::cut), or dropping it unended, cuts it short, so
-/// that its client doesn't take it as whole. It can go to another thread, and its sends fail once
-/// the session has ended.
+/// Call [`end`](Self::end) only after a complete response. Dropping the stream
+/// before then signals truncation, just like [`cut`](Self::cut).
 #[derive(Debug)]
 pub struct ModelResponse<C: Clock> {
     responder: Responder,
@@ -332,9 +304,8 @@ impl<C: Clock> Session<C> {
         })
     }
 
-    /// Writes `entries` below `dir` in the sandbox, creating `dir` and its missing parents. Each
-    /// entry's parent must be `dir` or come earlier in `entries`, unless it exists already. Returns
-    /// at the first failure, and whatever was written before it stays.
+    /// Put parents before children in `entries`. If a write fails, entries already
+    /// written stay in the sandbox.
     pub fn put<'a>(
         &mut self,
         dir: &AbsolutePath,
@@ -351,9 +322,8 @@ impl<C: Clock> Session<C> {
             .request(|stream| ToSandbox::Freeze { stream }, self.by(by))
     }
 
-    /// Copies the tree at the sandbox's `path`, a directory's or a file's, into `into`, a new
-    /// directory, within `limits`. Fails if `into` exists or the tree passes a limit; after any
-    /// failure, `into` holds whatever arrived before it.
+    /// Collect `path` into a new directory. Fails if `into` exists. A failed transfer
+    /// leaves the part already received in place.
     pub fn collect(
         &mut self,
         path: &AbsolutePath,
@@ -429,7 +399,6 @@ impl<C: Clock> Session<C> {
     }
 
     fn clear_flight(&self, session: u64, number: u32) {
-        // A lifetime brand tying each op to its session would reshape all of `Session`'s `pub` API.
         if session != self.id {
             unreachable!(
                 "op {number} was answered on a session other than the one it arrived on, though \
@@ -439,6 +408,13 @@ impl<C: Clock> Session<C> {
         // Before the answer, since the sandbox may open the next op as soon as it reads one,
         // which a later clearing would drop.
         lock(&self.shared.routes).op = None;
+    }
+
+    fn by(&self, by: Duration) -> Bound<'_, C> {
+        Bound {
+            clock: &self.clock,
+            by,
+        }
     }
 
     fn answer(&mut self, number: u32, reply: OpReply, by: Duration) -> io::Result<()> {
@@ -607,6 +583,13 @@ impl<C: Clock> ModelResponse<C> {
     /// Ends the response cut short, which its client must not take for a whole one.
     pub fn cut(mut self) -> io::Result<()> {
         self.finish(true)
+    }
+
+    fn by(&self) -> Bound<'_, C> {
+        Bound {
+            clock: &self.clock,
+            by: self.by,
+        }
     }
 
     fn finish(&mut self, cut: bool) -> io::Result<()> {

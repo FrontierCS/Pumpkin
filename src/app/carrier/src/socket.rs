@@ -68,7 +68,7 @@ pub fn dial(path: &Path) -> io::Result<Carried> {
 }
 
 #[derive(Debug)]
-pub(crate) struct SocketListener {
+pub struct SocketListener {
     listener: UnixListener,
     path: PathBuf,
 }
@@ -94,7 +94,7 @@ impl SocketListener {
         Ok(Self { listener, path })
     }
 
-    pub(crate) fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
+    pub fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
         let path = self.path.display();
         self.listener
             .set_nonblocking(true)

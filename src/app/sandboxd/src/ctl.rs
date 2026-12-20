@@ -168,7 +168,7 @@ mod flags {
 
 /// Runs `sandboxctl` with `args`, its arguments after its name: its exit code is the op's
 /// outcome, which its output doesn't change ([`print_line`]).
-pub(crate) fn main(args: Vec<OsString>) -> ExitCode {
+pub fn main(args: Vec<OsString>) -> ExitCode {
     let reply = match flags::Sandboxctl::from_vec(args) {
         Ok(flags) => {
             let text = matches!(

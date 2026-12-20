@@ -177,14 +177,14 @@ impl Error for ParseErrors {}
 
 /// Shows that an error has been reported.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Reported(());
+pub struct Reported(());
 
 #[derive(Default)]
-pub(super) struct Errors(Vec<ParseError>);
+pub struct Errors(Vec<ParseError>);
 
 impl Errors {
     /// Reports that the IR at `at` breaks a rule, which `message` says whole.
-    pub(super) fn report(&mut self, at: JsonPointer, message: impl Into<String>) -> Reported {
+    pub fn report(&mut self, at: JsonPointer, message: impl Into<String>) -> Reported {
         self.add(ParseError {
             at: At {
                 ir: at,
@@ -197,13 +197,13 @@ impl Errors {
         })
     }
 
-    pub(super) fn add(&mut self, error: ParseError) -> Reported {
+    fn add(&mut self, error: ParseError) -> Reported {
         self.0.push(error);
         Reported(())
     }
 
     /// Ends a parse, or a placement: fails with the errors reported, if there are any.
-    pub(super) fn finish<T>(self, parsed: Result<T, Reported>) -> Result<T, ParseErrors> {
+    pub fn finish<T>(self, parsed: Result<T, Reported>) -> Result<T, ParseErrors> {
         match parsed {
             Ok(parsed) if self.0.is_empty() => Ok(parsed),
             Ok(_) | Err(Reported(())) => Err(ParseErrors(self.0)),
@@ -212,7 +212,7 @@ impl Errors {
 
     /// Reports each of a list's `names` that an earlier one repeats. The part that holds the
     /// name at an index, as its `name`, is at `at` of that index.
-    pub(super) fn unique<'n, N: Ord + fmt::Display + 'n>(
+    pub fn unique<'n, N: Ord + fmt::Display + 'n>(
         &mut self,
         names: impl IntoIterator<Item = &'n N>,
         at: impl Fn(usize) -> JsonPointer,

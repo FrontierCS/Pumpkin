@@ -37,7 +37,7 @@ use crate::sys;
 #[derive(Clone, Default)]
 /// The op in flight and the callers' turns, which the threads that carry ops and the session,
 /// which receives their replies, share.
-pub(crate) struct Ops(Arc<Shared>);
+pub struct Ops(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
@@ -82,7 +82,7 @@ enum Unanswered {
 impl Ops {
     /// Serves callers at the control socket, on a thread of its own. Its directory, which must not
     /// exist yet, is made closed to all but the sandbox's user, so that nothing else is there.
-    pub(crate) fn serve(&self, sender: Sender) -> Result<(), String> {
+    pub fn serve(&self, sender: Sender) -> Result<(), String> {
         let socket = Path::new(CONTROL_SOCKET);
         let Some(dir) = socket.parent() else {
             unreachable!(
@@ -128,7 +128,7 @@ impl Ops {
 
     /// Hands the gateway's reply to op `op` to the caller waiting for it. An op that is not in
     /// flight breaks the protocol, and the error ends the session.
-    pub(crate) fn reply(&self, op: u32, reply: OpReply) -> io::Result<()> {
+    pub fn reply(&self, op: u32, reply: OpReply) -> io::Result<()> {
         let in_flight = self.lock().waiting.take_if(|(number, _)| *number == op);
         let Some((_, caller)) = in_flight else {
             return Err(io::Error::new(

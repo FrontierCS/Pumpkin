@@ -55,10 +55,10 @@ fn only_whole_messages_advance_the_next_request() -> io::Result<()> {
     }
     let mut wire = Vec::new();
     send(&mut wire)?;
-    let logged = frame::encode(&json!({"type": "logged"}), LOG)?.len();
+    let logged = test_support::encoded(&json!({"type": "logged"}), LOG)?.len();
     let head = json!({"type": "said", "body_bytes": MILESTONE.len()});
-    let header = logged + frame::encode(&head, &[])?.len();
-    let said = header + frame::encode(&(), MILESTONE.as_bytes())?.len();
+    let header = logged + test_support::encoded(&head, &[])?.len();
+    let said = header + test_support::encoded(&(), MILESTONE.as_bytes())?.len();
     for cut in 0..wire.len() {
         let mut sent = vec![0; cut];
         let error = send(&mut sent.as_mut_slice()).unwrap_err();
@@ -117,20 +117,20 @@ fn a_failed_send_does_not_request_replay() -> io::Result<()> {
 fn refusal_ends_the_stream_but_malformed_frames_fail() -> io::Result<()> {
     let refused = json!({"type": "refused", "message": "missing"});
     let mut client = Client::default();
-    let end = client.read(&frame::encode(&refused, &[])?).unwrap();
+    let end = client.read(&test_support::encoded(&refused, &[])?).unwrap();
     assert!(matches!(end, Err(message) if message == "missing"));
-    let said = frame::encode(&json!({"type": "said", "body_bytes": 1}), &[])?;
+    let said = test_support::encoded(&json!({"type": "said", "body_bytes": 1}), &[])?;
     let part = |bytes: &[u8]| {
         let mut wire = said.clone();
         frame::write(&mut wire, &(), bytes).unwrap();
         wire
     };
     for wire in [
-        frame::encode(&refused, b"x")?,
-        frame::encode(&json!({"type": "jobs"}), &[])?,
-        frame::encode(&json!({"type": "logged"}), &[])?,
-        frame::encode(&json!({"type": "ran", "writer": null}), b"x")?,
-        frame::encode(&json!({"type": "said", "body_bytes": u64::MAX}), &[])?,
+        test_support::encoded(&refused, b"x")?,
+        test_support::encoded(&json!({"type": "jobs"}), &[])?,
+        test_support::encoded(&json!({"type": "logged"}), &[])?,
+        test_support::encoded(&json!({"type": "ran", "writer": null}), b"x")?,
+        test_support::encoded(&json!({"type": "said", "body_bytes": u64::MAX}), &[])?,
         part(&[]),
         part(b"xx"),
         part(&[0xff]),
@@ -152,8 +152,8 @@ fn a_head_has_no_body_and_only_eof_is_a_cut() -> io::Result<()> {
             Err(io::ErrorKind::ConnectionReset.into())
         }
     }
-    let head = frame::encode(&(), &[])?;
-    let extra = frame::encode(&(), b"x")?;
+    let head = test_support::encoded(&(), &[])?;
+    let extra = test_support::encoded(&(), b"x")?;
     assert!(matches!(stream::head(&mut &head[..], "hello"), Ok(())));
     assert!(matches!(
         stream::head::<()>(&mut &head[..1], "hello"),

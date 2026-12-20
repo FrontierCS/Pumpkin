@@ -1,17 +1,14 @@
-//! A request's deadline as a time on its clock, which every wait of a session reads as it goes.
-
 use std::io::{self, Write};
 use std::time::Duration;
 
 use carrier::Carried;
 use stdx::time::{self, Clock};
 
-use crate::{ModelResponse, Session, Shared};
+use crate::Shared;
 
-// The deadline `by`, a time on `clock`.
-pub(crate) struct Bound<'a, C> {
-    pub(crate) clock: &'a C,
-    pub(crate) by: Duration,
+pub struct Bound<'a, C> {
+    pub clock: &'a C,
+    pub by: Duration,
 }
 
 impl<C> Clone for Bound<'_, C> {
@@ -23,40 +20,20 @@ impl<C> Clone for Bound<'_, C> {
 impl<C> Copy for Bound<'_, C> {}
 
 impl<C: Clock> Bound<'_, C> {
-    // The time left, none once it has passed.
-    pub(crate) fn left(self) -> Option<Duration> {
+    pub fn left(self) -> Option<Duration> {
         time::left(self.clock, self.by)
     }
 
-    // How long one wait may block before it reads the clock again: the time left, at most the
-    // clock's look, none once the deadline has passed.
-    pub(crate) fn wait(self) -> Option<Duration> {
+    // Recheck the clock at least as often as the clock requests.
+    pub fn wait(self) -> Option<Duration> {
         let left = self.left()?;
         Some(self.clock.look().map_or(left, |look| left.min(look)))
     }
 }
 
-impl<C> Session<C> {
-    pub(crate) fn by(&self, by: Duration) -> Bound<'_, C> {
-        Bound {
-            clock: &self.clock,
-            by,
-        }
-    }
-}
-
-impl<C: Clock> ModelResponse<C> {
-    pub(crate) fn by(&self) -> Bound<'_, C> {
-        Bound {
-            clock: &self.clock,
-            by: self.by,
-        }
-    }
-}
-
 impl Shared {
     // Ends the session for a request that its deadline passed without an answer.
-    pub(crate) fn unanswered(&self) -> io::Error {
+    pub fn unanswered(&self) -> io::Error {
         self.timed_out(
             "the sandbox didn't answer before the request's deadline: expected its answer while \
              the deadline lasts"
@@ -66,9 +43,9 @@ impl Shared {
 }
 
 // Writes to a connection until `by`, after which every write fails as timed out.
-pub(crate) struct Until<'a, C> {
-    pub(crate) connection: &'a Carried,
-    pub(crate) by: Bound<'a, C>,
+pub struct Until<'a, C> {
+    pub connection: &'a Carried,
+    pub by: Bound<'a, C>,
 }
 
 impl<C: Clock> Write for Until<'_, C> {

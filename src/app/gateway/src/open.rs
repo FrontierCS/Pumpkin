@@ -3,7 +3,8 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use carrier::{Carried, ReadOutcome};
-use schema::sandbox::{Hello, OpPayloadLimit};
+use schema::sandbox::Hello;
+use schema::workflow::OpPayloadLimit;
 use stdx::time::Clock;
 
 use crate::{Arrival, Bound, Session, context};

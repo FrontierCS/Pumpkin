@@ -17,8 +17,7 @@ use std::sync::mpsc::Sender;
 use std::thread::{self, Scope};
 use std::time::Duration;
 
-use carrier::attested::Listener;
-use carrier::tunnel::Dialer;
+use carrier::{Dialer, Listener};
 use decision::{Action, Caller, Core, Event, JobId, LeaseId, OpId, Outcome, Request};
 use gateway::{Arrival, RefusedOp, Trees};
 use placement::{ByProvider, Placed};

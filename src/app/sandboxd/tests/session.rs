@@ -20,9 +20,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use carrier::attested::{GatewayAddress, Listener};
-use carrier::socket::Sockets;
-use carrier::tunnel::{Dialer, Unreached};
+use carrier::{Dialer, GatewayAddress, Listener, Sockets, Unreached};
 use expect_test::{Expect, expect};
 use gateway::{Arrival, Process, Put};
 use schema::frame;

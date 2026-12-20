@@ -18,15 +18,52 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use serde::{Deserialize, Serialize};
 
+/// Defines a string newtype that holds only the values `$check` accepts.
+macro_rules! checked_string {
+    ($(#[$attr:meta])* $name:ident, $check:ident) => {
+        $(#[$attr])*
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(Cow<'static, str>);
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = String;
+
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                $check(&value)?;
+                Ok(Self(Cow::Owned(value)))
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0.into_owned()
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
 pub mod argument;
 mod asset;
-pub(crate) mod container;
+mod container;
 mod final_call;
 mod grant;
 mod job;
 mod label;
 mod session;
-pub(crate) mod values;
+mod values;
 
 pub use argument::{Argument, ArgumentType, ArgumentValue, OutputCall};
 pub use asset::{Asset, AssetFile, AssetFiles, MAX_ASSET_FILES};
@@ -37,11 +74,13 @@ pub use job::JobFunction;
 pub use label::{Label, Root};
 pub use session::{NamedSession, Session};
 pub use values::{
-    AbsolutePath, Argv, AssetPath, CpuFlag, CpuModel, Env, EnvVar, GpuModel, HeaderName, HttpsUrl,
-    Image, JsonPointer, MAX_HEADER_NAME_BYTES, MAX_NAME_BYTES, MAX_URL_BYTES,
-    MAX_WORKFLOW_NAME_BYTES, Mode, ModelName, Models, Name, RolePath, SHA256_HEX_DIGITS,
-    Sha256Digest, WorkflowName,
+    AbsolutePath, Argv, AssetPath, CpuFlag, CpuModel, GpuModel, HeaderName, HttpsUrl, Image,
+    JsonPointer, MAX_HEADER_NAME_BYTES, MAX_NAME_BYTES, MAX_URL_BYTES, MAX_WORKFLOW_NAME_BYTES,
+    Mode, ModelName, Models, Name, RelativePath, RolePath, SHA256_HEX_DIGITS, Sha256Digest,
+    WorkflowName,
 };
+
+pub use crate::env::{Env, EnvVar};
 
 /// A struct that a body is read into, [`Body`] or [`FinalBody`].
 ///

@@ -6,14 +6,14 @@ use stdx::time::Clock;
 
 use crate::{Session, lock};
 
-pub(crate) struct Ended {
+pub struct Ended {
     recorded: OnceLock<(String, Duration)>,
     // The session's clock, which whichever thread records the end reads.
     now: Box<dyn Fn() -> Duration + Send + Sync>,
 }
 
 impl Ended {
-    pub(crate) fn new(clock: impl Clock + Send + Sync + 'static) -> Self {
+    pub fn new(clock: impl Clock + Send + Sync + 'static) -> Self {
         Self {
             recorded: OnceLock::new(),
             now: Box::new(move || clock.now()),
@@ -22,12 +22,12 @@ impl Ended {
 
     /// Records the end for `reason` now, unless an end is recorded already, and returns the reason
     /// recorded.
-    pub(crate) fn record(&self, reason: String) -> &str {
+    pub fn record(&self, reason: String) -> &str {
         let (recorded, _) = self.recorded.get_or_init(|| (reason, (self.now)()));
         recorded
     }
 
-    pub(crate) fn get(&self) -> Option<(&str, Duration)> {
+    pub fn get(&self) -> Option<(&str, Duration)> {
         let (reason, at) = self.recorded.get()?;
         Some((reason, *at))
     }

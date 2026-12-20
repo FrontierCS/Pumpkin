@@ -413,13 +413,13 @@ fn present(
 }
 
 #[derive(Debug)]
-pub(crate) struct Awaiting {
+pub struct Awaiting {
     registry: Arc<Mutex<Registry>>,
     number: u64,
 }
 
 impl Awaiting {
-    pub(crate) fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
+    pub fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
         let stream = loop {
             let awaited = "the sandbox's attestation was admitted";
             wait.unstopped(awaited, "the sandbox to present it")?;

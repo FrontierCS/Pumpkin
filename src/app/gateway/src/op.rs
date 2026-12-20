@@ -23,7 +23,7 @@ pub enum Op {
     Session { grant: Name, op: SessionOp },
 }
 
-pub(crate) fn whole(call: OpCall, payload: Vec<u8>) -> Op {
+pub fn whole(call: OpCall, payload: Vec<u8>) -> Op {
     match call {
         OpCall::Ops => Op::Ops,
         OpCall::Call { grant, arguments } => Op::Call {

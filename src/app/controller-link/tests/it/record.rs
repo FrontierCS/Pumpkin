@@ -149,7 +149,7 @@ impl Destination for Copy {
 /// The frame that ends a copy that came whole.
 fn closing() -> Vec<u8> {
     let copied = json!({"type": "copied", "unread": null, "writer": null});
-    frame::encode(&copied, &[]).unwrap()
+    test_support::encoded(&copied, &[]).unwrap()
 }
 
 /// Copies as `pumpkin` does, asking again after a cut. `respond` answers each request, given
@@ -291,7 +291,7 @@ fn every_cut_of_a_refresh_keeps_the_previous_mutable_files() {
         assert!(matches!(result, Err(Unanswered::Unreached(_))));
         assert_eq!(copy.files, before, "cut after {cut} bytes");
     }
-    for blocked in record::Mutable::ALL.map(record::Mutable::name) {
+    for blocked in ["reaps.jsonl", "outcome.json"] {
         copy.files.clone_from(&before);
         copy.fail_before = Some(blocked);
         let result = record::transfer(&mut copy, &mut || {}, |_| Ok(wire.as_slice()));

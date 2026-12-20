@@ -10,7 +10,7 @@ use schema::sandbox::op::{OpCall, SessionOp};
 /// The op of session `grant` that `op` names, with `args`, the op's arguments, and `timeout`,
 /// given for `run` alone, `seconds`, for `open` alone, and `replace`, for `put` alone. `container`
 /// is given for `run`, `put` and `get` alone.
-pub(super) fn op(
+pub fn op(
     (grant, op): (&str, &str),
     args: &[OsString],
     (timeout, seconds, replace): (Option<&OsStr>, Option<&OsStr>, bool),

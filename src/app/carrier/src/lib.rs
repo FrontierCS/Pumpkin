@@ -10,9 +10,13 @@ use std::time::Duration;
 
 use stdx::Deadline;
 
-pub mod attested;
-pub mod socket;
-pub mod tunnel;
+mod attested;
+mod socket;
+mod tunnel;
+
+pub use attested::{GatewayAddress, Listener, Unattested, dial as dial_attested};
+pub use socket::{Sockets, dial as dial_socket};
+pub use tunnel::{Dialer, Unreached, listen, relay};
 
 const POLL: Duration = Duration::from_millis(10);
 
@@ -28,15 +32,15 @@ enum Socket {
 }
 
 impl Carried {
-    pub(crate) fn unix(stream: UnixStream) -> Self {
+    fn unix(stream: UnixStream) -> Self {
         Self(Socket::Unix(stream))
     }
 
-    pub(crate) fn tcp(stream: TcpStream) -> Self {
+    fn tcp(stream: TcpStream) -> Self {
         Self(Socket::Tcp(stream))
     }
 
-    pub(crate) fn tls(stream: tls::Stream) -> Self {
+    fn tls(stream: tls::Stream) -> Self {
         Self(Socket::Tls(stream))
     }
 
@@ -193,15 +197,15 @@ enum PendingKind {
 }
 
 impl Pending {
-    pub(crate) fn socket(listener: socket::SocketListener) -> Self {
+    fn socket(listener: socket::SocketListener) -> Self {
         Self(PendingKind::Socket(listener))
     }
 
-    pub(crate) fn attested(awaiting: attested::Awaiting) -> Self {
+    fn attested(awaiting: attested::Awaiting) -> Self {
         Self(PendingKind::Attested(awaiting))
     }
 
-    pub(crate) fn tunnel(dialed: tunnel::Dialed) -> Self {
+    fn tunnel(dialed: tunnel::Dialed) -> Self {
         Self(PendingKind::Tunnel(dialed))
     }
 

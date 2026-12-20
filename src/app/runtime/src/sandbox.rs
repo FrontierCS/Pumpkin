@@ -15,9 +15,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, SystemTime};
 
-use carrier::attested::Listener;
-use carrier::socket::Sockets;
-use carrier::tunnel::Dialer;
+use carrier::{Dialer, Listener, Sockets};
 use decision::{JobId, LeaseId};
 use gateway::{Arrival, Session};
 use placement::{ByProvider, Placed};
@@ -28,11 +26,11 @@ use provider::{
 use schema::ir::{Command, GpuModel, Image, JsonPointer, Name};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Launch, OpPayloadLimit, PUMPKIN_BYTES, RelativePath, command_env, command_stderr,
-    command_stdout, pumpkin_dir,
+    Launch, PUMPKIN_BYTES, RelativePath, command_env, command_stderr, command_stdout, pumpkin_dir,
 };
 use schema::workflow::{
-    AgentId, At, ByRole, ContainerId, ParseError, ParseErrors, RoleId, RunnerId, TargetId, Workflow,
+    AgentId, At, ByRole, ContainerId, OpPayloadLimit, ParseError, ParseErrors, RoleId, RunnerId,
+    TargetId, Workflow,
 };
 use serde::{Deserialize, Deserializer, de};
 use stdx::time::Clock as _;

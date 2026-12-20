@@ -7,44 +7,7 @@ use std::{fmt, iter};
 
 use serde::{Deserialize, Serialize};
 
-/// Defines a string newtype that holds only the values `$check` accepts.
-macro_rules! checked_string {
-    ($(#[$attr:meta])* $name:ident, $check:ident) => {
-        $(#[$attr])*
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-        #[serde(try_from = "String", into = "String")]
-        pub struct $name(Cow<'static, str>);
-
-        impl $name {
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl TryFrom<String> for $name {
-            type Error = String;
-
-            fn try_from(value: String) -> Result<Self, Self::Error> {
-                $check(&value)?;
-                Ok(Self(Cow::Owned(value)))
-            }
-        }
-
-        impl From<$name> for String {
-            fn from(value: $name) -> Self {
-                value.0.into_owned()
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-    };
-}
-
-pub(super) use checked_string;
+use crate::{hex, path_holds};
 
 checked_string!(
     /// A name: at most [`MAX_NAME_BYTES`] characters of a-z, 0-9, `_` and `-`, starting with a
@@ -277,30 +240,6 @@ impl From<[u8; 32]> for Sha256Digest {
     }
 }
 
-/// `bytes`, each as two lowercase hexadecimal digits.
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    (bytes.iter())
-        .flat_map(|byte| [byte >> 4, byte & 0xf])
-        .map(|nibble| char::from(DIGITS[usize::from(nibble)]))
-        .collect()
-}
-
-/// The bytes that `digits` writes as [`hex`] does, or none if it doesn't write bytes so.
-pub(crate) fn unhex(digits: &str) -> Option<Vec<u8>> {
-    let value = |digit: u8| match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        _ => None,
-    };
-    let (pairs, []) = digits.as_bytes().as_chunks() else {
-        return None;
-    };
-    (pairs.iter())
-        .map(|&[high, low]| Some((value(high)? << 4) | value(low)?))
-        .collect()
-}
-
 /// Whether `path` is a [`RelativePath`]: one or more `/`-separated components, none of them
 /// empty, `.` or `..`, and no NUL byte.
 const fn is_relative_path(path: &[u8]) -> bool {
@@ -364,30 +303,12 @@ impl AbsolutePath {
         let parent = if parent.is_empty() { "/" } else { parent };
         (!last.0.is_empty()).then(|| (Self(Cow::Owned(parent.to_owned())), last))
     }
-
-    /// Whether `path` is this path or below it.
-    pub(crate) fn holds(&self, path: &str) -> bool {
-        holds(&self.0, path)
-    }
-}
-
-impl AssetPath {
-    /// Whether `path` is this path or below it.
-    pub(crate) fn holds(&self, path: &str) -> bool {
-        holds(&self.0, path)
-    }
 }
 
 impl From<&AssetPath> for AbsolutePath {
     fn from(path: &AssetPath) -> Self {
         Self(path.0.clone())
     }
-}
-
-/// Whether `path` is `dir`, a normalized absolute path, or below it.
-fn holds(dir: &str, path: &str) -> bool {
-    let below = path.strip_prefix(dir.trim_end_matches('/'));
-    below.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 impl RelativePath {
@@ -430,10 +351,13 @@ impl RolePath {
         // Normalized and not `/`, so one `/` comes before its components.
         RelativePath(Cow::Owned(self.0[1..].to_owned()))
     }
+}
 
-    pub(crate) fn is_ancestor_of(&self, path: &str) -> bool {
-        path != self.as_str() && holds(&self.0, path)
-    }
+fn pumpkin_dirs() -> [AbsolutePath; 2] {
+    [
+        crate::sandbox::pumpkin_dir(),
+        const { AbsolutePath::from_static("/.pumpkin") },
+    ]
 }
 
 fn check_role_path(path: &str) -> Result<(), String> {
@@ -441,7 +365,7 @@ fn check_role_path(path: &str) -> Result<(), String> {
     if path == "/" {
         return Err("`/` holds the whole sandbox: name a path below it".to_owned());
     }
-    match (crate::sandbox::pumpkin_dirs().iter()).find(|dir| dir.holds(path)) {
+    match (pumpkin_dirs().iter()).find(|dir| path_holds(dir.as_str(), path)) {
         Some(dir) => Err(format!(
             "`{path}` is in `{dir}`, which holds Pumpkin's own files: name a path outside it"
         )),
@@ -451,19 +375,13 @@ fn check_role_path(path: &str) -> Result<(), String> {
 
 fn check_asset_path(path: &str) -> Result<(), String> {
     check_role_path(path)?;
-    // `runc` refuses a mount below `/proc`, but for a few files that lxcfs emulates:
-    // https://github.com/opencontainers/runc/blob/bc20cb4497af9af01bea4a8044f1678ffca2745c/libcontainer/rootfs_linux.go#L633-L658
-    // The kernel's sysfs makes no directory, so a fresh path below `/sys` has no mount point:
-    // https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/fs/sysfs/mount.c#L101-L102
-    // https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/fs/kernfs/dir.c#L1240-L1241
-    // An asset at an existing path there would hide the kernel's files. The rule refuses a fresh
-    // path below `/dev` too, though one would mount.
+    // An asset must not hide the sandbox's devices or kernel files.
     let refused = [
         ("/dev", "holds the sandbox's devices"),
         ("/proc", "the sandbox's kernel serves"),
         ("/sys", "the sandbox's kernel serves"),
     ];
-    match refused.into_iter().find(|(dir, _)| holds(dir, path)) {
+    match refused.into_iter().find(|(dir, _)| path_holds(dir, path)) {
         Some((dir, what)) => Err(format!(
             "`{path}` is in `{dir}`, which {what}: hold the asset outside it"
         )),
@@ -783,119 +701,6 @@ impl From<Argv> for Vec<String> {
     fn from(argv: Argv) -> Self {
         let Argv { program, args } = argv;
         iter::once(program).chain(args).collect()
-    }
-}
-
-/// An environment entry, written `NAME=value`. The name is a POSIX environment variable name,
-/// and the value holds no NUL byte.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct EnvVar {
-    name: String,
-    value: String,
-}
-
-impl EnvVar {
-    /// `HOME`, set to `home`.
-    pub(crate) fn home(home: &AbsolutePath) -> Self {
-        // `HOME` is a variable's name, and a path holds no NUL byte.
-        Self {
-            name: "HOME".to_owned(),
-            value: home.to_string(),
-        }
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn value(&self) -> &str {
-        &self.value
-    }
-}
-
-impl TryFrom<String> for EnvVar {
-    type Error = String;
-
-    fn try_from(entry: String) -> Result<Self, Self::Error> {
-        let Some((name, value)) = entry.split_once('=') else {
-            return Err(format!(
-                "`{}` is not an environment entry: write `NAME=value`",
-                entry.escape_debug()
-            ));
-        };
-        let mut chars = name.chars();
-        let valid_name = chars
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-            && chars.all(|char| char.is_ascii_alphanumeric() || char == '_');
-        if !valid_name {
-            return Err(format!(
-                "`{}` is not a valid environment variable name: use A-Z, a-z, 0-9 and `_`, \
-                 not starting with a digit",
-                name.escape_debug()
-            ));
-        }
-        if value.contains('\0') {
-            return Err(format!(
-                "the value of `{name}` holds a NUL byte: no value may"
-            ));
-        }
-        Ok(Self {
-            name: name.to_owned(),
-            value: value.to_owned(),
-        })
-    }
-}
-
-impl From<EnvVar> for String {
-    fn from(entry: EnvVar) -> Self {
-        let EnvVar { name, value } = entry;
-        format!("{name}={value}")
-    }
-}
-
-/// Environment entries, each name set once.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<EnvVar>", into = "Vec<EnvVar>")]
-pub struct Env(Vec<EnvVar>);
-
-impl Env {
-    /// This environment, with `default` before its entries unless one of them sets its name.
-    #[must_use]
-    pub(crate) fn with_default(&self, default: EnvVar) -> Self {
-        let set = self.0.iter().any(|entry| entry.name == default.name);
-        let default = (!set).then_some(default);
-        Self(default.into_iter().chain(self.0.iter().cloned()).collect())
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn as_slice(&self) -> &[EnvVar] {
-        &self.0
-    }
-}
-
-impl TryFrom<Vec<EnvVar>> for Env {
-    type Error = String;
-
-    fn try_from(entries: Vec<EnvVar>) -> Result<Self, Self::Error> {
-        let mut names = BTreeSet::new();
-        if let Some(entry) = entries.iter().find(|entry| !names.insert(entry.name())) {
-            return Err(format!(
-                "`{}` is set more than once: set each name once",
-                entry.name()
-            ));
-        }
-        Ok(Self(entries))
-    }
-}
-
-impl From<Env> for Vec<EnvVar> {
-    fn from(env: Env) -> Self {
-        env.0
     }
 }
 

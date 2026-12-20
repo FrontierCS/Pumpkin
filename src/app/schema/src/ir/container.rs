@@ -5,8 +5,6 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::values::checked_string;
-
 checked_string!(
     /// The name of a runner's companion, and its host name within the sandbox.
     ///

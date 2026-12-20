@@ -59,7 +59,7 @@ const FRAMING: [&str; 5] = [
 #[derive(Clone, Default)]
 /// The model requests in flight, which the threads that carry them and the session, which
 /// receives their responses, share.
-pub(crate) struct Model(Arc<Mutex<Flight>>);
+pub struct Model(Arc<Mutex<Flight>>);
 
 #[derive(Default)]
 struct Flight {
@@ -71,7 +71,7 @@ struct Flight {
     waiting: BTreeMap<u32, PartSender<Part>>,
 }
 
-pub(crate) enum Part {
+pub enum Part {
     Head {
         status: u16,
         headers: Vec<(String, String)>,
@@ -105,7 +105,7 @@ impl Model {
     /// Serves clients on the loopback, on a thread of its own. The port is bound before this
     /// returns, so before the session serves its first request, and so before any command can
     /// take it.
-    pub(crate) fn serve(&self, sender: Sender) -> Result<(), String> {
+    pub fn serve(&self, sender: Sender) -> Result<(), String> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, MODEL_PORT))
             .context(format_args!("127.0.0.1:{MODEL_PORT}"))?;
         let model = self.clone();
@@ -132,7 +132,7 @@ impl Model {
     /// Hands a part of the response to request `request` to its client; the end takes the request
     /// out of flight. A part for a request not in flight breaks the protocol, and the error ends
     /// the session.
-    pub(crate) fn part(&self, request: u32, part: Part) -> io::Result<()> {
+    pub fn part(&self, request: u32, part: Part) -> io::Result<()> {
         let mut flight = self.lock();
         let client = match part {
             Part::End { .. } => flight.waiting.remove(&request),

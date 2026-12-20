@@ -5,8 +5,7 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
-use carrier::attested::{GatewayAddress, Listener};
-use carrier::tunnel::Dialer;
+use carrier::{Dialer, GatewayAddress, Listener};
 use containerd_provider::Containerd;
 use controller_host::job;
 use ec2::Ec2;

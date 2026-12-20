@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use super::errors::{Errors, Reported};
 use super::{
-    Agent, AgentId, Capacity, Final, Holder, JobFunction, MAX_RUN_SECONDS, Needs, ParseErrors,
-    RoleId, Runner, RunnerId, Sandbox, Session, Target, TargetId, Workflow,
+    Agent, AgentId, Final, Holder, JobFunction, MAX_RUN_SECONDS, Needs, ParseErrors, RoleId,
+    Runner, RunnerId, Sandbox, Session, Target, TargetId, Workflow,
 };
 use crate::ir::{self, JsonPointer, Name, RolePath};
-use crate::sandbox::{MAX_OP_PAYLOAD_BYTES, MAX_TRANSFER_BYTES};
+use crate::sandbox::op::{LeaseRemaining, OpReply, OpsReply};
+use crate::sandbox::{MAX_OP_PAYLOAD_BYTES, MAX_TRANSFER_BYTES, ToSandbox};
+use crate::{frame, path_holds};
 
 impl Workflow {
     /// Parses `ir`: resolves its names to ids, and reports each rule it breaks
@@ -18,6 +20,50 @@ impl Workflow {
     /// fail to resolve goes unchecked, so fixing these errors may reveal others.
     pub fn parse(ir: &ir::Workflow) -> Result<Self, ParseErrors> {
         Parser::default().workflow(ir)
+    }
+
+    fn check_ops(&self) -> Result<(), ParseErrors> {
+        let mut errors = Errors::default();
+        for (role, sandbox) in self.roles() {
+            let mut ops = self.initial_ops(role);
+            if ops.grants.is_empty() {
+                continue;
+            }
+            // Quotas can only shrink. Use the widest possible time and op number
+            // so a later reply still fits after framing and JSON escaping.
+            ops.remaining_seconds = u64::MAX;
+            let message = ToSandbox::OpReply {
+                op: u32::MAX,
+                reply: OpReply::Ops(ops),
+            };
+            if let Err(error) = frame::write(&mut std::io::sink(), &message, &[]) {
+                errors.report(sandbox.at.clone(), format!("the role's ops reply cannot be sent: {error}: shorten its public grant interface"));
+            }
+        }
+        errors.finish(Ok(()))
+    }
+
+    fn initial_ops(&self, role: RoleId) -> OpsReply {
+        self.ops(role, self.work_deadline().as_secs(), |_, grant| {
+            LeaseRemaining {
+                instances: grant.instances.get(),
+                instance_seconds: grant.instance_seconds.get(),
+                cumulative_seconds: grant.cumulative_seconds.map(NonZeroU64::get),
+                commands: grant.commands.map(NonZeroU64::get),
+            }
+        })
+    }
+}
+
+impl ir::AssetPath {
+    fn holds(&self, path: &str) -> bool {
+        path_holds(self.as_str(), path)
+    }
+}
+
+impl RolePath {
+    fn is_ancestor_of(&self, path: &str) -> bool {
+        path != self.as_str() && path_holds(self.as_str(), path)
     }
 }
 
@@ -75,7 +121,7 @@ impl<'ir> Parser<'ir> {
         let (final_call, sessions) = self
             .errors
             .finish(final_call.and_then(|call| Ok((call, sessions?))))?;
-        let capacity = Capacity::of(
+        let capacity = super::capacity::for_workflow(
             &roles,
             agents.iter().map(|declared| declared.agent.id),
             &self.targets,

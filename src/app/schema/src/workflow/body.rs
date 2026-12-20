@@ -6,8 +6,11 @@ use std::num::NonZeroU64;
 use serde::Serialize;
 
 use crate::ir::{AbsolutePath, Argv, Container, Name};
+use crate::sandbox::RESULT_MAX_BYTES;
 use crate::sandbox::op::RunnerOutput;
-use crate::sandbox::{RESULT_MAX_BYTES, RESULT_MAX_DEPTH};
+
+// Leave room under serde_json's recursion limit for the log entry enclosing the return.
+const RESULT_MAX_DEPTH: usize = 127 - 7;
 
 /// Check the returned dict as it will appear in a reply, before copying its contents.
 /// `depth` counts nested arrays and objects, including the dict itself.

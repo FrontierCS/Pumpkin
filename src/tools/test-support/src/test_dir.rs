@@ -53,7 +53,7 @@ impl TestDir {
     clippy::disallowed_methods,
     reason = "it is the scratch in the system's temporary directory that the ban leads to"
 )]
-pub(crate) fn checkout_root() -> PathBuf {
+pub fn checkout_root() -> PathBuf {
     let root = env::temp_dir().join(short_hash(env!("CARGO_MANIFEST_DIR"), 5));
     // Any local user can know its name and make it first, so it must be private, as tmux's
     // socket directory must.
