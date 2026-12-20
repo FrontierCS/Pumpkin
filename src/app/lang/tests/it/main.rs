@@ -4197,9 +4197,16 @@ X = image("Dockerfile", context = "//images")"#,
     check(
         r#"X = image("Dockerfile", context = "//images", mount = {"shared": "//"})"#,
         &expect![[r#"
-            text.star:1:66: `//` names no directory below the root: write `.` for the entry file's directory, a path below it, or `//` and a path below the root, each in `/`-separated components of ASCII letters, digits, `.`, `_` and `-`, none of them empty, `.` or `..`
+            text.star:1:66: `//` names the root, which can't be a context or a mount: name a directory below it
                 1 | X = image("Dockerfile", context = "//images", mount = {"shared": "//"})
                   |                                                                  ^^^^"#]],
+    );
+    check(
+        r#"X = image("Dockerfile", context = ".")"#,
+        &expect![[r#"
+            text.star:1:35: `.` names the root, which can't be a context or a mount: name a directory below it
+                1 | X = image("Dockerfile", context = ".")
+                  |                                   ^^^"#]],
     );
     check(
         r#"X = image("Dockerfile", context = "//images", mount = {1: "//shared"})"#,

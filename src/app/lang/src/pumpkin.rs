@@ -570,6 +570,13 @@ fn directory(package: &str, text: &str, at: Span) -> Result<Label, Fault> {
         (_, None) if package.is_empty() => String::from(text),
         (_, None) => format!("{package}/{text}"),
     };
+    if text == "//" || (text == "." && package.is_empty()) {
+        let message = format!(
+            "`{}` names the root, which can't be a context or a mount: name a directory below it",
+            escape(text)
+        );
+        return Err(Fault::new(at, message));
+    }
     Label::parse(&format!("//{below}")).map_err(|_| {
         let message = format!(
             "`{}` names no directory below the root: write `.` for the entry file's directory, a \
