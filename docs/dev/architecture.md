@@ -135,4 +135,4 @@ Errors follow the [error conventions](style.md#errors-and-assertions). Input che
 
 ### Testing
 
-`cargo xtask ci` reaches no containerd daemon, BuildKit daemon, or cloud, so it tests the core, gateway, route, and runtime with local processes, loopback sockets, fake clocks, and a stand-in provider. It uses the network only to fetch pinned crates and tools on first use. `cargo xtask install-tools` fetches the tools in advance. `cargo xtask live` runs the checks that need containerd and BuildKit.
+`cargo xtask ci`, with or without `--full`, reaches no containerd daemon, BuildKit daemon, or cloud, so it tests the core, gateway, route, and runtime with local processes, loopback sockets, fake clocks, and a stand-in provider. It uses the network only to fetch pinned crates and tools on first use. `cargo xtask install-tools` fetches the tools in advance. `cargo xtask live` runs the checks that need containerd and BuildKit.
