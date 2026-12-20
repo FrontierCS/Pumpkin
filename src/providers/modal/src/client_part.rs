@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt::Display;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -28,13 +27,6 @@ pub struct ClientPart {
 const GIVEN: [&str; 4] = ["profile", "classes", "config", "dials_from"];
 
 impl ClientPart {
-    pub fn beside_address(controller: &impl Display) -> Result<(), String> {
-        Err(format!(
-            "`[controllers.{controller}]` names `modal` beside `address`, but a Modal provider needs \
-             a controller that deploy/aws made: remove `[controllers.{controller}.modal]`"
-        ))
-    }
-
     pub fn credentials(&self, instead: &str) -> Result<Option<Vec<u8>>, String> {
         let path = workspace::home(instead)?.join(".modal.toml");
         if !path.try_exists().context(path.display())? {

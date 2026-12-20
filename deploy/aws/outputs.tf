@@ -4,8 +4,8 @@ output "settings_parameter_arn" {
 }
 
 output "client_config" {
-  description = "The `[controllers.<name>]` table of each member's machine's `pumpkin.toml`, beside its `[upstreams]`."
-  value       = "[controllers.${var.name}]\nregion = ${jsonencode(local.region)}\n"
+  description = "The `[controllers.<name>.aws]` table of each member's machine's `pumpkin.toml`, beside its `[upstreams]`."
+  value       = "[controllers.${var.name}.aws]\nregion = ${jsonencode(local.region)}\n"
 }
 
 resource "aws_iam_policy" "client" {

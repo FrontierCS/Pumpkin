@@ -53,7 +53,7 @@ The administrator needs Terraform 1.15.9 or later. Keep the team's root in its o
 1. Copy the [minimal team root](examples/team/main.tf). Use the release URL shown beside `source` and substitute your tag. Set the provider region, team name, VPC, public subnet, and `modal_workspaces` (workspace IDs or `[]`). Replace the example `classes` with the classes of EC2 sandbox your tasks need, under names of your choosing. See [module inputs](variables.tf).
 2. In `terraform.tfvars`, set `pumpkin_release` to the complete line of that release's `pumpkinversion` asset, as a string: `pumpkin_release = "<tag> <commit> <sha256>"`. This pins the controller installation.
 3. Replace the example `members` with each member's public keys, including yours. `members = {}` admits nobody. A machine makes its key, `~/.config/pumpkin/ssh/key.pub`, on its first command that names a controller, before it looks the controller up. So members can send their keys before the first apply.
-4. Clients in the VPC reach port 22 at the controller's private address. Set `ssh_from` to external clients' address blocks, or `[]` for VPC-only access. External clients set `ssh_interface = "public_ip"` in `[controllers.<name>]`.
+4. Clients in the VPC reach port 22 at the controller's private address. Set `ssh_from` to external clients' address blocks, or `[]` for VPC-only access. External clients set `ssh_interface = "public_ip"` in `[controllers.<name>.aws]`.
 5. Expose the [outputs](#what-the-outputs-feed) you need, following the root's `client_config` example.
 
 In the team's root, set `team` to its configured name. For an existing deployment, follow the [cutover](#cutover) before applying. The commands use `bucket` and `state_region` from [Once per account](#once-per-account), so set those again in a new shell:
@@ -69,7 +69,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 ### What the outputs feed
 
-- `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's configuration. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.modal]`, as [Configuration](../../docs/configuration.md) explains.
+- `terraform output -raw client_config` prints the `[controllers.<name>.aws]` table for each member's configuration. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.aws.modal]`, as [Configuration](../../docs/configuration.md) explains.
 - `terraform output -raw client_policy_arn` names the IAM policy a member's machine needs. Attach it through the team's root, or set `role` to the machine's IAM role name and run `aws iam attach-role-policy --role-name "$role" --policy-arn "$(terraform output -raw client_policy_arn)"`. For an IAM user, use `attach-user-policy` with `--user-name`. See [the client policy](policies/client.json.tftpl).
 - `terraform output -raw modal_secret_command` prints the `modal secret create` command each Modal workspace runs once so Modal can pull role images from ECR.
 
@@ -104,7 +104,7 @@ The settings carry an `envelope` version, `M.m`. This module writes `2.0`. A job
 
 ### Changes
 
-Changing an EC2 class or its AMI creates a launch template version for later jobs. A replaced AMI and its snapshots stay billable until you deregister it as in [Teardown](#teardown). The controller's IAM policy allows only the current instance types, so [drain](#cutover) before changing a class's instance type. To change a Modal class or profile, edit `[controllers.<name>.modal]` on the client. The next job uses it.
+Changing an EC2 class or its AMI creates a launch template version for later jobs. A replaced AMI and its snapshots stay billable until you deregister it as in [Teardown](#teardown). The controller's IAM policy allows only the current instance types, so [drain](#cutover) before changing a class's instance type. To change a Modal class or profile, edit `[controllers.<name>.aws.modal]` on the client. The next job uses it.
 
 ### Cutover
 

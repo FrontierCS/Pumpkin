@@ -137,19 +137,17 @@ pub(crate) struct Reached {
 
 impl Reached {
     pub(crate) fn reach(client: &config::Client) -> Result<Self, String> {
-        let config::Controller {
-            name,
-            find,
-            parts: _,
-        } = &client.controller;
+        let config::Controller { name, find } = &client.controller;
         let alias = match find {
             Find::Ec2 {
                 region,
                 interface: Interface::PrivateIp,
+                ..
             } => format!("{name}.{}", region.as_str()),
             Find::Ec2 {
                 region,
                 interface: Interface::PublicIp,
+                ..
             } => format!("{name}.{}.public_ip", region.as_str()),
             Find::Address(address) => format!("[{}]:{}", address.host(), address.port()),
         };
@@ -180,7 +178,9 @@ impl Reached {
 
     fn locate(&self) -> Result<Located, String> {
         match &self.find {
-            Find::Ec2 { region, interface } => client::find(region, &self.name, *interface)
+            Find::Ec2 {
+                region, interface, ..
+            } => client::find(region, &self.name, *interface)
                 .map(|client::Found { instance, address }| Located::Ec2 { instance, address }),
             Find::Address(address) => Ok(Located::Address(address.clone())),
         }

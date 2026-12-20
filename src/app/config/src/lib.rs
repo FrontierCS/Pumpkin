@@ -18,7 +18,7 @@ use schema::workflow::{ByRole, Workflow};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use stdx::Context;
 pub use unknown::remove_unknown;
-use unknown::{known, tables};
+use unknown::{refused, tables};
 
 pub enum Execution {
     Local {
@@ -72,14 +72,13 @@ struct Tables {
     /// reaches the one upstream that serves every model it allows.
     #[serde(default)]
     upstreams: Upstreams,
-    /// The person's controllers, which deploy/aws or deploy/containerd makes, by name.
+    /// The person's controllers, by name, each under the key of how the client finds it.
     controllers: Option<BTreeMap<controller::Name, ControllerTable>>,
 }
 
 pub struct Controller {
     pub name: controller::Name,
     pub find: Find,
-    pub parts: ClientParts,
 }
 
 #[derive(Clone)]
@@ -87,6 +86,7 @@ pub enum Find {
     Ec2 {
         region: aws::Region,
         interface: Interface,
+        parts: ClientParts,
     },
     Address(controller::Address),
 }
@@ -112,64 +112,59 @@ impl Interface {
     }
 }
 
-/// A controller of the person's: one that deploy/aws made, by its `region`, or one elsewhere, by
-/// its `address`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ControllerTable {
-    /// The AWS region that deploy/aws was applied in. The client finds the controller there by its
-    /// tag with AWS CLI v2, starts it if it is stopped, and reaches it at the address that
-    /// `ssh_interface` names.
-    region: Option<aws::Region>,
-    /// Instead of `region`, the address of the sshd of a controller elsewhere, such as the port
-    /// that deploy/containerd publishes. The client never starts it.
-    address: Option<controller::Address>,
-    /// With `region`: which address the client reaches the controller's sshd at, as each command
-    /// reads it from EC2.
+#[serde(rename_all = "lowercase")]
+enum ControllerTable {
+    /// One that deploy/aws made: the client finds it by its tag, starts it if it's stopped, and
+    /// reaches it at the address `ssh_interface` names.
+    Aws(AwsController),
+    /// One elsewhere, which the client never starts.
+    Ssh(SshController),
+}
+
+#[derive(Deserialize)]
+#[serde(expecting = "a table of the controller's `region`, and its `ssh_interface` and `modal`")]
+struct AwsController {
+    /// The AWS region that deploy/aws was applied in.
+    region: aws::Region,
+    /// Which of the instance's addresses the client reaches sshd at.
     #[serde(default)]
     ssh_interface: Interface,
-    /// With `region`: the Modal provider that the controller's runs may place roles on, whose
-    /// other settings the controller gives. Only deploy/aws gives a controller Modal providers.
+    /// The Modal provider that the controller's runs may place roles on, whose other settings the
+    /// controller gives.
     modal: Option<modal::ClientPart>,
 }
 
+#[derive(Deserialize)]
+#[serde(expecting = "a table of the controller's `address`")]
+struct SshController {
+    /// The address of its sshd.
+    address: controller::Address,
+}
+
 impl Controller {
-    fn of(name: controller::Name, table: ControllerTable) -> Result<Self, String> {
-        let ControllerTable {
-            region,
-            address,
-            ssh_interface,
-            modal,
-        } = table;
-        let named = ssh_interface != Interface::default();
-        let find = match (region, address, named) {
-            (Some(region), None, _) => Find::Ec2 {
+    fn parts(&self) -> &ClientParts {
+        static NONE: ClientParts = ClientParts { modal: None };
+        match &self.find {
+            Find::Ec2 { parts, .. } => parts,
+            Find::Address(_) => &NONE,
+        }
+    }
+
+    fn of(name: controller::Name, table: ControllerTable) -> Self {
+        let find = match table {
+            ControllerTable::Aws(AwsController {
+                region,
+                ssh_interface,
+                modal,
+            }) => Find::Ec2 {
                 region,
                 interface: ssh_interface,
+                parts: ClientParts { modal },
             },
-            (None, Some(address), false) => Find::Address(address),
-            (None, Some(_), true) => {
-                return Err(format!(
-                    "`[controllers.{name}]` names `ssh_interface` beside `address`, but only a \
-                     controller that deploy/aws made has addresses to choose from: remove \
-                     `ssh_interface`"
-                ));
-            }
-            (Some(_), Some(_), _) | (None, None, _) => {
-                return Err(format!(
-                    "`[controllers.{name}]` names both or neither of `region` and `address`: name \
-                     the `region` of a controller that deploy/aws made, or the `address` of one \
-                     elsewhere"
-                ));
-            }
+            ControllerTable::Ssh(SshController { address }) => Find::Address(address),
         };
-        let parts = ClientParts { modal };
-        if let Find::Address(_) = &find {
-            for kind in parts.kinds() {
-                kind.beside_address(&name)?;
-            }
-        }
-        Ok(Self { name, find, parts })
+        Self { name, find }
     }
 }
 
@@ -766,20 +761,27 @@ fn chosen(
 }
 
 fn target(path: &Path, text: &str) -> Result<Target, String> {
-    let shown = |error: toml::de::Error| error.to_string().trim_end().to_owned();
-    let parsed = toml::Deserializer::parse(text).and_then(tables);
-    let (
-        Tables {
-            buildkit,
-            registries,
-            providers,
-            gateway,
-            mut upstreams,
-            controllers,
-        },
-        unknown,
-    ) = parsed.map_err(shown).context(path.display())?;
-    known(path, text, &unknown)?;
+    let shown = |mut error: toml::de::Error| {
+        error.set_input(Some(text));
+        error.to_string().trim_end().to_owned()
+    };
+    let document = toml::de::DeTable::parse(text).map_err(shown);
+    let document = document.context(path.display())?;
+    let parsed = tables(toml::Deserializer::from(document.clone()));
+    let Tables {
+        buildkit,
+        registries,
+        providers,
+        gateway,
+        mut upstreams,
+        controllers,
+    } = match parsed {
+        Ok((tables, unknown)) if unknown.is_empty() => tables,
+        parsed => {
+            let parsed = parsed.map(|(_, unknown)| unknown).map_err(shown);
+            return Err(refused(path, document, parsed));
+        }
+    };
     unique(&upstreams).context(path.display())?;
     let dir = path.parent().unwrap_or(Path::new(""));
     for upstream in upstreams.0.values_mut() {
@@ -814,14 +816,14 @@ fn execution_of(
 ) -> Result<Execution, String> {
     let Some(buildkit) = buildkit else {
         return Err(format!(
-            "{}: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as {} says",
+            "{}: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>.<kind>]`, as {} says",
             path.display(),
             reference()
         ));
     };
     let Some(providers) = providers else {
         return Err(format!(
-            "{}: `[providers.<name>.<kind>]` is missing: name it, or `[controllers.<name>]`, as \
+            "{}: `[providers.<name>.<kind>]` is missing: name it, or `[controllers.<name>.<kind>]`, as \
              {} says",
             path.display(),
             reference()
@@ -851,16 +853,15 @@ fn controllers_target(
     }
     if controllers.is_empty() {
         return Err(format!(
-            "{}: `[controllers]` names no controller: name each in `[controllers.<name>]`, as {} \
+            "{}: `[controllers]` names no controller: name each in `[controllers.<name>.<kind>]`, as {} \
              says",
             path.display(),
             reference()
         ));
     }
     let controllers = (controllers.into_iter())
-        .map(|(name, table)| Ok((name.clone(), Controller::of(name, table)?)))
-        .collect::<Result<_, String>>()
-        .context(path.display())?;
+        .map(|(name, table)| (name.clone(), Controller::of(name, table)))
+        .collect();
     Ok(Target::Controllers(Controllers {
         by_name: controllers,
         upstreams,
@@ -895,13 +896,13 @@ impl Client {
         let sent = Sent {
             controller,
             upstreams,
-            parts: self.controller.parts.clone(),
+            parts: self.controller.parts().clone(),
         };
         (sent, keys)
     }
 
     pub fn credentials(&self) -> Result<BTreeMap<ClientPartKind, Vec<u8>>, String> {
-        self.controller.parts.credentials(&self.controller.name)
+        self.controller.parts().credentials(&self.controller.name)
     }
 }
 

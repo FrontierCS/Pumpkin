@@ -54,7 +54,7 @@ impl ClientParts {
         let mut credentials = BTreeMap::new();
         for part in self.parts() {
             let kind = part.kind();
-            let instead = format!("remove `[controllers.{controller}.{}]`", kind.name());
+            let instead = format!("remove `[controllers.{controller}.aws.{}]`", kind.name());
             let read = match part {
                 Part::Modal(part) => part.credentials(&instead)?,
             };
@@ -103,14 +103,6 @@ impl Part<'_> {
     fn kind(&self) -> ClientPartKind {
         match self {
             Self::Modal(_) => ClientPartKind::Modal,
-        }
-    }
-}
-
-impl ClientPartKind {
-    pub(crate) fn beside_address(self, controller: &controller::Name) -> Result<(), String> {
-        match self {
-            Self::Modal => modal::ClientPart::beside_address(controller),
         }
     }
 }

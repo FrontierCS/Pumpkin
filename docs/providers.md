@@ -77,7 +77,7 @@ The client runs `ssh`, `ssh-keygen`, `git` and, for a controller by its `region`
 With each job, the client sends these credentials and settings, and nothing else of its configuration:
 
 - its `[upstreams]` tables and each upstream's key file;
-- its `[controllers.<name>.modal]` table, if it has one, and with it the section of Modal's configuration file, `~/.modal.toml`, of the profile that the table names.
+- its `[controllers.<name>.aws.modal]` table, if it has one, and with it the section of Modal's configuration file, `~/.modal.toml`, of the profile that the table names.
 
 The controller writes them to a directory of the job that is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`. `cancel` and `reap` send the same section of the Modal file, which the controller keeps in memory for that request only.
 

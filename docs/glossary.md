@@ -36,7 +36,7 @@ A [provider](#provider)'s [sandbox](#sandbox) offering with specified resources,
 
 ### Client
 
-A [machine](#machine) that sends [runs](#run) and commands over SSH to a [controller](#controller) described in its `[controllers.<name>]` configuration. **Not** for what sends a [model request](#model-request) inside a sandbox, which is the caller.
+A [machine](#machine) that sends [runs](#run) and commands over SSH to a [controller](#controller) described in its `[controllers.<name>.<kind>]` configuration. **Not** for what sends a [model request](#model-request) inside a sandbox, which is the caller.
 
 ### Companion
 

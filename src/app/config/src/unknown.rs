@@ -1,8 +1,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use serde::Deserializer;
-use stdx::Context;
+use serde::{Deserialize as _, Deserializer};
+use toml::Spanned;
+use toml::de::DeTable;
 
 use super::Tables;
 
@@ -12,36 +13,38 @@ pub(super) enum Step {
     Variant,
 }
 
-pub(super) fn known(path: &Path, text: &str, unknown: &[Vec<Step>]) -> Result<(), String> {
-    if unknown.is_empty() {
-        return Ok(());
+pub(super) fn refused(
+    path: &Path,
+    document: Spanned<DeTable<'_>>,
+    parsed: Result<Vec<Vec<Step>>, String>,
+) -> String {
+    let Ok(tables) = toml::Table::deserialize(toml::Deserializer::from(document)) else {
+        unreachable!("a parsed TOML document is a table")
+    };
+    let path = path.display();
+    if let Some(moved) = moved(&tables) {
+        return format!("{path}: {moved}");
     }
-    let document = toml::from_str(text).map_err(|error| error.to_string().trim_end().to_owned());
-    let mut document = document.context(path.display())?;
-    if let toml::Value::Table(tables) = &document {
-        if let Some(single) = tables.get("controller") {
-            return Err(format!("{}: {}", path.display(), single_controller(single)));
-        }
-        if let Some(moved) = containerd_moved(tables) {
-            return Err(format!("{}: {moved}", path.display()));
-        }
-    }
-    let names = removed(&mut document, unknown);
+    let unknown = match parsed {
+        Ok(unknown) => unknown,
+        Err(error) => return format!("{path}: {error}"),
+    };
+    let names = removed(&mut toml::Value::Table(tables), &unknown);
     let them = if names.len() == 1 { "it" } else { "them" };
-    Err(format!(
-        "{}: no table of a configuration takes {}: remove {them}, as {} says what each table takes",
-        path.display(),
+    format!(
+        "{path}: no table of a configuration takes {}: remove {them}, as {} says what each table \
+         takes",
         names.join(", "),
         super::reference()
-    ))
+    )
 }
 
 pub fn remove_unknown(tables: &mut toml::Table) -> Result<Vec<String>, String> {
-    let shown = |error: toml::de::Error| error.to_string().trim_end().replace('\n', " ");
-    let (_, unknown) = self::tables(tables.clone()).map_err(shown)?;
-    if let Some(moved) = containerd_moved(tables) {
+    if let Some(moved) = moved(tables) {
         return Err(moved);
     }
+    let shown = |error: toml::de::Error| error.to_string().trim_end().replace('\n', " ");
+    let (_, unknown) = self::tables(tables.clone()).map_err(shown)?;
     let mut document = toml::Value::Table(std::mem::take(tables));
     let names = removed(&mut document, &unknown);
     let toml::Value::Table(document) = document else {
@@ -51,15 +54,102 @@ pub fn remove_unknown(tables: &mut toml::Table) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-fn single_controller(single: &toml::Value) -> String {
+fn moved(tables: &toml::Table) -> Option<String> {
+    let moves = [
+        single_controller(tables),
+        containerd_moved(tables),
+        controllers_moved(tables),
+    ];
+    let moves: Vec<String> = moves.into_iter().flatten().collect();
+    (!moves.is_empty()).then(|| moves.join("; "))
+}
+
+fn single_controller(tables: &toml::Table) -> Option<String> {
+    let single = tables.get("controller")?;
     let name = single.get("name").and_then(toml::Value::as_str);
     let name = name.filter(|name| super::controller::Name::try_from((*name).to_owned()).is_ok());
     let name = name.unwrap_or("<name>");
-    format!(
-        "a configuration names each controller in `[controllers.<name>]`, not `[controller]`: \
-         rename `[controller]` to `[controllers.{name}]`, `[controller.modal]` to \
-         `[controllers.{name}.modal]` and so on, and remove `name`"
-    )
+    let kind = single.as_table().map_or("<kind>", kind_of);
+    Some(format!(
+        "a configuration names each controller in `[controllers.<name>.<kind>]`, not \
+         `[controller]`: rename `[controller]` to `[controllers.{name}.{kind}]`, \
+         `[controller.modal]` to `[controllers.{name}.{kind}.modal]` and so on, and remove `name`"
+    ))
+}
+
+const AWS_KEYS: [&str; 3] = ["region", "ssh_interface", "modal"];
+
+fn kind_of(table: &toml::Table) -> &'static str {
+    let aws = AWS_KEYS.iter().any(|key| table.contains_key(*key));
+    match (aws, table.contains_key("address")) {
+        (true, false) => "aws",
+        (false, true) => "ssh",
+        _ => "<kind>",
+    }
+}
+
+fn controllers_moved(tables: &toml::Table) -> Option<String> {
+    let mut refusals = Vec::new();
+    for (name, table) in entries(tables.get("controllers")) {
+        let Some(table) = table.as_table() else {
+            continue;
+        };
+        let at = format!("`[controllers.{name}]`");
+        let moved = |kind: &str, key: &&str| match &table[*key] {
+            toml::Value::Table(_) => {
+                format!("`[controllers.{name}.{key}]` to `[controllers.{name}.{kind}.{key}]`")
+            }
+            _ => format!("`{key}` to `[controllers.{name}.{kind}]`"),
+        };
+        let aws: Vec<&str> = (AWS_KEYS.into_iter())
+            .filter(|key| table.contains_key(*key))
+            .collect();
+        let address = table.contains_key("address");
+        let kinds = ["aws", "ssh"].map(|kind| table.contains_key(kind));
+        let refusal = match (aws.as_slice(), address, kinds) {
+            ([], false, [true, false] | [false, true]) => continue,
+            ([], false, [false, false]) => format!(
+                "{at} names no kind: name `[controllers.{name}.aws]` for a controller that \
+                 deploy/aws made, or `[controllers.{name}.ssh]` for one elsewhere"
+            ),
+            ([], false, [true, true]) => format!(
+                "{at} names both `aws` and `ssh`: keep the one of how the client finds the \
+                 controller"
+            ),
+            ([], true, _) => format!(
+                "{at} takes its keys under the key of how the client finds the controller: move {}",
+                moved("ssh", &"address")
+            ),
+            (aws, false, _) => {
+                let each: Vec<String> = aws.iter().map(|key| moved("aws", key)).collect();
+                format!(
+                    "{at} takes its keys under the key of how the client finds the controller: \
+                     move {}",
+                    each.join(", ")
+                )
+            }
+            (aws, true, _) => {
+                let aws: Vec<String> = (aws.iter())
+                    .map(|key| match &table[*key] {
+                        toml::Value::Table(_) => format!("`[controllers.{name}.{key}]`"),
+                        _ => format!("`{key}`"),
+                    })
+                    .collect();
+                format!(
+                    "{at} names `address`, of a controller elsewhere, beside {}, of one that \
+                     deploy/aws made: keep the keys of one kind, under \
+                     `[controllers.{name}.ssh]` or `[controllers.{name}.aws]`",
+                    aws.join(" and ")
+                )
+            }
+        };
+        refusals.push(refusal);
+    }
+    (!refusals.is_empty()).then(|| refusals.join("; "))
+}
+
+fn entries(value: Option<&toml::Value>) -> impl Iterator<Item = (&String, &toml::Value)> {
+    value.and_then(toml::Value::as_table).into_iter().flatten()
 }
 
 fn containerd_moved(tables: &toml::Table) -> Option<String> {

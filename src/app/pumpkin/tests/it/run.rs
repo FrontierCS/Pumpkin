@@ -628,7 +628,7 @@ fn configurations() {
             pumpkin: the configuration missing.toml can't be read (No such file or directory (os error 2)): write one there, as docs/configuration.md says, or name another file with `--config`
             $ pumpkin run workflow/task.star --runs runs --config undocked.toml
             exit status: Some(1)
-            pumpkin: undocked.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as docs/configuration.md says
+            pumpkin: undocked.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>.<kind>]`, as docs/configuration.md says
             $ pumpkin run workflow/task.star --runs runs --config nameless.toml
             exit status: Some(1)
             pumpkin: nameless.toml: `[providers.local.containerd] namespace`: the containerd namespace is empty: name a non-empty namespace
@@ -1939,7 +1939,7 @@ private = "172.31.0.10:7433"
     );
     scratch.write(
         "bk-controllers.toml",
-        "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n[controllers.team]\naddress = \"127.0.0.1:2222\"\n",
+        "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n[controllers.team.ssh]\naddress = \"127.0.0.1:2222\"\n",
     );
     scratch.write(
         "bk-bad-host.toml",
@@ -1987,10 +1987,10 @@ private = "172.31.0.10:7433"
         &expect![[r#"
             $ pumpkin check task/task.star --config cd-no-bk.toml
             exit status: Some(1)
-            pumpkin: cd-no-bk.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as docs/configuration.md says
+            pumpkin: cd-no-bk.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>.<kind>]`, as docs/configuration.md says
             $ pumpkin check task/task.star --config neither.toml
             exit status: Some(1)
-            pumpkin: neither.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as docs/configuration.md says
+            pumpkin: neither.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>.<kind>]`, as docs/configuration.md says
             $ pumpkin check task/task.star --config cd-ec2.toml
             exit status: Some(1)
             pumpkin: cd-ec2.toml: provider `local` is of kind `containerd`, beside `aws`: a machine runs its roles either locally on one `containerd` provider or on remote providers (`ec2` and `modal`), so keep `local` alone, or remove it

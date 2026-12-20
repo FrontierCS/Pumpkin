@@ -6,7 +6,7 @@ A configuration takes one of three forms, and each may add `[upstreams.<name>]`:
 
 - For local runs, `[buildkit]` with one provider, of kind `containerd`, alone, and no `[registries]`. To use local and remote providers on one machine, keep a file for each and choose with `--config`.
 - For remote providers, `[buildkit]` with `[registries.<name>]`, providers of kinds `ec2` and `modal`, and `[gateway]` for `ec2`.
-- For a controller's runs, `[controllers.<name>]`.
+- For a controller's runs, `[controllers.<name>.<kind>]`.
 
 ## Examples
 
@@ -73,20 +73,20 @@ usd_per_mtok = { input = 1.25, cached = 0.125, cache_write = 1.5625, output = 10
 A machine whose runs go to the person's controllers, one with Modal:
 
 ```toml
-[controllers.alice]
+[controllers.alice.aws]
 region = "us-west-1"
 
-[controllers.alice.modal]
+[controllers.alice.aws.modal]
 profile = "pumpkin"
 
-[controllers.alice.modal.classes.a100]
+[controllers.alice.aws.modal.classes.a100]
 gpu = "A100-80GB"
 gpu_model = "NVIDIA A100-SXM4-80GB"
 cpu_millis = 8000
 memory_bytes = 68719476736
 startup_seconds = 1800
 
-[controllers.lab]
+[controllers.lab.ssh]
 address = "lab.example.org:2222"
 ```
 
@@ -156,20 +156,22 @@ A key's path joins the names of the tables that hold it with `.`, and `[]` stand
 | `upstreams.<name>.models[].usd_per_mtok.cached` |  | The input that the upstream read from its cache. |
 | `upstreams.<name>.models[].usd_per_mtok.cache_write` |  | The input that the upstream wrote to its cache. |
 | `upstreams.<name>.models[].usd_per_mtok.output` | yes | The output, reasoning included. |
-| `controllers` |  | The person's controllers, which deploy/aws or deploy/containerd makes, by name. Each `<name>`: A controller's name, as a client's `[controllers.<name>]` names it. It is the `name` of its settings' `[deployment]`: at most 16 characters of a-z, 0-9 and `-`, starting with a letter, so that it is never a run's id, and ending with no `-`. A controller of the person's: one that deploy/aws made, by its `region`, or one elsewhere, by its `address`. |
-| `controllers.<name>.region` |  | The AWS region that deploy/aws was applied in. The client finds the controller there by its tag with AWS CLI v2, starts it if it is stopped, and reaches it at the address that `ssh_interface` names. An AWS region, such as `us-west-1`. |
-| `controllers.<name>.address` |  | Instead of `region`, the address of the sshd of a controller elsewhere, such as the port that deploy/containerd publishes. The client never starts it. A host, by its name or its IP address, and a port: `host:port`. |
-| `controllers.<name>.ssh_interface` |  | With `region`: which address the client reaches the controller's sshd at, as each command reads it from EC2. |
-| `controllers.<name>.ssh_interface = "private_ip"` |  | Either, the default: Its private address, which a machine in the controller's VPC reaches, or one behind a VPN that translates its addresses into the VPC's. |
-| `controllers.<name>.ssh_interface = "public_ip"` |  | Or: The public IPv4 address that EC2 gives it at each start, which a machine reaches from an address that deploy/aws's `ssh_from` lists. |
-| `controllers.<name>.modal` |  | With `region`: the Modal provider that the controller's runs may place roles on, whose other settings the controller gives. Only deploy/aws gives a controller Modal providers. |
-| `controllers.<name>.modal.profile` | yes | The profile in Modal's configuration file, ~/.modal.toml, whose section each run is sent if the file has it. Its workspace is one that deploy/aws's `modal_workspaces` lists. |
-| `controllers.<name>.modal.classes` | yes | As a Modal provider's `classes`. Each `<name>`: A name: at most 64 characters of a-z, 0-9, `_` and `-`, starting with a letter. |
-| `controllers.<name>.modal.classes.<name>.gpu` |  | The GPU, as Modal names it, such as `H100!`, or `A100-80GB:2` for two. A class with a GPU is offered only to roles that need its GPUs. |
-| `controllers.<name>.modal.classes.<name>.gpu_model` |  | The GPU's model, given with `gpu`. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
-| `controllers.<name>.modal.classes.<name>.cpu_millis` | yes | The most CPU that a role placed in the class may need, in thousandths of a CPU. |
-| `controllers.<name>.modal.classes.<name>.memory_bytes` | yes | The most memory that a role placed in the class may need, in bytes. |
-| `controllers.<name>.modal.classes.<name>.startup_seconds` | yes | How long a sandbox's start may take. A leased runner has as long again to be frozen and collected once its lease ends. How many seconds a sandbox's start may take, at most a day. |
-| `controllers.<name>.modal.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`, at most 1000000: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
+| `controllers` |  | The person's controllers, by name, each under the key of how the client finds it. Each `<name>`: A controller's name, as a client's `[controllers.<name>]` names it. It is the `name` of its settings' `[deployment]`: at most 16 characters of a-z, 0-9 and `-`, starting with a letter, so that it is never a run's id, and ending with no `-`. |
+| `controllers.<name>.aws` |  | Either: One that deploy/aws made: the client finds it by its tag, starts it if it's stopped, and reaches it at the address `ssh_interface` names. |
+| `controllers.<name>.aws.region` | yes | The AWS region that deploy/aws was applied in. An AWS region, such as `us-west-1`. |
+| `controllers.<name>.aws.ssh_interface` |  | Which of the instance's addresses the client reaches sshd at. |
+| `controllers.<name>.aws.ssh_interface = "private_ip"` |  | Either, the default: Its private address, which a machine in the controller's VPC reaches, or one behind a VPN that translates its addresses into the VPC's. |
+| `controllers.<name>.aws.ssh_interface = "public_ip"` |  | Or: The public IPv4 address that EC2 gives it at each start, which a machine reaches from an address that deploy/aws's `ssh_from` lists. |
+| `controllers.<name>.aws.modal` |  | The Modal provider that the controller's runs may place roles on, whose other settings the controller gives. |
+| `controllers.<name>.aws.modal.profile` | yes | The profile in Modal's configuration file, ~/.modal.toml, whose section each run is sent if the file has it. Its workspace is one that deploy/aws's `modal_workspaces` lists. |
+| `controllers.<name>.aws.modal.classes` | yes | As a Modal provider's `classes`. Each `<name>`: A name: at most 64 characters of a-z, 0-9, `_` and `-`, starting with a letter. |
+| `controllers.<name>.aws.modal.classes.<name>.gpu` |  | The GPU, as Modal names it, such as `H100!`, or `A100-80GB:2` for two. A class with a GPU is offered only to roles that need its GPUs. |
+| `controllers.<name>.aws.modal.classes.<name>.gpu_model` |  | The GPU's model, given with `gpu`. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
+| `controllers.<name>.aws.modal.classes.<name>.cpu_millis` | yes | The most CPU that a role placed in the class may need, in thousandths of a CPU. |
+| `controllers.<name>.aws.modal.classes.<name>.memory_bytes` | yes | The most memory that a role placed in the class may need, in bytes. |
+| `controllers.<name>.aws.modal.classes.<name>.startup_seconds` | yes | How long a sandbox's start may take. A leased runner has as long again to be frozen and collected once its lease ends. How many seconds a sandbox's start may take, at most a day. |
+| `controllers.<name>.aws.modal.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`, at most 1000000: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
+| `controllers.<name>.ssh` |  | Or: One elsewhere, which the client never starts. |
+| `controllers.<name>.ssh.address` | yes | The address of its sshd. A host, by its name or its IP address, and a port: `host:port`. |
 
 <!-- endsnapshot -->
