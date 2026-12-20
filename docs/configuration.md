@@ -4,8 +4,8 @@ This page is for the operator. It gives the keys of the [machine's configuration
 
 A configuration takes one of three forms, and each may add `[upstreams.<name>]`:
 
-- For local runs, `[buildkit]` with one provider, of kind `containerd`, alone, and no `[registries]`.
-- For remote providers, `[buildkit]` with `[registries.<name>]`, providers of kinds `ec2` and `modal`, and `[gateway]` for `ec2`. BuildKit exports each provider's images to the registry that its `images` names, for its sandboxes to pull.
+- For local runs, `[buildkit]` with one provider, of kind `containerd`, alone, and no `[registries]`. To use local and remote providers on one machine, keep a file for each and choose with `--config`.
+- For remote providers, `[buildkit]` with `[registries.<name>]`, providers of kinds `ec2` and `modal`, and `[gateway]` for `ec2`.
 - For a controller's runs, `[controllers.<name>]`.
 
 ## Examples

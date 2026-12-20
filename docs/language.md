@@ -81,16 +81,12 @@ At the top level, use `load`, assignment, expression statements, and `pass`. Loa
 
 Comparisons don't chain. Call a method where you name it: `f = s.join` is refused.
 
-Use a comprehension for a loop and a top-level function for a callback. Pumpkin rejects `for` statements, `lambda`, and nested definitions, and fails a call that recurses, directly or through other functions. It also rejects variadic parameters (`*args`, `**kwargs`) and positional argument unpacking (`*args` at a call site).
-
-Other unsupported forms include augmented assignment, slices, bitwise operators, string formatting with `%`, sequence repetition with `*`, and bytes.
+Use a comprehension for a loop and a top-level function for a callback.
 
 ## Values
 
-Values include `None`, booleans, integers, floats, strings, lists, tuples, and dicts.
-
 - Integers are signed and 64-bit. Overflow fails the evaluation.
-- Values are immutable. Use `+`, dict union, or a comprehension to build a new collection. Methods such as `append` and `update` are unavailable.
+- Values are immutable. Use `+`, dict union, or a comprehension to build a new collection.
 - Dict keys must be strings or numbers.
 - Strings have neither length nor indexing because Starlark implementations count their elements differently.
 
@@ -105,8 +101,6 @@ Values include `None`, booleans, integers, floats, strings, lists, tuples, and d
 | JSON methods | `decode`, `encode` |
 
 <!-- endsnapshot -->
-
-The built-ins support a subset of Starlark's argument forms. For example, `sorted` sorts numbers or strings and takes no `key`. Give `split` a separator and use `{}`, `{0}`, or `{name}` fields with `format`.
 
 ## Types
 
@@ -147,9 +141,9 @@ lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target
 
 <!-- endsnapshot -->
 
-`arg` reads `--arg <name>=<value>` as `str`, `int`, or `bool`, and requires it unless given a default. `package_name()` returns the entry directory below the root, such as `tasks/greet`.
+`arg` reads a task's `--arg <name>=<value>`. `package_name()` returns the entry directory below the root, such as `tasks/greet`.
 
-Give `image()` its Dockerfile's path within its build context. The context is the entry file's directory unless `context` names another below the task root. The root itself can't be a context, so an entry file at the root must give `context`. Use `mount` to map task directories into the context and `target` to select a stage. Pass build arguments in `args` and named contexts in `contexts`. [Roles](workflows.md#roles) says what a recipe must pin.
+Give `image()` its Dockerfile's path within its build context. The context is the entry file's directory unless `context` names another below the task root. Use `mount` to map task directories into the context and `target` to select a stage. Pass build arguments in `args` and named contexts in `contexts`. [Roles](workflows.md#roles) says what a recipe must pin.
 
 <!-- snapshot: pumpkin-constants -->
 
@@ -212,16 +206,4 @@ Pumpkin reports the expression that exceeded a limit.
 
 `pumpkin fmt` formats every `.star` file alike, with the bundled formatter and no configuration. `pumpkin check` ignores formatting, so use `pumpkin fmt --check` to list unformatted files.
 
-Once a task passes its other checks, `pumpkin check` lints the files it read. The lint can catch mistakes on paths the supplied arguments never exercised.
-
-- Unused imports, parameters, local variables, and private functions or globals. Start a parameter's name with `_` to keep it unused.
-- Expressions whose values go unused
-- Names that some paths use before binding
-- Unreachable statements
-- Functions that return a value on only some paths
-- Unsupported uses of values, such as iterating over a string
-- Divisions of an int by an int with `/`, which give a float
-- Files without a docstring
-- Docstrings whose `Args:` doesn't name exactly the function's parameters
-
-Give each public function a docstring, with its return value under `Returns:`. Use `lower_snake_case` names and `UPPER_SNAKE_CASE` constants. Avoid the names `l`, `I`, and `O`.
+Once a task passes its other checks, `pumpkin check` lints the files it read, which can catch mistakes on paths the supplied arguments never exercised. Its messages say what to change.

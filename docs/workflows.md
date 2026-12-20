@@ -8,11 +8,11 @@ A workflow sets out the roles, their grants, the work deadline, and the final ca
 
 Each role is a template for sandboxes: an image, a non-root user, and the resources each sandbox needs. Pumpkin uses those requirements to [place the role](providers.md#placing-a-run). The `runtime` key determines what runs in the sandbox.
 
-- An **agent** starts its command once. Its `grants` name the functions it can call, and its `egress` sets its [model route](models.md). Each agent ends when it exits, when its finalize grace ends, or at the shared work deadline (`deadline_seconds`), whichever comes first.
+- An **agent** starts its command once. Its `grants` name the functions it can call, and its `egress` sets its [model route](models.md).
 - A **target** runs commands sent by a call's body. Commands on a [work target](glossary.md#work-target) cannot make ops or model requests: its processes can outlive a call, so Pumpkin could not tell which job made a request.
-- A **runner** provides a fresh sandbox for each lease. Its holder can run commands and copy files, but the runner has no egress or grants. A runner may declare `companions`: containers beside its `main` container. [Providers](providers.md) says which support them. [`examples/companions`](examples/companions/task.star) starts a service in each container.
+- A **runner** provides a fresh sandbox for each lease. Its holder can run commands and copy files, but the runner has no egress or grants. A runner may declare `companions`: containers beside its `main` container. [The provider table](providers.md#providers-and-the-controller) says which support them.
 
-A role's `assets` are pinned files mounted read-only in each sandbox's `main` container. [Providers](providers.md) says which support them.
+A role's `assets` are pinned files mounted read-only in each sandbox's `main` container. [The provider table](providers.md#providers-and-the-controller) says which support them.
 
 A role's image is built from its [recipe](glossary.md#recipe), a Dockerfile. Pin base images by digest, downloaded files by checksum, and Git repositories by full commit. Otherwise the image's tag, a digest of its inputs, would not name what the image holds. `pumpkin check` refuses other fetches but cannot see what a `RUN` command downloads. So download files in a `FROM scratch AS <name>` stage with an `ADD --checksum` for each, and read them with `RUN --mount=type=bind,from=<name>` or `COPY --from=<name>`. An install from a lockfile that pins each package by checksum, such as `npm ci` or `pnpm install --frozen-lockfile`, pins its downloads too.
 
@@ -26,14 +26,7 @@ An agent calls a grant by name. Pumpkin checks each call against the grant befor
 - An **output grant** lets an agent save its output, finish work, or do both in one call. The command returns a receipt immediately.
 - A **session** lets its holder open and close runner leases. To overlap other work, start a detached process from a command. Pumpkin doesn't time it or report its exit. On close, Pumpkin collects `main`'s `out/` and the log of a command still running in any container, but not a companion's `out/`.
 
-`pumpkin check` refuses a workflow that breaks any of these rules:
-
-- A job function or the final call names every target, and a session names every runner, so no role goes unused.
-- An agent names a `per_call` target in at most one of its job functions. Other agents can name that target too.
-- The final call's target is a `per_call` target that no job function names, so the final call has its target to itself.
-- An agent can name a runner in at most one session. Other agents can name the same runner.
-- A target's session names a runner that no other session names.
-- No target has the image of a runner that an agent leases, or of that runner's companions.
+`pumpkin check` refuses a workflow whose grants and roles don't fit together, such as a target that no call names, and names the rule that it breaks.
 
 ## Agent output
 
@@ -41,16 +34,16 @@ An agent's output is one payload for the final call. Pumpkin saves the bytes as 
 
 Give an agent `{"name": "final", "output": "submit"}` to support both commands below.
 
-- `sandboxctl call final answer.tar` saves the file as the agent's output. The reply's `returned.state` is `stored`.
-- `sandboxctl call final answer.tar --arg finalize=true` saves the file and locks the output in one call. The reply's `returned.state` is `accepted`. A refusal changes nothing.
+- `sandboxctl call final answer.tar` saves the file as the agent's output.
+- `sandboxctl call final answer.tar --arg finalize=true` saves the file and locks the output in one call. A refusal changes nothing.
 
-For separate commands, use `{"name": "select", "output": "save"}` and `{"name": "finish", "output": "finish"}`. Neither accepts `--arg`. Run `sandboxctl call select answer.tar` to save, then `sandboxctl call finish` to lock the last saved output. Finishing without a prior save leaves the output absent. Saving without a file stores a zero-byte payload.
+For separate commands, use `{"name": "select", "output": "save"}` and `{"name": "finish", "output": "finish"}`. Run `sandboxctl call select answer.tar` to save, then `sandboxctl call finish` to lock the last saved output.
 
 The final call receives the last saved payload even if the agent never locks it.
 
 ## The final call
 
-The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. [Hello](examples/hello/task.star)'s result is `bytes` and `lines`. A failed final call leaves the run without a result.
+The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. A failed final call leaves the run without a result.
 
 ## Bodies
 
@@ -61,7 +54,7 @@ Calls use the sources that Pumpkin recorded and checked at startup, so editing a
 1. The sandbox handle, annotated `Target`.
 2. The caller's bytes as a `Payload`. For the final call, leave this parameter unannotated. Pumpkin passes the dict of agent outputs as the second positional argument, as in [Hello's `final_call(target: Target, outputs)`](examples/hello/final.star).
 3. Any caller parameters, each annotated `str`, `int`, or `bool`. The caller passes each as `--arg <name>=<value>` to `sandboxctl call`, and Pumpkin reads it as its declared type before running the body. A final call has no caller parameters.
-4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them. `keywords` must be JSON data: functions, NaN and infinities are refused, even inside a list or dict.
+4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them.
 
 | Example call                                                           | What it does                                                                                                                                   |
 | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -83,7 +76,7 @@ Return a dict with names as keys and JSON values, at most 1 MiB as JSON. An inva
 
 ## From inside a sandbox
 
-Agents, and commands in a `per_call` target that holds sessions, can make [ops](glossary.md#op) with `sandboxctl`. Run `sandboxctl ops` to list the role's grants, help, limits, and parameters, including any runner companions. Use `sandboxctl ops --text` for shell usage. See `sandboxctl --help` for arguments and exit statuses, and [Op replies](#op-replies) for what each prints.
+Agents, and commands in a `per_call` target that holds sessions, can make [ops](glossary.md#op) with `sandboxctl`. Run `sandboxctl ops` to list the role's grants, help, limits, and parameters, including any runner companions. See `sandboxctl --help` for arguments and exit statuses, and [Op replies](#op-replies) for what each prints.
 
 ![An agent calls a job function with sandboxctl. The driver checks the grant, replies with the job number, and runs the body on its target. The agent reads the result through sandboxctl status.](figures/call.svg)
 

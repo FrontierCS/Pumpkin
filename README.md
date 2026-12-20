@@ -21,9 +21,9 @@ $ chmod +x pumpkin
 $ ./pumpkin run docs/examples/hello/task.star --config docs/examples/containerd.toml --wait
 ```
 
-It needs two free cores, a containerd daemon, and BuildKit 0.11 or newer: `buildctl` on `PATH` and a daemon configured with `[worker.containerd]` sharing the same namespace (`pumpkin` by default). Adjust `host`, `socket`, or `namespace` in `docs/examples/containerd.toml` if your daemons listen elsewhere.
+It needs a containerd daemon and BuildKit, whose version [Providers](docs/providers.md) gives, with `buildctl` on `PATH` and a BuildKit daemon configured with `[worker.containerd]` in the namespace that the configuration names. If your daemons listen elsewhere, adjust `docs/examples/containerd.toml` as [Configuration](docs/configuration.md#keys) says.
 
-An agent submits a greeting, and the final call returns its byte and line counts. The run's summary includes this line, where the ID and record path vary:
+The run's summary includes this line, where the ID and record path vary:
 
 <!-- snapshot: hello-summary -->
 
@@ -34,7 +34,7 @@ pumpkin: run <id> finished with a result (bytes=6 lines=1); its record is <path>
 
 <!-- endsnapshot -->
 
-To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, [pin a release](docs/running.md#installing) in a repository of their own.
+To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, pin a release in a repository of their own, as [Installing](docs/running.md#installing) says.
 
 ## Documentation
 

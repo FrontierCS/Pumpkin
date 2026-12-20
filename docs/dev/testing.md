@@ -1,8 +1,8 @@
 # Testing
 
-This guide is for anyone adding or changing a test. Run a crate's tests with `cargo xtask test --package <crate> [filter]`. Like CI, it runs each test in its own process. Each package has at most one integration test binary, because each binary links the package again. It is a file or directory directly under `tests/`, such as `src/app/schema/tests/ir.rs` or `src/app/pumpkin/tests/it/`. The one unit test, `language_reference` in `src/app/lang/src/reference.rs`, generates the language guide's snapshot tables.
+This guide is for anyone adding or changing a test. Run a crate's tests with `cargo xtask test --package <crate> [filter]`. Like CI, it runs each test in its own process. Each package has at most one integration test binary, because each binary links the package again. It is a file or directory directly under `tests/`, such as `src/app/schema/tests/ir.rs` or `src/app/pumpkin/tests/it/`.
 
-Test behavior a caller relies on through its public interface, from the package's integration test binary rather than a `#[cfg(test)]` module. Keep each test quick: nextest kills one still running at 5 s, or longer for the groups `.config/nextest.toml` names. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
+Test behavior a caller relies on through its public interface, from the package's integration test binary rather than a `#[cfg(test)]` module. Keep each test quick: nextest kills a test that runs too long, as `.config/nextest.toml` sets. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
 
 ## Snapshots
 
@@ -38,20 +38,20 @@ Keep the blank lines around the fenced block. Paths start at the repository root
 
 The excerpt tool sees only files in Git's index, so stage a new guide or source file with `git add` first. Run `cargo xtask update excerpts` to fill the block. CI checks the result.
 
-For a Rust API, use a rustdoc example with an assertion. `cargo xtask ci --full` runs `cargo test --doc --workspace --locked`. Pumpkin also tests the guides' hand-written Starlark tables, the way Cargo checks the examples in its SemVer chapter. In `src/app/lang/tests/it/guides.rs`, `guide_expressions` evaluates the language guide's Expressions table. Each row gives its example and its value in code spans. `guide_body_methods` runs each call of the workflow guide's Example call table. [Rustdoc book](https://doc.rust-lang.org/rustdoc/write-documentation/documentation-tests.html) · [Cargo's SemVer checks](https://github.com/rust-lang/cargo/blob/26bba48309d080ef3a3a00053f4e1dc879ef1de9/crates/semver-check/src/main.rs#L1-L9)
+For a Rust API, use a rustdoc example with an assertion. `cargo xtask ci --full` runs `cargo test --doc --workspace --locked`. Pumpkin also tests the guides' hand-written Starlark tables, the way Cargo checks the examples in its SemVer chapter. The tests in `src/app/lang/tests/it/guides.rs` evaluate the language guide's Expressions table and run each call of the workflow guide's Example call table. [Rustdoc book](https://doc.rust-lang.org/rustdoc/write-documentation/documentation-tests.html) · [Cargo's SemVer checks](https://github.com/rust-lang/cargo/blob/26bba48309d080ef3a3a00053f4e1dc879ef1de9/crates/semver-check/src/main.rs#L1-L9)
 
 ## CI and release checks
 
-CI has two tiers, and the author runs both by hand. GitHub runs nothing for a PR. The repository's only workflow, `.github/workflows/release.yml`, runs on tags. `src/tools/xtask/src/ci.rs` orders the checks.
+CI has two tiers, and the author runs both by hand. GitHub runs nothing for a PR. `src/tools/xtask/src/ci.rs` orders the checks.
 
-- `cargo xtask ci` runs on every finished change. It runs the guide excerpt check, Clippy, the tests, rustfmt, Prettier, the Starlark formatter, `tsc` with the page tests, and the repository lint. It embeds debug builds of `sandboxd` and `ec2-boot`. It leaves out the seven tests that `default-filter` in `.config/nextest.toml` lists, which time out on a busy machine.
-- `cargo xtask ci --full` also runs the slower checks: the release musl build of `sandboxd` and `ec2-boot` with its static-link check, rustdoc with warnings denied, the doctests, Terraform's fmt, init and validate, and the seven tests. An author runs it on a change to `sandboxd`, `ec2-boot` or the dependencies, features or linker settings they build with, to a doc comment or a doctest, to `deploy/aws`, or to one of the seven tests or their timeout. The maintainer of a release runs it on the release candidate.
+- `cargo xtask ci` runs on every finished change. It leaves out the slow tests that `default-filter` in `.config/nextest.toml` lists, which time out on a busy machine.
+- `cargo xtask ci --full` also runs the slower checks, among them those tests. An author runs it on a change to `sandboxd`, `ec2-boot` or the dependencies, features or linker settings they build with, to a doc comment or a doctest, to `deploy/aws`, or to one of the slow tests or their timeout. The maintainer of a release runs it on the release candidate.
 
-`cargo xtask test` and `cargo xtask update snapshots` run the seven tests too, with the 30 s limit that `.config/nextest.toml` gives them.
+`cargo xtask test` and `cargo xtask update snapshots` run the slow tests too, with the limit that `.config/nextest.toml` gives them.
 
-The repository lint is the test `tidy_repository::repository_tidy`, in `src/tools/xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, and test it in `src/tools/xtask/tests/it/main.rs`. API bans are in `.clippy.toml`, and test timeouts and the seven tests in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
+The repository lint is the test `tidy_repository::repository_tidy`, in `src/tools/xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, and test it in `src/tools/xtask/tests/it/main.rs`. API bans are in `.clippy.toml`, and test timeouts and the slow tests in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
 
-CI retries a failed test twice. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run. The last run's report stays in `target/nextest/default/junit.xml`.
+CI retries a failed test. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run.
 
 Keep tests in `cargo xtask ci --full` independent of containerd, BuildKit, and external services. Loopback connections and temporary files are fine. A test depends only on what it sets up, never on the machine's own configuration, such as `/etc/pumpkin` or `~/.config`, so it passes the same on a laptop, a controller or CI.
 
