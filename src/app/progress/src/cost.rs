@@ -1,31 +1,21 @@
-//! The words for what a run cost, from [`runtime::Progress::cost`], each amount to the cent, and
-//! for what each role spent of each budgeted entry's model budget.
-//!
-//! A cost without a price is unknown, never zero: a run of which nothing has a price shows no
-//! cost, and a part of it without one is said to lack one. The tokens that a response didn't
-//! report, which its provider bills all the same, are unknown too: a cost that leaves them out
-//! says so.
+//! A missing price means the total is incomplete. Treating it as zero would
+//! understate the cost without warning the reader.
 
 use std::collections::BTreeMap;
 
 use runtime::{Cost, ModelUse, Priced, Progress, TokenPrices, TokensCost};
 use schema::ir::{self, ApiRoute, ModelBudget, ModelName, Models};
 use schema::words::counted;
-use serde::Serialize;
 
-#[derive(Serialize)]
-pub struct Summary {
-    shown: String,
-    pub(super) said: String,
-}
+use super::CostSummary;
 
-pub(super) fn summary(progress: &Progress, incomplete: bool) -> Option<Summary> {
+pub fn summary(progress: &Progress, incomplete: bool) -> Option<CostSummary> {
     let cost = progress.cost()?;
     let mut said = line(&cost);
     if incomplete {
         said.insert_str(0, "at least ");
     }
-    Some(Summary {
+    Some(CostSummary {
         shown: usd(cost.usd(), cost.partial() || incomplete),
         said,
     })
@@ -33,19 +23,12 @@ pub(super) fn summary(progress: &Progress, incomplete: bool) -> Option<Summary> 
 
 /// The cost column of a run that cost `usd`, in dollars, and more if the cost is `partial`
 /// ([`Cost::partial`]), as `$1.20+`.
-pub(super) fn usd(usd: f64, partial: bool) -> String {
+pub fn usd(usd: f64, partial: bool) -> String {
     let more = if partial { "+" } else { "" };
     format!("${usd:.2}{more}")
 }
 
-/// The end of a model line: what the tokens of `model` cost at `prices`, `; $1.02 at the models'
-/// prices`, then `, but for model-b's tokens, which lack a price`, `, but for 1 response's
-/// unreported tokens`, or both, `, but for model-b's tokens, which lack a price, and 1 response's
-/// unreported tokens`, for what that leaves out. If no model with a price reported tokens: `;
-/// model-b's tokens lack a price`, `; 3 responses of priced models reported no tokens`, or both,
-/// `; model-b's tokens lack a price, and 3 responses of priced models reported none`. Nothing if
-/// there is nothing to say.
-pub(super) fn tokens(model: &ModelUse, prices: &BTreeMap<String, TokenPrices>) -> String {
+pub fn tokens(model: &ModelUse, prices: &BTreeMap<String, TokenPrices>) -> String {
     let TokensCost {
         usd,
         unpriced,
@@ -139,7 +122,7 @@ fn line(cost: &Cost) -> String {
 /// What a cost leaves out, to follow it: `, and more without a price`, `, and more for 1
 /// response's unreported tokens`, or both, `, and more without a price, and for 1 response's
 /// unreported tokens`, where `unpriced` says what lacks a price. Nothing if it leaves nothing out.
-pub(super) fn more(unpriced: Option<&str>, unreported: u64) -> String {
+fn more(unpriced: Option<&str>, unreported: u64) -> String {
     let unreported = (unreported > 0).then(|| unreported_tokens(unreported));
     match (unpriced, unreported) {
         (None, None) => String::new(),
@@ -155,7 +138,7 @@ pub(super) fn more(unpriced: Option<&str>, unreported: u64) -> String {
 /// the IR's order, naming the role and the entry's models, with what the role spent of it at as
 /// many places as the budget states: `budget trainer (m-task): $20.04 of $20.00, exhausted`.
 /// Missing events, token counts or prices make the spend a lower bound.
-pub(super) fn budgets(progress: &Progress, ir: &ir::Workflow, incomplete: bool) -> Vec<String> {
+pub fn budgets(progress: &Progress, ir: &ir::Workflow, incomplete: bool) -> Vec<String> {
     let prices = &progress.token_prices;
     let entries = ir.roles.iter().flat_map(|role| {
         let (agent, egress) = match &role.runtime {

@@ -32,7 +32,7 @@ impl Record {
     }
 }
 
-pub(crate) fn reference(bytes: &[u8]) -> PayloadRef {
+pub fn reference(bytes: &[u8]) -> PayloadRef {
     let sha256: [u8; 32] = Sha256::digest(bytes).into();
     PayloadRef {
         size: bytes.len() as u64,

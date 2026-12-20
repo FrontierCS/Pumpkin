@@ -18,7 +18,7 @@ use crate::sandbox::Which;
 use crate::{Called, Clock, Host, Inbox, Input, Runtime, body, call, lease};
 
 impl<'r, H: Host + 'r> Runtime<'r, H> {
-    pub(crate) fn start_call<'s>(
+    pub fn start_call<'s>(
         &mut self,
         scope: &'s Scope<'s, 'r>,
         core: &Core<'_>,
@@ -52,7 +52,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         self.start_body(scope, call, deadlines, instance)
     }
 
-    pub(crate) fn start_final_call<'s>(
+    pub fn start_final_call<'s>(
         &mut self,
         scope: &'s Scope<'s, 'r>,
         job: JobId,
@@ -145,7 +145,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         Ok(())
     }
 
-    pub(crate) fn start_lease<'s>(
+    pub fn start_lease<'s>(
         &mut self,
         scope: &'s Scope<'s, 'r>,
         core: &Core<'_>,

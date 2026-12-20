@@ -20,14 +20,8 @@ pub enum Exit {
     Partial = 3,
 }
 
-impl Exit {
-    pub const fn code(self) -> u8 {
-        self as u8
-    }
-}
-
 impl Termination for Exit {
     fn report(self) -> ExitCode {
-        ExitCode::from(self.code())
+        ExitCode::from(self as u8)
     }
 }

@@ -1,7 +1,5 @@
-//! The end of an ended record. A reader that holds the record keeps it whole. Its removal takes it
-//! whole once nothing holds it. So a reader of the runs directory finds all of a record or none of
-//! it. Both lock the record's directory, which a reap holds whole while it writes. Both only test
-//! the lock on its `driver.pid`, which stays its driver's alone.
+//! Readers and removers coordinate through the directory lock. The driver
+//! owns the PID file lock. Removal must leave that lock alone.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
@@ -115,7 +113,7 @@ fn has_unreaped_sandboxes(dir: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     let header: Value = serde_json::from_slice(&bytes).context(path.display())?;
-    Ok(header["record_version"] == RECORD_VERSION && !Record::undeleted(dir)?.is_empty())
+    Ok(header["record_version"] == RECORD_VERSION && !super::reap::undeleted(dir)?.is_empty())
 }
 
 /// Where the removal of the record in `dir` moves it: `.<id>.removed` beside it.

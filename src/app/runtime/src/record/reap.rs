@@ -19,12 +19,9 @@ use crate::sandbox::sweep;
 
 const LOST: &str = "its driver ended without an outcome";
 
-/// [`Record::reap`] appends one line per confirmed sandbox deletion.
-///
-/// A line is `{"at_ns": t, "provider": p, "id": i, "reaped": "removed"}`: at `t` nanoseconds since
-/// the Unix epoch, a decimal string, as the run log gives times, the reap deleted sandbox `i` of
-/// provider `p`, as `p` listed it or the record held it undeleted.
-pub(super) const REAPS: &str = "reaps.jsonl";
+// A later reap must skip deletions already confirmed, even when the
+// original sandbox record still says the sandbox exists.
+const REAPS: &str = "reaps.jsonl";
 
 /// What [`Record::reap`] deleted.
 #[derive(Debug)]
@@ -73,7 +70,7 @@ impl Record {
             _ => error,
         };
         let declared = self.reports().map_err(with_outcome_error)?;
-        let undeleted = Self::undeleted(&self.dir).map_err(with_outcome_error)?;
+        let undeleted = undeleted(&self.dir).map_err(with_outcome_error)?;
         let reached = |name: &Name| providers.iter().any(|(on, _)| *on == name);
         for (name, id) in &undeleted {
             if !declared.contains_key(name) && !reached(name) {
@@ -105,66 +102,6 @@ impl Record {
             lost,
             failed,
         })
-    }
-
-    fn sandbox_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
-        let mut dirs = Vec::new();
-        for of in ["agents", "shared", "jobs", "leases"] {
-            let path = root.join(of);
-            match fs::read_dir(&path) {
-                Ok(entries) => {
-                    for entry in entries {
-                        dirs.push(entry.context(path.display())?.path());
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error).context(path.display()),
-            }
-        }
-        dirs.sort();
-        Ok(dirs)
-    }
-
-    pub(super) fn undeleted(root: &Path) -> Result<Vec<(Name, SandboxId)>, String> {
-        let reaps = root.join(REAPS);
-        let reaped = read_optional(&reaps)?.unwrap_or_default();
-        let reaped = String::from_utf8(reaped).context(reaps.display())?;
-        let mut removed = Vec::new();
-        for line in reaped.lines() {
-            let line: Value = serde_json::from_str(line).context(reaps.display())?;
-            if line["reaped"] == "removed" {
-                let on = serde_json::from_value::<Name>(line["provider"].clone())
-                    .context(reaps.display())?;
-                let id = serde_json::from_value::<String>(line["id"].clone())
-                    .context(reaps.display())?;
-                removed.push((on, id));
-            }
-        }
-        let mut undeleted = Vec::new();
-        for dir in Self::sandbox_dirs(root)? {
-            let path = dir.join("sandbox.json");
-            let Some(bytes) = read_optional(&path)? else {
-                continue;
-            };
-            let sandbox: Value = serde_json::from_slice(&bytes).context(path.display())?;
-            let (Some(provider), Some(id)) = (sandbox["provider"].as_str(), sandbox["id"].as_str())
-            else {
-                return Err(format!(
-                    "{} names no provider and id: expected a sandbox that the run created",
-                    path.display()
-                ));
-            };
-            let provider = Name::try_from(provider.to_owned()).context(path.display())?;
-            if sandbox["delete"]["state"] == "deleted"
-                || removed
-                    .iter()
-                    .any(|(on, removed_id)| *on == provider && removed_id == id)
-            {
-                continue;
-            }
-            undeleted.push((provider, SandboxId::from(id.to_owned())));
-        }
-        Ok(undeleted)
     }
 
     fn note_reaped(
@@ -216,4 +153,64 @@ impl Record {
             })
             .collect()
     }
+}
+
+fn sandbox_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut dirs = Vec::new();
+    for of in ["agents", "shared", "jobs", "leases"] {
+        let path = root.join(of);
+        match fs::read_dir(&path) {
+            Ok(entries) => {
+                for entry in entries {
+                    dirs.push(entry.context(path.display())?.path());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context(path.display()),
+        }
+    }
+    dirs.sort();
+    Ok(dirs)
+}
+
+pub fn undeleted(root: &Path) -> Result<Vec<(Name, SandboxId)>, String> {
+    let reaps = root.join(REAPS);
+    let reaped = read_optional(&reaps)?.unwrap_or_default();
+    let reaped = String::from_utf8(reaped).context(reaps.display())?;
+    let mut removed = Vec::new();
+    for line in reaped.lines() {
+        let line: Value = serde_json::from_str(line).context(reaps.display())?;
+        if line["reaped"] == "removed" {
+            let on = serde_json::from_value::<Name>(line["provider"].clone())
+                .context(reaps.display())?;
+            let id =
+                serde_json::from_value::<String>(line["id"].clone()).context(reaps.display())?;
+            removed.push((on, id));
+        }
+    }
+    let mut undeleted = Vec::new();
+    for dir in sandbox_dirs(root)? {
+        let path = dir.join("sandbox.json");
+        let Some(bytes) = read_optional(&path)? else {
+            continue;
+        };
+        let sandbox: Value = serde_json::from_slice(&bytes).context(path.display())?;
+        let (Some(provider), Some(id)) = (sandbox["provider"].as_str(), sandbox["id"].as_str())
+        else {
+            return Err(format!(
+                "{} names no provider and id: expected a sandbox that the run created",
+                path.display()
+            ));
+        };
+        let provider = Name::try_from(provider.to_owned()).context(path.display())?;
+        if sandbox["delete"]["state"] == "deleted"
+            || removed
+                .iter()
+                .any(|(on, removed_id)| *on == provider && removed_id == id)
+        {
+            continue;
+        }
+        undeleted.push((provider, SandboxId::from(id.to_owned())));
+    }
+    Ok(undeleted)
 }

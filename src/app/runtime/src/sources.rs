@@ -9,7 +9,7 @@ use schema::ir::{Label, Root};
 use stdx::Context;
 
 /// Writes `sources` into `dir`'s `sources/`.
-pub(super) fn write(dir: &Path, sources: &BTreeMap<Label, String>) -> Result<(), String> {
+pub fn write(dir: &Path, sources: &BTreeMap<Label, String>) -> Result<(), String> {
     for (label, text) in sources {
         let root = match label.root() {
             Root::Task => "task",

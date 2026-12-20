@@ -25,7 +25,7 @@ use super::sandbox::{Sandboxes, Started, Unstarted, Which, collect, launch};
 use super::{Clock, Host, Inbox, Input, Report, Runtime, record};
 
 /// The agent's sandbox, from when it starts until it is deleted.
-pub(super) struct Agent<C> {
+pub struct Agent<C> {
     sandbox: Started<C>,
     /// The reserved command, until the driver has reported its exit or the end of its session.
     process: Option<Process>,
@@ -69,7 +69,7 @@ impl<C: Clock> Agent<C> {
     /// The event that the exit of `process`, with `status`, brings the core, if the core still
     /// waits on it as the agent's command: [`Event::AgentExited`]. The agent's end, its command's
     /// exit or its session's end ([`Agent::ended`]), is reported once.
-    pub(super) fn exited(
+    pub fn exited(
         &mut self,
         agent: AgentId,
         process: Process,
@@ -87,25 +87,25 @@ impl<C: Clock> Agent<C> {
 
     /// The event that its session's end, for `reason`, brings the core, if the core still waits
     /// on the agent's command: [`Event::AgentFailed`], reported once, as [`Agent::exited`] says.
-    pub(super) fn ended(&mut self, agent: AgentId, reason: &str) -> Option<Event> {
+    pub fn ended(&mut self, agent: AgentId, reason: &str) -> Option<Event> {
         self.process.take()?;
         let reason = format!("the agent's session ended: {reason}");
         Some(Event::AgentFailed { agent, reason })
     }
 
-    pub(super) fn record_start(&mut self) -> bool {
+    pub fn record_start(&mut self) -> bool {
         self.process.is_some() && !std::mem::replace(&mut self.launched, true)
     }
 
-    pub(super) fn reply(&mut self, op: IncomingOp, reply: OpReply, by: Duration) -> io::Result<()> {
+    pub fn reply(&mut self, op: IncomingOp, reply: OpReply, by: Duration) -> io::Result<()> {
         self.sandbox.sessions.main.reply(op, reply, by)
     }
 
-    pub(super) fn trees(&self) -> Trees {
+    pub fn trees(&self) -> Trees {
         self.sandbox.sessions.main.trees()
     }
 
-    pub(super) fn refuse(&mut self, refused: RefusedOp, by: Duration) -> io::Result<()> {
+    pub fn refuse(&mut self, refused: RefusedOp, by: Duration) -> io::Result<()> {
         self.sandbox.sessions.main.refuse(refused, by)
     }
 
@@ -127,7 +127,7 @@ impl<C: Clock> Agent<C> {
 }
 
 impl<'r, H: Host + 'r> Runtime<'r, H> {
-    pub(super) fn prepared<'s>(
+    pub fn prepared<'s>(
         &mut self,
         scope: Option<&'s Scope<'s, 'r>>,
         id: AgentId,
@@ -139,20 +139,20 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             }
             Err(detail) => {
                 let role = &self.workflow().sandbox(id.role()).name;
-                self.log.note(&format!(
+                self.log.entry(Entry::Note(format!(
                     "agent `{role}`: the agent's sandbox didn't start: {detail}"
-                ))?;
+                )))?;
             }
         }
         if self.starting.remove(&id) == Some(true)
             && let Some(scope) = scope
         {
-            self.tear_down_agent(scope, id)?;
+            self.finish_agent(scope, id)?;
         }
         Ok(())
     }
 
-    pub(super) fn tear_down_agent<'s>(
+    pub fn tear_down_agent<'s>(
         &mut self,
         scope: &'s Scope<'s, 'r>,
         id: AgentId,
@@ -161,14 +161,18 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             *starting = true;
             return Ok(());
         }
+        self.finish_agent(scope, id)
+    }
+
+    fn finish_agent<'s>(&mut self, scope: &'s Scope<'s, 'r>, id: AgentId) -> Result<(), String> {
         let Some(mut agent) = self.agents.remove(&id) else {
             let _ = self.inbox.sender().send(Input::Child(Report::Event(
                 self.clock.now(),
                 Event::AgentTornDown { agent: id },
             )));
-            return self
-                .log
-                .note("the agent's sandbox never started: nothing was collected");
+            return self.log.entry(Entry::Note(
+                "the agent's sandbox never started: nothing was collected".to_owned(),
+            ));
         };
         let dir = self.dir.join(Which::Agent(id).record_dir(self.workflow()));
         let by = self.teardown_due;
@@ -203,7 +207,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         Ok(())
     }
 
-    pub(super) fn start_agents<'s>(&mut self, scope: &'s Scope<'s, 'r>) -> Result<(), String> {
+    pub fn start_agents<'s>(&mut self, scope: &'s Scope<'s, 'r>) -> Result<(), String> {
         let workflow = self.workflow();
         let sandboxes = self.sandboxes;
         // An agent's sandbox is torn down, and what it holds collected, by the teardown's end.
@@ -323,7 +327,7 @@ const SETUP_EXPIRED: &str = "the agent's setup missed the startup deadline";
 
 const SHARED_EXPIRED: &str = "the shared role's setup missed the startup deadline";
 
-pub(super) enum Ready {
+pub enum Ready {
     Agent(AgentId, Result<(), String>),
     Shared(TargetId, Result<(), String>),
 }

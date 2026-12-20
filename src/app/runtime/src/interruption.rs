@@ -4,6 +4,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::Failure;
+
 /// A signal that interrupts a run, by its name, as a run's `outcome.json` records it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Signal {
@@ -16,8 +18,7 @@ pub enum Signal {
 }
 
 impl Signal {
-    /// Its name, as `SIGINT`.
-    pub(crate) fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Int => "SIGINT",
             Self::Term => "SIGTERM",
@@ -26,9 +27,8 @@ impl Signal {
     }
 }
 
-/// The signal that interrupts a run, if one has: the first of SIGINT, SIGTERM and SIGHUP that
-/// [`stdx::signal`] noted, once the process has it catch them ([`stdx::signal::catch`]).
-pub(super) fn signal() -> Option<Signal> {
+/// The first signal caught for this run.
+pub fn signal() -> Option<Signal> {
     let signal = stdx::signal::caught()?;
     let interrupting = match signal {
         rustix::process::Signal::INT => Signal::Int,
@@ -40,12 +40,12 @@ pub(super) fn signal() -> Option<Signal> {
     Some(interrupting)
 }
 
-pub(super) fn check() -> Result<(), Stopped> {
+pub fn check() -> Result<(), Stopped> {
     signal().map_or(Ok(()), |signal| Err(Stopped::Interrupted(signal)))
 }
 
 /// Checks for a signal before publishing, and lets a provider waiting for a lock check again.
-pub(super) fn publish<T>(
+pub fn publish<T>(
     call: impl FnOnce(&dyn Fn() -> bool) -> Result<T, provider::PublishError>,
     context: fmt::Arguments<'_>,
 ) -> Result<T, Stopped> {
@@ -69,8 +69,15 @@ impl From<String> for Stopped {
     }
 }
 
-/// How the run stopped, as words that follow its id: `failed: <reason>`, or `was interrupted by
-/// <signal>`.
+impl Failure for Stopped {
+    fn and(self, error: &str) -> Self {
+        Self::Failed(match self {
+            Self::Failed(reason) => format!("{reason}; {error}"),
+            Self::Interrupted(signal) => format!("{} interrupted the run; {error}", signal.name()),
+        })
+    }
+}
+
 impl fmt::Display for Stopped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

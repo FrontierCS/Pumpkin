@@ -98,7 +98,8 @@ fn check(
         let files = files(&record).join(", ");
         lines.push(format!("{}: {files}", id_form(name)));
         let kept = fs::read_to_string(record.join("ir.json")).unwrap();
-        let encoded = Workflow::parse(&ir).map(|workflow| runtime::ir_json(&workflow));
+        let encoded = Workflow::parse(&ir)
+            .map(|workflow| format!("{}\n", serde_json::to_string_pretty(workflow.ir()).unwrap()));
         lines.push(format!("ir.json is the IR: {}", encoded.ok() == Some(kept)));
         let version = fs::read_to_string(record.join("record.json")).unwrap();
         let mut version: Value = serde_json::from_str(&version).unwrap();
@@ -116,11 +117,11 @@ fn check(
 }
 
 /// The name of the one provider that [`placed`] places a workflow's roles on.
-pub(crate) const PROVIDER: &str = "simulated";
+pub const PROVIDER: &str = "simulated";
 
 /// `ir`, parsed and placed, as a run places it, on one provider, [`PROVIDER`], in the classes that
 /// `ready` declares.
-pub(crate) fn placed(ir: &ir::Workflow, ready: &Ready) -> Result<Placed, String> {
+pub fn placed(ir: &ir::Workflow, ready: &Ready) -> Result<Placed, String> {
     let offered = BTreeMap::from([(Name::try_from(PROVIDER.to_owned()).unwrap(), ready)]);
     let workflow = Workflow::parse(ir).map_err(|errors| errors.to_string())?;
     let placed = placement::place(workflow, offered, |ready| {
@@ -131,7 +132,7 @@ pub(crate) fn placed(ir: &ir::Workflow, ready: &Ready) -> Result<Placed, String>
 }
 
 /// `provider`, as each provider that `placed` places a role on, as a run is prepared on it.
-pub(crate) fn providers_of<'p>(
+pub fn providers_of<'p>(
     placed: &Placed,
     provider: &'p dyn Provider,
 ) -> ByProvider<&'p dyn Provider> {
@@ -442,7 +443,7 @@ fn id_form(id: &str) -> String {
 
 /// Makes the directory `record`, with the `record.json` of a record that this build reads, and
 /// nothing else in it.
-pub(crate) fn begin_record(record: &Path) {
+pub fn begin_record(record: &Path) {
     fs::create_dir_all(record).unwrap();
     let version = r#"{"record_version":"pumpkin.record/v1","args":[]}"#;
     fs::write(record.join("record.json"), version).unwrap();
@@ -526,7 +527,7 @@ fn refuses_an_old_ir_for_its_fault() {
 }
 
 /// Pretty-printed JSON on one line.
-pub(crate) fn compact(json: &str) -> String {
+pub fn compact(json: &str) -> String {
     serde_json::from_str::<Value>(json).unwrap().to_string()
 }
 

@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use schema::ir::{CompanionName, Container};
 
-pub(super) struct Failure {
-    pub(super) reason: String,
-    pub(super) at: Duration,
+pub struct Failure {
+    pub reason: String,
+    pub at: Duration,
     /// Whether a stop ended the wait that failed, as a signal or another failure does.
-    pub(super) stopped: bool,
+    pub stopped: bool,
 }
 
 /// The sessions of `main` and of each companion, in the order declared, if each opened one and
@@ -18,7 +18,7 @@ pub(super) struct Failure {
 ///
 /// The failure is the earliest that no stop caused, or, where a stop caused each, the earliest.
 /// Of two at one time, the container declared first gives it, and the sandbox's end comes last.
-pub(super) fn gathered<S>(
+pub fn gathered<S>(
     main: Result<S, Failure>,
     companions: Vec<(CompanionName, Result<S, Failure>)>,
     ended: Option<Failure>,

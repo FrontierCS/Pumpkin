@@ -15,7 +15,7 @@ use crate::read_error::{ReadError, form, read_optional};
 /// how.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum State {
+pub enum State {
     Finished,
     Failed,
     Interrupted,
@@ -25,7 +25,7 @@ impl State {
     /// The state that the `outcome.json` of the record `dir` gives; `None` while it has none.
     /// Reads nothing of the file but `state`, so a record whose ending this build doesn't read
     /// still gives its state.
-    pub(super) fn read(dir: &Path) -> Result<Option<Self>, ReadError> {
+    pub fn read(dir: &Path) -> Result<Option<Self>, ReadError> {
         let path = dir.join("outcome.json");
         let Some(outcome) = read_outcome(&path)? else {
             return Ok(None);
@@ -52,7 +52,7 @@ pub enum Ending {
 }
 
 /// The `outcome.json` at `path`, parsed; `None` while there is none.
-pub(super) fn read_outcome(path: &Path) -> Result<Option<Value>, ReadError> {
+pub fn read_outcome(path: &Path) -> Result<Option<Value>, ReadError> {
     let Some(bytes) = read_optional(path)? else {
         return Ok(None);
     };
@@ -61,7 +61,7 @@ pub(super) fn read_outcome(path: &Path) -> Result<Option<Value>, ReadError> {
 }
 
 /// How the run whose record is `dir` ended, as its `outcome.json` says; `None` while it has none.
-pub(super) fn read(dir: &Path) -> Result<Option<Ending>, ReadError> {
+pub fn read(dir: &Path) -> Result<Option<Ending>, ReadError> {
     let Some(ended) = ended(dir)? else {
         return Ok(None);
     };

@@ -13,14 +13,14 @@ pub fn clipped(shown: impl fmt::Display, bytes: usize) -> String {
 /// What is written to it, cut to at most a count of bytes, at a character's start. The write that
 /// passes the count, and each after, fails, so that a formatter stops there rather than format what
 /// is cut.
-pub(super) struct Clip {
+pub struct Clip {
     text: String,
     left: usize,
     cut: bool,
 }
 
 impl Clip {
-    pub(super) const fn new(bytes: usize) -> Self {
+    pub const fn new(bytes: usize) -> Self {
         Self {
             text: String::new(),
             left: bytes,
@@ -28,7 +28,7 @@ impl Clip {
         }
     }
 
-    pub(super) fn text(self) -> String {
+    pub fn text(self) -> String {
         self.text
     }
 }

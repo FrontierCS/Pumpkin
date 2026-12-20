@@ -1,6 +1,7 @@
-//! A run as a listing holds it, made where the run's record is: what `ls` and the page's list say
-//! of the run at the time the row was made. `ls`'s lines, `ls --json` and the page each show a
-//! row, and none of them adds a fact of its own.
+//! Assemble the row where the record lives so the CLI and the page can render it
+//! without reading the record again.
+
+pub mod lines;
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -28,21 +29,21 @@ pub struct Row {
     pub phase: Option<Step>,
     /// Under a live run's phase, each of its agents, work targets, calls and leases that hasn't
     /// ended, in the order they began.
-    pub(crate) steps: Vec<Step>,
+    steps: Vec<Step>,
     /// How long an ended run ran, if its record says.
-    pub(crate) ran_seconds: Option<u64>,
+    ran_seconds: Option<u64>,
     /// What the run cost, once its log has begun.
-    pub(crate) spent: Option<Spent>,
+    spent: Option<Spent>,
     /// How many model requests the run made, once its log has begun.
-    pub(crate) requests: Option<u64>,
+    requests: Option<u64>,
     /// The tokens of the run's model requests, once its log has begun.
-    pub(crate) tokens: Option<Tokens>,
+    tokens: Option<Tokens>,
     /// The values that a finished run's final call returned, in their order. A run that finished
     /// without a result has none.
     pub result: Option<Vec<Returned>>,
     /// What a row says in place of a phase or a result. It says why a job's run never started, or
     /// which build made a record that this one can't read.
-    pub(crate) note: Option<String>,
+    note: Option<String>,
     /// What of the run's log this `pumpkin` can't read, as `progress::unread` says it, if any.
     pub unread: Option<String>,
 }
@@ -53,40 +54,40 @@ pub struct Step {
     /// The phase's name, such as `work`, or the step's, such as `job 0`.
     pub name: String,
     /// How long the step has lasted, if the record says since when.
-    pub(crate) seconds: Option<u64>,
+    seconds: Option<u64>,
     /// How long the step may last in all, if it has a bound.
-    pub(crate) bound_seconds: Option<u64>,
+    bound_seconds: Option<u64>,
     /// Whether the step has gone on past its bound, which is a bug. `doing` then ends with the
     /// command that stops the run.
-    pub(crate) past_bound: bool,
+    past_bound: bool,
     /// What the step is doing, in words. It is empty if there is nothing to add to its name.
     pub doing: String,
 }
 
 /// What a run cost in US dollars, as far as its record says.
 #[derive(Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct Spent {
+struct Spent {
     /// The cost, or `None` if no part of it has a price.
-    pub(crate) usd: Option<f64>,
+    pub usd: Option<f64>,
     /// Whether `usd` leaves a part out, as [`runtime::Cost::partial`] says: it is then a lower
     /// bound.
-    pub(crate) partial: bool,
+    pub partial: bool,
 }
 
 /// The tokens of a run's model requests. `input` and `output` are `None` if requests were made and
 /// no response reported its tokens, which is not none used.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Tokens {
-    pub(crate) input: Option<u64>,
-    pub(crate) output: Option<u64>,
-    pub(crate) cached: Option<u64>,
+    input: Option<u64>,
+    output: Option<u64>,
+    cached: Option<u64>,
 }
 
 /// A value of a run's result, by its name.
 #[derive(Serialize, Deserialize)]
 pub struct Returned {
-    pub(crate) name: Name,
-    pub(crate) value: Value,
+    name: Name,
+    value: Value,
 }
 
 impl Row {

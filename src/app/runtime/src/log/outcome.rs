@@ -14,7 +14,7 @@ use crate::{Signal, Stopped};
 /// How a run ended: it finished, or it stopped without an outcome, as [`Stopped`] says.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub(crate) enum Ended {
+pub enum Ended {
     Finished(Finished),
     Failed { reason: String },
     Interrupted { signal: Signal },
@@ -22,9 +22,9 @@ pub(crate) enum Ended {
 
 /// The recorded ending and optional output of every agent, plus the final body's result.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Finished {
+pub struct Finished {
     agents: Vec<AgentEnding>,
-    pub(crate) verdict: Verdict,
+    pub verdict: Verdict,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ struct AgentEnding {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum WorkEnd {
+enum WorkEnd {
     Deadline,
     Finalized,
     AgentExited { status: ExitStatus },
@@ -47,13 +47,13 @@ pub(crate) enum WorkEnd {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Verdict {
+pub enum Verdict {
     Returned { result: Returned },
     NoResult { failure: Failure },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Output {
+struct Output {
     payload: Payload,
     finalized: bool,
 }
@@ -66,12 +66,12 @@ struct Payload {
 
 /// What the final call returned: each name with its value, in the body's order.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Returned {
+pub struct Returned {
     values: Vec<Shown>,
 }
 
 impl Returned {
-    pub(crate) fn values(self) -> Vec<(Name, Value)> {
+    pub fn values(self) -> Vec<(Name, Value)> {
         let values = self.values.into_iter();
         values.map(|shown| (shown.name, shown.value)).collect()
     }
@@ -79,13 +79,13 @@ impl Returned {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Failure {
+pub enum Failure {
     Timeout,
     Error { reason: String },
 }
 
 impl Ended {
-    pub(super) fn of(workflow: &Workflow, ended: &Result<Outcome, Stopped>) -> Self {
+    pub fn of(workflow: &Workflow, ended: &Result<Outcome, Stopped>) -> Self {
         match ended {
             Ok(Outcome { agents, result }) => {
                 let agents = agents

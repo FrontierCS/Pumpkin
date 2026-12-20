@@ -1,13 +1,6 @@
-//! A run's driver: it turns what happens in a run into events for the decision core, and the
-//! core's actions into acts on the run's providers. A role's model requests are answered on
-//! threads of their own, until the core stops allowing their caller's.
-//!
-//! One thread takes every input through a single inbox: the agents' session arrivals, the
-//! reports of each call's and lease's own thread, and the log entries of the model
-//! threads. It gives each to the core as an [`Event`], records the event with the actions the
-//! core returned, and only then performs them. The core reads no clock, so each event carries
-//! the time since the run started, and a [`Event::Tick`] comes once the core's next act is due.
-//! The record's layout belongs to `record` and `log`, and the start of every sandbox to `sandbox`.
+//! The driver records each event and the decision core's response before it
+//! performs the requested actions. The core has no clock, so the driver sends
+//! a tick when a deadline falls between events.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
@@ -24,7 +17,7 @@ use placement::{ByProvider, Placed};
 use provider::{Provider, Reservation, RunTag, UnixTime};
 use route::Serving;
 use schema::ir::{Label, ModelName};
-use schema::sandbox::op::OpReply;
+use schema::sandbox::op::{LeaseStatusReply, OpReply};
 use schema::workflow::{AgentId, ByRole, RoleId, TargetId, Workflow};
 use stdx::Context;
 use stdx::time::Clock as _;
@@ -56,7 +49,8 @@ pub use body::Bodies;
 use budget::Budget;
 pub use budget::{Budgets, budgets};
 use child::{Message, Report};
-pub use host::{Clock, Host, Inbox, System};
+pub use host::System;
+use host::{Clock, Host, Inbox};
 pub use interruption::{Signal, Stopped};
 pub use log::{
     AgentEnd, AgentSpan, CallEnd, CallOf, CallSpan, CallStart, CallerName, Closed, Cost, Direction,
@@ -71,16 +65,13 @@ use op::{Unanswered, accepts, request};
 pub use price::{MAX_USD_PER_MTOK, TokenPrices};
 pub use read_error::ReadError;
 pub use record::{
-    BUILD, Build, Ending, Reaped, Record, RouteEntry, Writer, ir_json, minted, named, new_id,
-    writer,
+    BUILD, Build, Ending, Reaped, Record, RouteEntry, Writer, minted, named, new_id, writer,
 };
 use record::{Lock, Payloads};
 pub use sandbox::fits;
 use sandbox::{Capable, Published, Sandboxes, capable};
 
-// The longest the loop waits on its inbox before it looks for a signal: a stop that comes this
-// late goes unnoticed by the person who asked for it, and the loop wakes for it at most 20 times a
-// second.
+// Bound the delay before an idle driver notices a stop signal.
 const LOOK: Duration = Duration::from_millis(50);
 
 /// What a run's record holds beyond its workflow: the arguments that started the run, what each
@@ -253,7 +244,7 @@ impl<'r, H: Host> Run<'r, H> {
             hard_end: core.hard_end(),
             routes: &self.routes,
             served: BTreeMap::new(),
-            budgets: self.budgets.unspent(),
+            budgets: budget::unspent(&self.budgets),
             dir: &self.dir,
             sandboxes: &sandboxes,
             bodies,
@@ -284,6 +275,23 @@ impl<'r, H: Host> Run<'r, H> {
     }
 }
 
+impl Tokens {
+    fn add(&mut self, usage: &route::Usage) {
+        self.reported += 1;
+        self.input += usage.input_tokens;
+        self.output += usage.output_tokens;
+        if let Some(cached) = usage.cached_tokens {
+            *self.cached.get_or_insert(0) += cached;
+        }
+        if let Some(written) = usage.cache_write_tokens {
+            *self.cache_write.get_or_insert(0) += written;
+        }
+        if let Some(reasoning) = usage.reasoning_tokens {
+            *self.reasoning.get_or_insert(0) += reasoning;
+        }
+    }
+}
+
 fn failed_also<T, E: Failure>(outcome: Result<T, E>, then: Result<(), String>) -> Result<T, E> {
     match (outcome, then) {
         (outcome, Ok(())) => outcome,
@@ -299,15 +307,6 @@ trait Failure: From<String> {
 impl Failure for String {
     fn and(self, error: &str) -> Self {
         format!("{self}; {error}")
-    }
-}
-
-impl Failure for Stopped {
-    fn and(self, error: &str) -> Self {
-        Self::Failed(match self {
-            Self::Failed(reason) => format!("{reason}; {error}"),
-            Self::Interrupted(signal) => format!("{} interrupted the run; {error}", signal.name()),
-        })
     }
 }
 
@@ -429,7 +428,9 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 // As the loop heeds it, so that the record of each sandbox's end after it tells
                 // how long the stop took.
                 Err(interrupted @ Stopped::Interrupted(_)) => {
-                    let noted = self.log.note(&format!("the run {interrupted}"));
+                    let noted = self
+                        .log
+                        .entry(Entry::Note(format!("the run {interrupted}")));
                     failed_also(Err(interrupted), noted)
                 }
                 end => end,
@@ -600,10 +601,10 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 (id, at, arrival)
             }
             Input::Shared(target, at, arrival) => {
-                let event = self
-                    .residents
-                    .get_mut(&target)
-                    .and_then(|resident| resident.arrival(target, at, arrival));
+                let event = self.residents.get_mut(&target).and_then(|resident| {
+                    let reason = resident.arrival(at, arrival)?;
+                    resident.fail(target, at, reason)
+                });
                 return Ok(event.map(|event| (at, event)));
             }
             Input::Child(report) => return self.report(scope, core, report),
@@ -870,13 +871,27 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         };
         match sent {
             Ok(()) => Ok(()),
-            Err(note) => self.log.note(&note),
+            Err(note) => self.log.entry(Entry::Note(note)),
         }
     }
 
     fn stop_job(&mut self, job: JobId) {
         // A call whose thread has ended has nothing left to stop.
         let _ = self.call(job).orders.send(Message::Stop);
+    }
+
+    fn owner(&self, caller: Caller) -> Option<AgentId> {
+        match caller {
+            Caller::Agent(agent) => Some(agent),
+            Caller::Job(job) => self.jobs.get(&job).and_then(|call| call.owner),
+        }
+    }
+
+    fn answer_body(&mut self, job: JobId, result: Result<LeaseStatusReply, String>) {
+        let _ = self
+            .call(job)
+            .orders
+            .send(Message::Order(relay::Order::Body(result)));
     }
 
     fn call(&mut self, job: JobId) -> &mut Called {

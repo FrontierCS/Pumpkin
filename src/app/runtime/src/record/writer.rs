@@ -39,10 +39,10 @@ pub fn writer(dir: &Path) -> Result<Writer, ReadError> {
     writer_of(&path, &read_record_json(dir, &path)?)
 }
 
-pub(super) fn writer_of(path: &Path, record: &Value) -> Result<Writer, ReadError> {
+pub fn writer_of(path: &Path, record: &Value) -> Result<Writer, ReadError> {
     match &record["pumpkin"] {
         Value::Null => Ok(Writer::Older),
-        build if *build == BUILD.json() => Ok(Writer::This),
+        build if *build == serde_json::json!(BUILD) => Ok(Writer::This),
         build => shown(build).map(Writer::Other).ok_or_else(|| {
             ReadError::Form(format!(
                 "{} holds pumpkin {build}: expected the build that made it, \
@@ -53,7 +53,7 @@ pub(super) fn writer_of(path: &Path, record: &Value) -> Result<Writer, ReadError
     }
 }
 
-pub(super) fn read_record_json(dir: &Path, path: &Path) -> Result<Value, ReadError> {
+pub fn read_record_json(dir: &Path, path: &Path) -> Result<Value, ReadError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound && !dir.is_dir() => {

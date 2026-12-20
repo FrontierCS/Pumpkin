@@ -83,18 +83,18 @@ const GOT: Limits = Limits {
 };
 
 /// A call of a body on a target that its child has started.
-pub(crate) struct Call<'c> {
-    pub(crate) job: JobId,
+pub struct Call<'c> {
+    pub job: JobId,
     /// The target, whose `cwd` and `env` its commands run with.
-    pub(crate) target: &'c workflow::Target,
-    pub(crate) of: &'c Of<'c>,
-    pub(crate) inputs: Vec<Stored>,
+    pub target: &'c workflow::Target,
+    pub of: &'c Of<'c>,
+    pub inputs: Vec<Stored>,
     /// The longest the body may drive the target, from its start.
-    pub(crate) timeout: Duration,
+    pub timeout: Duration,
 }
 
 /// Whose body a call calls.
-pub(crate) enum Of<'r> {
+pub enum Of<'r> {
     /// A job function's, with the arguments its caller gave.
     Function {
         function: &'r JobFunction,
@@ -107,7 +107,7 @@ pub(crate) enum Of<'r> {
 }
 
 impl Of<'_> {
-    pub(crate) fn target(&self) -> TargetId {
+    pub fn target(&self) -> TargetId {
         match self {
             Self::Function { function, .. } => function.target,
             Self::Final { final_call, .. } => final_call.target,
@@ -116,7 +116,7 @@ impl Of<'_> {
 }
 
 /// How a body's call ended.
-pub(crate) enum Ended {
+pub enum Ended {
     /// The body returned these names and values, in order.
     Returned(Vec<(Name, Value)>),
     /// The body didn't return, for this reason.
@@ -132,7 +132,7 @@ pub(crate) enum Ended {
 /// is to be done by the call's timeout, from the body's start; a stop of the core's, and the
 /// timeout's passing, cut the call short at the body's next ask of the target, or while a command
 /// it ran runs. Meanwhile relays the target's ops and model requests to the loop.
-pub(crate) fn evaluate<H: Host>(
+pub fn evaluate<H: Host>(
     bodies: &dyn Bodies,
     call: &Call<'_>,
     child: &mut Child<'_, H, crate::relay::Order>,
@@ -216,7 +216,7 @@ impl Cut {
 
 /// The input directory on one sandbox, reused only by its serialized calls.
 #[derive(Default)]
-pub(crate) enum Stdin {
+pub enum Stdin {
     #[default]
     Unused,
     Empty,

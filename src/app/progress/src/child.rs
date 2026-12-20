@@ -12,7 +12,7 @@ use stdx::terminal::Text;
 
 use super::{clipped, placed, result, span};
 
-pub(super) fn call_name(call: &CallSpan) -> String {
+pub fn call_name(call: &CallSpan) -> String {
     match &call.of {
         CallOf::Function(function) => {
             let mut name = format!("{function} job {}", call.job);
@@ -27,12 +27,12 @@ pub(super) fn call_name(call: &CallSpan) -> String {
 
 /// When `call` ended: as its end was reported, or as its sandbox was gone, for one stopped short of
 /// that report.
-pub(super) fn ended(call: &CallSpan) -> Option<Duration> {
+pub fn ended(call: &CallSpan) -> Option<Duration> {
     (call.end.as_ref().map(|(at, ..)| *at)).or(call.sandbox.gone)
 }
 
 /// How `call` ended, as its line and its milestone say it.
-pub(super) fn call_end(call: &CallSpan) -> String {
+pub fn call_end(call: &CallSpan) -> String {
     match &call.end {
         Some((_, CallEnd::Result(values), _)) => result(values),
         Some((_, CallEnd::Failed(reason), _)) => super::call_failed(reason),
@@ -77,7 +77,7 @@ pub fn called(call: &CallSpan) -> String {
 
 /// What ends the line of a call's end if its route barred any of its model requests for a spent
 /// model budget, as `; 1 model request barred by judge's model budget`; else nothing.
-pub(super) fn over_budget(call: &CallSpan) -> String {
+pub fn over_budget(call: &CallSpan) -> String {
     let Some((_, _, Some(count))) = call.end else {
         return String::new();
     };
@@ -107,16 +107,16 @@ pub fn leased(lease: &LeaseSpan, now: Duration) -> String {
     line
 }
 
-pub(super) fn lease_name(lease: &LeaseSpan) -> String {
+pub fn lease_name(lease: &LeaseSpan) -> String {
     let name = format!("{} lease {}", lease.grant, lease.lease);
     format!("{name} of {}", super::caller_lane(lease.holder))
 }
 
 /// How a sandbox that the core never ended ended: deleted as the run stopped short of the core's
 /// end.
-pub(super) const STOPPED: &str = "deleted as the run stopped";
+const STOPPED: &str = "deleted as the run stopped";
 
-pub(super) fn lease_end(lease: &LeaseSpan) -> String {
+pub fn lease_end(lease: &LeaseSpan) -> String {
     match (&lease.failed, lease.closed) {
         (Some(reason), _) => format!("failed: {}", Text::line(reason)),
         (None, Some((_, Closed::Asked))) => "closed by its holder".to_owned(),
@@ -128,7 +128,7 @@ pub(super) fn lease_end(lease: &LeaseSpan) -> String {
     }
 }
 
-pub(super) fn command(work: &Work) -> String {
+pub fn command(work: &Work) -> String {
     let shown = |text: &str, bytes| clipped(Text::line(text), bytes);
     let (what, ended) = match work {
         Work::Command {
@@ -177,7 +177,7 @@ const COMMAND_SHOWN_BYTES: usize = 60;
 /// The most bytes of each path of a lease's transfer that `ls` and a summary show.
 const PATH_SHOWN_BYTES: usize = 40;
 
-pub(super) fn exited(status: ExitStatus) -> String {
+pub fn exited(status: ExitStatus) -> String {
     match status {
         ExitStatus::Code(code) => format!("exited {code}"),
         ExitStatus::Signal(signal) => format!("ended by signal {signal}"),

@@ -42,11 +42,11 @@ mod assets;
 mod meets;
 
 use assets::{Holding, holding};
-pub(super) use meets::Sessions;
+pub use meets::Sessions;
 use meets::{Listening, Meets, Registrations, WithCompanions, listening};
 
 /// The most entries, files and directories, that the host collects from a sandbox in one tree.
-pub(super) const ENTRIES: u64 = 100_000;
+pub const ENTRIES: u64 = 100_000;
 
 // An asset holds no more files than the host collects from a sandbox in one tree.
 const _: () = assert!(ENTRIES >= schema::ir::MAX_ASSET_FILES as u64);
@@ -58,7 +58,7 @@ const PUMPKIN: Limits = Limits {
 };
 
 /// Each phase's roles on `provider`, as the provider reserves them.
-pub(super) fn phases(placed: &Placed, provider: &Name) -> Vec<Vec<Role>> {
+pub fn phases(placed: &Placed, provider: &Name) -> Vec<Vec<Role>> {
     let workflow = placed.workflow();
     (workflow.capacity().phases().into_iter())
         .map(|phase| {
@@ -83,7 +83,7 @@ fn provider_role(workflow: &Workflow, role: RoleId, instances: NonZeroU32) -> Ro
     }
 }
 
-pub(super) struct Capable<'p> {
+pub struct Capable<'p> {
     listening: Listening<'p>,
     holding: Holding<'p>,
 }
@@ -119,7 +119,7 @@ pub fn fits(
     Ok(ParseErrors::check(refused))
 }
 
-pub(super) fn capable<'p>(
+pub fn capable<'p>(
     placed: &Placed,
     providers: &ByProvider<&'p dyn Provider>,
 ) -> Result<Capable<'p>, String> {
@@ -129,7 +129,7 @@ pub(super) fn capable<'p>(
 }
 
 /// What a run puts on each provider before any sandbox starts, and the directory of its sockets.
-pub(super) struct Published<'p> {
+pub struct Published<'p> {
     providers: ByProvider<Hosting<'p>>,
     images: ByRole<ImageRef>,
     assets: assets::Held,
@@ -138,7 +138,7 @@ pub(super) struct Published<'p> {
 }
 
 /// Starts, records and deletes the sandboxes of one run.
-pub(super) struct Sandboxes<'p, H: Host> {
+pub struct Sandboxes<'p, H: Host> {
     run: RunTag,
     placed: &'p Placed,
     providers: ByProvider<Hosting<'p>>,
@@ -180,7 +180,7 @@ struct Hosting<'p> {
 /// Whose sandbox: the agent's, a `work_phase` target's, a call's target, or an instance of a
 /// lease's runner.
 #[derive(Clone, Copy)]
-pub(super) enum Which {
+pub enum Which {
     Agent(AgentId),
     Shared(TargetId),
     Call(JobId, TargetId, u32),
@@ -203,7 +203,7 @@ impl Which {
         }
     }
 
-    pub(super) fn record_dir(self, workflow: &Workflow) -> String {
+    pub fn record_dir(self, workflow: &Workflow) -> String {
         match self {
             Self::Agent(agent) => {
                 format!("agents/{}", workflow.sandbox(agent.role()).name)
@@ -214,7 +214,7 @@ impl Which {
         }
     }
 
-    pub(super) fn noun(self) -> &'static str {
+    pub fn noun(self) -> &'static str {
         match self {
             Self::Agent(_) => "the agent's",
             Self::Shared(_) => "the shared role's",
@@ -224,7 +224,7 @@ impl Which {
     }
 
     /// The sandbox's name, unique within its run.
-    pub(super) fn name(self) -> Name {
+    pub fn name(self) -> Name {
         let name = match self {
             Self::Agent(agent) => SandboxName::Agent(agent.role().index()),
             Self::Shared(target) => SandboxName::Shared(target.role().index()),
@@ -246,7 +246,7 @@ impl Which {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// A sandbox's name within its run, as [`Which::name`] makes it.
-pub(super) enum SandboxName {
+pub enum SandboxName {
     Agent(usize),
     Shared(usize),
     Job(u64),
@@ -285,7 +285,7 @@ impl<'de> Deserialize<'de> for SandboxName {
     }
 }
 
-pub(super) enum Unstarted {
+pub enum Unstarted {
     Uncreated(String),
     Created {
         which: Which,
@@ -301,7 +301,7 @@ impl From<String> for Unstarted {
 }
 
 impl Unstarted {
-    pub(super) fn reason(&self) -> &str {
+    pub fn reason(&self) -> &str {
         match self {
             Self::Uncreated(reason) | Self::Created { reason, .. } => reason,
         }
@@ -309,7 +309,7 @@ impl Unstarted {
 
     /// Returns the start failure with console evidence. An error also means that deletion
     /// or its record failed, so this instance cannot acknowledge the work teardown.
-    pub(super) fn dispose(self, sandboxes: &Sandboxes<'_, impl Host>) -> Result<String, String> {
+    pub fn dispose(self, sandboxes: &Sandboxes<'_, impl Host>) -> Result<String, String> {
         match self {
             Self::Uncreated(reason) => Ok(reason),
             Self::Created { which, id, reason } => sandboxes.unstarted(which, &id, &reason),
@@ -318,15 +318,15 @@ impl Unstarted {
 }
 
 /// A sandbox whose sessions are up, to be deleted through [`Sandboxes::delete`].
-pub(super) struct Started<C> {
+pub struct Started<C> {
     which: Which,
     id: SandboxId,
-    pub(super) sessions: Sessions<C>,
+    pub sessions: Sessions<C>,
 }
 
 impl<'p> Published<'p> {
     /// Stops as interrupted before each publish once a signal has come, as one may take minutes.
-    pub(super) fn create(
+    pub fn create(
         run: &RunTag,
         providers: &ByProvider<&'p dyn Provider>,
         placed: &'p Placed,
@@ -401,7 +401,7 @@ impl<'p> Published<'p> {
 }
 
 impl<'p, H: Host> Sandboxes<'p, H> {
-    pub(super) fn new(
+    pub fn new(
         published: Published<'p>,
         run: RunTag,
         placed: &'p Placed,
@@ -440,7 +440,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
     /// the caller owns disposal, so it can release prepared peers before a console read or
     /// deletion. `wrap` makes what `arrivals` takes of an arrival on the session of the container
     /// that it is given. That is `main`, but in a runner's sandbox.
-    pub(super) fn start<T: Send + 'static>(
+    pub fn start<T: Send + 'static>(
         &self,
         which: Which,
         ops: Option<OpPayloadLimit>,
@@ -455,17 +455,14 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         // end, as the run is abandoned then.
         let by_unix = time::left(clock, by).map_or(now, |left| now.saturating_add(left));
         let role = which.role();
-        let model = self.workflow().model(role).is_some();
+        let workflow = self.placed.workflow();
+        let model = workflow.model(role).is_some();
         let placement = self.placed.placement(role);
         let hosting = self.providers.get(&placement.provider);
         let create = Create {
             run: self.run.clone(),
             name,
-            role: provider_role(
-                self.workflow(),
-                role,
-                self.workflow().capacity().instances(role),
-            ),
+            role: provider_role(workflow, role, workflow.capacity().instances(role)),
             instance: which.instance(),
             class: placement.class.clone(),
             image: self.images.get(role).clone(),
@@ -601,7 +598,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         if disposed { Ok(reason) } else { Err(reason) }
     }
 
-    pub(super) fn workflow(&self) -> &'p Workflow {
+    pub fn workflow(&self) -> &'p Workflow {
         self.placed.workflow()
     }
 
@@ -614,10 +611,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
     }
 
     /// Deletes the sandbox and returns its log entries and any failure of the delete or its record.
-    pub(super) fn delete(
-        &self,
-        started: Started<H::Clock>,
-    ) -> (Vec<log::Entry>, Result<(), String>) {
+    pub fn delete(&self, started: Started<H::Clock>) -> (Vec<log::Entry>, Result<(), String>) {
         let Started {
             which,
             id,
@@ -704,7 +698,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
 
     /// After work drains, sweeps providers whose failed creates could have allocated an instance.
     /// A provider can list such an instance only later. It never received a work command.
-    pub(super) fn finish_work(&self) -> Result<(), String> {
+    pub fn finish_work(&self) -> Result<(), String> {
         let unnamed = std::mem::take(&mut stdx::unpoisoned(self.inventory.lock()).unnamed);
         if unnamed.is_empty() {
             return Ok(());
@@ -714,7 +708,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
 
     /// Deletes what each provider still lists of the run, so that a run ends with none of its
     /// sandboxes left, and records each delete.
-    pub(super) fn sweep(&self) -> Result<(), String> {
+    pub fn sweep(&self) -> Result<(), String> {
         self.sweep_on(|_| true)
     }
 
@@ -742,20 +736,20 @@ impl<'p, H: Host> Sandboxes<'p, H> {
     }
 }
 
-pub(super) struct Deleted {
-    pub(super) sandbox: Option<Name>,
-    pub(super) provider: Name,
-    pub(super) id: SandboxId,
+pub struct Deleted {
+    pub sandbox: Option<Name>,
+    pub provider: Name,
+    pub id: SandboxId,
 }
 
-pub(super) struct SweepReport {
+pub struct SweepReport {
     /// Only providers whose list, deletes and receipts all succeeded.
-    pub(super) listed: Vec<(Name, Vec<SandboxId>)>,
-    pub(super) ended: Vec<(Name, SandboxId)>,
-    pub(super) result: Result<(), String>,
+    pub listed: Vec<(Name, Vec<SandboxId>)>,
+    pub ended: Vec<(Name, SandboxId)>,
+    pub result: Result<(), String>,
 }
 
-pub(super) fn sweep<'p>(
+pub fn sweep<'p>(
     providers: impl IntoIterator<Item = (&'p Name, &'p dyn Sweep)>,
     run: &RunTag,
     known: &[(Name, SandboxId)],
@@ -862,7 +856,7 @@ impl<'c, C: Clock> Looks<'c, C> {
 
 /// How a sandbox runs `command`: with no standard input, and its output written into the
 /// sandbox's `.pumpkin` directory.
-pub(super) fn launch(command: &Command) -> Launch {
+pub fn launch(command: &Command) -> Launch {
     let Command { argv, env, cwd } = command;
     Launch {
         argv: argv.clone(),
@@ -877,7 +871,7 @@ pub(super) fn launch(command: &Command) -> Launch {
 /// Collects `dir` of the sandbox's `.pumpkin` directory into the same path under `record`, a new
 /// directory there, within the `PUMPKIN` limits, by `by`. After a failure it holds what arrived
 /// before.
-pub(super) fn collect(
+pub fn collect(
     session: &mut Session<impl Clock>,
     dir: &RelativePath,
     record: &Path,
@@ -886,7 +880,7 @@ pub(super) fn collect(
     collect_as(session, dir, &record.join(dir.as_str()), by)
 }
 
-pub(super) fn collect_as(
+pub fn collect_as(
     session: &mut Session<impl Clock>,
     dir: &RelativePath,
     into: &Path,

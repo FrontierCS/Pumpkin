@@ -23,8 +23,8 @@ use serde_json::{Map, Value, json};
 use stdx::Context;
 
 use super::TokenPrices;
-use super::log::{self, LogFold, Place, Readout};
-use super::model::{KeptPart, KeptRequest};
+use super::log::{self, Place, Readout};
+use super::model::KeptRequest;
 use super::read_error::{ReadError, failed, form, open_required, read_optional};
 
 mod ending;
@@ -35,7 +35,7 @@ mod used;
 mod writer;
 
 pub use ending::Ending;
-pub(super) use payload::reference;
+pub use payload::reference;
 pub use reap::Reaped;
 pub use writer::{Writer, writer};
 use writer::{read_record_json, writer_of};
@@ -50,25 +50,20 @@ pub const BUILD: Build = Build {
     commit: commit(env!("PUMPKIN_COMMIT_HASH"), env!("PUMPKIN_COMMIT_DATE")),
 };
 
-/// A build of Pumpkin: its version, and the commit it was built from if it was made in a git
-/// checkout of Pumpkin's repository.
-///
-/// It is shown as its version alone, `0.0.0`, or with the commit's first 9 hexadecimal digits and
-/// its date, `0.0.0 (0f3a2b1c9 2026-11-08)`.
-#[derive(Clone, Copy, Debug)]
+/// The build that wrote a record. A source archive may have no Git metadata.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Build {
     version: &'static str,
     commit: Option<Commit>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 struct Commit {
     hash: &'static str,
     date: &'static str,
 }
 
 const fn commit(hash: &'static str, date: &'static str) -> Option<Commit> {
-    // A constant that fails this fails to compile.
     assert!(
         hash.is_empty() == date.is_empty(),
         "the build script sets the commit's hash and date on every build, each empty if and only \
@@ -78,20 +73,6 @@ const fn commit(hash: &'static str, date: &'static str) -> Option<Commit> {
         None
     } else {
         Some(Commit { hash, date })
-    }
-}
-
-impl Build {
-    /// The hash of the commit it was built from, if there was one.
-    #[must_use]
-    pub fn commit_hash(self) -> Option<&'static str> {
-        self.commit.map(|commit| commit.hash)
-    }
-
-    fn json(self) -> Value {
-        let Self { version, commit } = self;
-        let commit = commit.map(|Commit { hash, date }| json!({ "hash": hash, "date": date }));
-        json!({ "version": version, "commit": commit })
     }
 }
 
@@ -122,7 +103,7 @@ fn write_build(
 /// one is lost, which only [`Record::reap`] writes then. The lock goes with the process, however it
 /// ends, and child processes don't inherit it, as `File`s are close-on-exec.
 #[derive(Debug)]
-pub(super) struct Lock {
+pub struct Lock {
     _file: File,
 }
 
@@ -204,7 +185,7 @@ pub fn named<'n>(names: &'n [String], run: &str, among: &str) -> Result<&'n str,
 /// It is made as `.<id>.partial`, renamed to `<id>` once locked, so that no reader of `runs` sees
 /// it before its lock. Fails, before it makes anything, if another user could rename an entry on
 /// the path to `runs`.
-pub(super) fn create(runs: &Path, id: &str, args: &[String]) -> Result<(PathBuf, Lock), String> {
+pub fn create(runs: &Path, id: &str, args: &[String]) -> Result<(PathBuf, Lock), String> {
     create_dirs(runs)?;
     // Only the checked path is used from here on: a symlink on `runs` as given may sit in a
     // directory another user may write, who could repoint it once the check is done.
@@ -232,7 +213,7 @@ fn fill(partial: &Path, dir: &Path, runs: &Path, args: &[String]) -> Result<Lock
     write_json(
         partial,
         "record.json",
-        &json!({ "record_version": RECORD_VERSION, "pumpkin": BUILD.json(), "args": args }),
+        &json!({ "record_version": RECORD_VERSION, "pumpkin": BUILD, "args": args }),
     )?;
     let log = partial.join("driver.log");
     File::create(&log).context(log.display())?;
@@ -268,6 +249,10 @@ impl Record {
                 dir.display()
             )));
         };
+        Self::read_in(dir, id)
+    }
+
+    fn read_in(dir: &Path, id: &str) -> Result<Self, ReadError> {
         let path = dir.join("record.json");
         let record = read_record_json(dir, &path)?;
         if record["record_version"] != RECORD_VERSION {
@@ -305,7 +290,7 @@ impl Record {
 
     /// Opens the record in `runs` that `run` names, as [`named`] reads it.
     pub fn find(runs: &Path, run: &str) -> Result<Self, String> {
-        let names = names(runs)?;
+        let names = Self::names(runs)?;
         let id = named(&names, run, &format!("in {}", runs.display()))?;
         Ok(Self::open(&runs.join(id))?)
     }
@@ -319,7 +304,7 @@ impl Record {
             let has = dir.join("record.json").try_exists();
             let record = match has.map_err(failed(dir.display())) {
                 Ok(false) => continue,
-                Ok(true) => Self::open(&dir),
+                Ok(true) => Self::read_in(&dir, &name),
                 Err(error) => Err(error),
             };
             records.insert(name, record);
@@ -327,9 +312,7 @@ impl Record {
         Ok(records)
     }
 
-    /// The names of the directories in `runs` that may hold a record, in order of id, oldest
-    /// first. Leaves out each name that starts with `.`, a record in the making or being removed,
-    /// or with no digit, as an id of [`new_id`]'s does.
+    /// Candidate run directories in id order, including runs whose record is incomplete.
     pub fn names(runs: &Path) -> Result<Vec<String>, String> {
         names(runs)
     }
@@ -394,11 +377,6 @@ impl Record {
         log::progress(&self.dir)
     }
 
-    /// A fold of the run log, which has taken nothing yet.
-    pub fn fold(&self) -> LogFold {
-        LogFold::new(&self.dir)
-    }
-
     /// Model request `number`'s body, rebuilt from the items that the record keeps, as it went
     /// upstream or, if the route refused it, as its client sent it. Fails if the log names no such
     /// request, an item is missing, or the rebuilt body's SHA-256 isn't the one that the log holds.
@@ -409,26 +387,7 @@ impl Record {
     /// Model request `number`'s body as the record keeps it: apart, as `kept`, the `kept.request`
     /// of the log's `model_answered` line for it, says, or else whole.
     pub fn kept_request(&self, number: u64, kept: &Value) -> Result<KeptRequest, String> {
-        let Value::Object(kept) = kept else {
-            return Err(format!(
-                "the run log's `kept.request` is {kept}: expected an object"
-            ));
-        };
-        if let Some(parts) = super::model::kept_parts(&self.dir, number, kept)? {
-            return Ok(parts);
-        }
-        let path = super::model::kept_file(&self.dir, number, "request")?;
-        let bytes = fs::read(&path).context(path.display())?;
-        let Ok(Value::Object(fields)) = serde_json::from_slice(&bytes) else {
-            return Err(format!("{}: the body is no JSON object", path.display()));
-        };
-        let fields = fields.into_iter();
-        Ok(KeptRequest {
-            conversation: None,
-            fields: fields
-                .map(|(field, value)| (field, KeptPart::Sent(value)))
-                .collect(),
-        })
+        super::model::kept_request(&self.dir, number, kept)
     }
 
     /// The bytes of model request `number`'s response as the record keeps it; while it is in
@@ -452,7 +411,7 @@ impl Record {
     /// is there. Calls `following` first if the run is live, which is to say that the wait is a
     /// long one.
     pub fn wait(&self, following: impl FnOnce()) -> Result<Ending, String> {
-        if let Some(ending) = self.ending()? {
+        if let Some(ending) = self.current_ending()? {
             return Ok(ending);
         }
         following();
@@ -465,6 +424,10 @@ impl Record {
     /// How the run ended, or was lost, as [`wait`](Self::wait) finds it; `None` while the run is
     /// live. Does not wait.
     pub fn ending(&self) -> Result<Option<Ending>, ReadError> {
+        self.current_ending()
+    }
+
+    fn current_ending(&self) -> Result<Option<Ending>, ReadError> {
         let (pid, pid_path) = self.pid_file()?;
         // An `outcome.json` is the record's last write, so it decides before the lock does.
         if let Some(ending) = ending::read(&self.dir)? {
@@ -582,7 +545,7 @@ fn names(runs: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-pub(super) fn sockets(dir: &Path) -> PathBuf {
+pub fn sockets(dir: &Path) -> PathBuf {
     dir.join("sockets")
 }
 
@@ -688,7 +651,7 @@ fn entries(file: &str) -> impl Iterator<Item = (&str, u32, std::str::Split<'_, c
 
 /// The content of `provider.json`: what each provider declared (`report`, `classes`), each role's
 /// place, and each role's route, with the prices that the machine's configuration gave.
-pub(super) fn provided(
+pub fn provided(
     placed: &Placed,
     providers: &ByProvider<&dyn Provider>,
     routes: &ByRole<Vec<Serving>>,
@@ -755,7 +718,7 @@ pub(super) fn provided(
 }
 
 /// The workflow's IR as a run's `ir.json` holds it: the IR's one encoding as text.
-pub fn ir_json(workflow: &Workflow) -> String {
+fn ir_json(workflow: &Workflow) -> String {
     // Not through a `Value`, which sorts an object's keys, so that the text keeps the IR's order.
     let Ok(ir) = serde_json::to_string_pretty(workflow.ir()) else {
         unreachable!("the IR's maps are keyed by strings, which JSON can hold");
@@ -765,17 +728,17 @@ pub fn ir_json(workflow: &Workflow) -> String {
 
 /// Writes `dir/name`, one of the files that a reap reads, as `value`, so that it lasts through a
 /// crash of the machine.
-pub(super) fn write_json(dir: &Path, name: &str, value: &Value) -> Result<(), String> {
+pub fn write_json(dir: &Path, name: &str, value: &Value) -> Result<(), String> {
     replace(dir, name, format!("{value:#}\n").as_bytes(), Lasts::Synced)
 }
 
-pub(super) fn write_ir(dir: &Path, workflow: &Workflow) -> Result<(), String> {
+pub fn write_ir(dir: &Path, workflow: &Workflow) -> Result<(), String> {
     replace(dir, "ir.json", ir_json(workflow).as_bytes(), Lasts::Written)
 }
 
 /// Writes `dir`'s `sandbox.json`, `dir` made if need be: the sandbox's provider and id, its GPUs if
 /// known, and how its latest delete went, if one was tried.
-pub(super) fn write_sandbox(
+pub fn write_sandbox(
     dir: &Path,
     provider: &Name,
     id: &SandboxId,
@@ -863,12 +826,12 @@ fn sync_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// The record's `payloads/`, where each accepted payload is kept under the digest of its bytes.
-pub(super) struct Payloads {
+pub struct Payloads {
     dir: PathBuf,
 }
 
 impl Payloads {
-    pub(super) fn create(record: &Path) -> Result<Self, String> {
+    pub fn create(record: &Path) -> Result<Self, String> {
         let dir = record.join("payloads");
         fs::create_dir(&dir).context(dir.display())?;
         Ok(Self { dir })
@@ -876,7 +839,7 @@ impl Payloads {
 
     /// Keeps `bytes`, whose reference is `payload`, unless a payload of that digest is kept
     /// already: a file has a digest's name only once it holds all of its bytes.
-    pub(super) fn store(&self, bytes: &[u8], payload: &PayloadRef) -> Result<(), String> {
+    pub fn store(&self, bytes: &[u8], payload: &PayloadRef) -> Result<(), String> {
         let path = self.path(&payload.digest);
         match fs::symlink_metadata(&path) {
             Ok(_) => Ok(()),
@@ -887,7 +850,7 @@ impl Payloads {
         }
     }
 
-    pub(super) fn stored(&self, payload: &PayloadRef) -> Stored {
+    pub fn stored(&self, payload: &PayloadRef) -> Stored {
         Stored {
             path: self.path(&payload.digest),
             reference: payload.clone(),
@@ -899,14 +862,14 @@ impl Payloads {
     }
 }
 
-pub(super) struct Stored {
+pub struct Stored {
     path: PathBuf,
-    pub(super) reference: PayloadRef,
+    pub reference: PayloadRef,
 }
 
 impl Stored {
     /// The payload's bytes. Fails if the file's size or digest isn't the reference's.
-    pub(super) fn read(&self) -> Result<Vec<u8>, String> {
+    pub fn read(&self) -> Result<Vec<u8>, String> {
         let bytes = fs::read(&self.path).context(self.path.display())?;
         let read = reference(&bytes);
         if read != self.reference {
@@ -925,7 +888,7 @@ impl Stored {
 
 /// What `dir`, where a sandbox's `out` and `log` were collected, holds of each, for the run log:
 /// `out, 0 files of 0 bytes; log, 2 files of 481 bytes`.
-pub(super) fn collected(dir: &Path) -> String {
+pub fn collected(dir: &Path) -> String {
     let parts = [out_dir(), log_dir()].map(|part| match tree_size(&dir.join(part.as_str())) {
         Ok(TreeSize { files, bytes }) => {
             let noun = if files == 1 { "file" } else { "files" };

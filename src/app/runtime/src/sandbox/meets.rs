@@ -30,7 +30,7 @@ use gathered::{Failure, gathered};
 /// How a provider's sandboxes and the gateway meet ([`Meeting`](provider::Meeting)), with what the
 /// run supplies for it.
 #[derive(Clone, Copy)]
-pub(super) enum Meets<'p> {
+pub enum Meets<'p> {
     Sockets(&'p dyn Creator<SocketDial>),
     Private(
         &'p dyn Creator<PrivateDial, (Created, Admits)>,
@@ -40,7 +40,7 @@ pub(super) enum Meets<'p> {
 }
 
 impl Meets<'_> {
-    pub(super) fn create(
+    pub fn create(
         self,
         sockets: &Sockets,
         create: &Create,
@@ -76,20 +76,20 @@ impl Meets<'_> {
 }
 
 /// A runner's companions on the provider whose sandboxes hold them, which listen.
-pub(super) struct WithCompanions<'p> {
+pub struct WithCompanions<'p> {
     listens: &'p dyn Listens,
     dialer: &'p Dialer,
     companions: Vec<((CompanionId, &'p Companion), ImageRef)>,
 }
 
-pub(super) struct Registrations {
-    pub(super) main: Pending,
-    pub(super) companions: Vec<(CompanionId, CompanionName, Pending)>,
+pub struct Registrations {
+    pub main: Pending,
+    pub companions: Vec<(CompanionId, CompanionName, Pending)>,
 }
 
 impl WithCompanions<'_> {
     /// Inner `Err` means the sandbox was created but cannot be met.
-    pub(super) fn create(
+    pub fn create(
         &self,
         create: &Create,
     ) -> Result<(Created, Result<Registrations, String>), String> {
@@ -145,13 +145,13 @@ impl WithCompanions<'_> {
     }
 }
 
-pub(crate) struct Listening<'p>(BTreeMap<RunnerId, &'p dyn Listens>);
+pub struct Listening<'p>(BTreeMap<RunnerId, &'p dyn Listens>);
 
 /// Each runner of `placed` that declares companions, with its provider, of `providers`, as only a
 /// sandbox that listens holds any.
 ///
 /// Fails if such a runner is placed on a provider whose sandboxes don't listen.
-pub(crate) fn listening<'p>(
+pub fn listening<'p>(
     placed: &Placed,
     providers: &ByProvider<&'p dyn Provider>,
 ) -> Result<Listening<'p>, String> {
@@ -187,7 +187,7 @@ pub(crate) fn listening<'p>(
 /// to meet the gateway through `dialer`.
 ///
 /// Stops as interrupted before each batch once a signal has come.
-pub(super) fn publish_companions<'p>(
+pub fn publish_companions<'p>(
     placed: &'p Placed,
     providers: &ByProvider<Hosting<'p>>,
     listening: &Listening<'p>,
@@ -231,13 +231,13 @@ pub(super) fn publish_companions<'p>(
 
 /// The sessions of a sandbox's containers: `main`'s, and one for each companion that its role
 /// declares, in that order.
-pub(crate) struct Sessions<C> {
-    pub(crate) main: Session<C>,
+pub struct Sessions<C> {
+    pub main: Session<C>,
     companions: Vec<Session<C>>,
 }
 
 impl<C> Sessions<C> {
-    pub(crate) fn companion(&mut self, id: CompanionId) -> &mut Session<C> {
+    pub fn companion(&mut self, id: CompanionId) -> &mut Session<C> {
         &mut self.companions[id.index()]
     }
 }
@@ -262,7 +262,7 @@ type Opens<T, W> = (Option<OpPayloadLimit>, bool, Sender<T>, W);
 impl<H: Host> Sandboxes<'_, H> {
     /// Meets all containers concurrently; the first failure (including sandbox or session end)
     /// cancels the remaining waits and drops any opened sessions.
-    pub(super) fn meet<T: Send + 'static>(
+    pub fn meet<T: Send + 'static>(
         &self,
         (which, id, provider): (Which, &SandboxId, &dyn Provider),
         registrations: Registrations,

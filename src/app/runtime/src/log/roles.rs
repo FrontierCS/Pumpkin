@@ -15,22 +15,22 @@ use crate::read_error::{ReadError, read_optional};
 
 /// What the IR and `provider.json` say of a run's roles: what the log's lines refer to by name.
 #[derive(Default)]
-pub(super) struct Roles {
-    pub(super) agents: BTreeMap<CallerName, Agent>,
-    pub(super) shared: BTreeMap<String, usize>,
-    pub(super) grants: BTreeMap<(String, String), Grant>,
-    pub(super) final_target: Option<String>,
-    pub(super) places: BTreeMap<String, Place>,
-    pub(super) gpus: BTreeMap<String, Gpu>,
-    pub(super) companions: BTreeMap<String, Vec<CompanionName>>,
-    pub(super) deadline: Option<Duration>,
-    pub(super) startups: BTreeMap<Place, Duration>,
-    pub(super) prices: BTreeMap<Place, f64>,
-    pub(super) token_prices: BTreeMap<String, TokenPrices>,
+pub struct Roles {
+    pub agents: BTreeMap<CallerName, Agent>,
+    pub shared: BTreeMap<String, usize>,
+    pub grants: BTreeMap<(String, String), Grant>,
+    pub final_target: Option<String>,
+    places: BTreeMap<String, Place>,
+    gpus: BTreeMap<String, Gpu>,
+    companions: BTreeMap<String, Vec<CompanionName>>,
+    pub deadline: Option<Duration>,
+    startups: BTreeMap<Place, Duration>,
+    pub prices: BTreeMap<Place, f64>,
+    pub token_prices: BTreeMap<String, TokenPrices>,
 }
 
 impl Roles {
-    pub(super) fn of(ir: Option<&ir::Workflow>, provided: &Value) -> Self {
+    pub fn of(ir: Option<&ir::Workflow>, provided: &Value) -> Self {
         let roles = ir.map_or(&[][..], |ir| ir.roles.as_slice());
         let gpus = (roles.iter())
             .filter_map(|role| Some((role.name.to_string(), role.needs.gpu.clone()?)));
@@ -102,11 +102,11 @@ impl Roles {
         }
     }
 
-    pub(super) fn agent_name(&self, caller: CallerName) -> Option<&str> {
+    pub fn agent_name(&self, caller: CallerName) -> Option<&str> {
         self.agents.get(&caller).map(|role| role.name.as_str())
     }
 
-    pub(super) fn sandbox(&self, role: Option<&str>, asked: Duration) -> Sandbox {
+    pub fn sandbox(&self, role: Option<&str>, asked: Duration) -> Sandbox {
         let place = role.and_then(|role| self.places.get(role)).cloned();
         Sandbox {
             startup: (place.as_ref()).and_then(|place| self.startups.get(place).copied()),
@@ -133,14 +133,14 @@ fn token_prices(provided: &Value) -> BTreeMap<String, TokenPrices> {
 }
 
 #[derive(Default)]
-pub(super) struct Agent {
-    pub(super) name: String,
-    pub(super) routed: bool,
+pub struct Agent {
+    pub name: String,
+    pub routed: bool,
 }
 
-pub(super) struct Grant {
-    pub(super) role: String,
-    pub(super) ready_for: Option<Duration>,
+pub struct Grant {
+    pub role: String,
+    pub ready_for: Option<Duration>,
 }
 
 /// Grants that start a job or a lease.
@@ -173,7 +173,7 @@ fn held(runtime: &ir::Runtime) -> impl Iterator<Item = (&Name, Grant)> {
 }
 
 /// The IR in record `dir`'s `ir.json`, or `None` if it isn't written.
-pub(crate) fn ir_in(dir: &Path) -> Result<Option<ir::Workflow>, ReadError> {
+pub fn ir_in(dir: &Path) -> Result<Option<ir::Workflow>, ReadError> {
     let path = dir.join("ir.json");
     let Some(bytes) = read_optional(&path)? else {
         return Ok(None);
