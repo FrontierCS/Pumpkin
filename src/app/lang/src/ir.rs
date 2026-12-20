@@ -16,8 +16,8 @@
 //! once read, as a name's does; for an unknown field or kind, it is at the key, and for a
 //! missing field, at the dict. Its note is the place in the IR, as a JSON Pointer.
 //!
-//! The read notes the span of each value it reads at the value's place in the IR, which makes the
-//! workflow's [`SourceMap`].
+//! The workflow's [`SourceMap`] holds the span of each value at its place in the IR, a shared
+//! value's once.
 
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeMap;
@@ -50,7 +50,6 @@ pub(crate) fn workflow(
     sources: &Sources,
     steps: &Steps,
 ) -> Result<(ir::Workflow, SourceMap, ImageRefs), Fault> {
-    let mut spans = BTreeMap::new();
     let mut image_refs = Vec::new();
     let de = De {
         value: fields,
@@ -58,7 +57,6 @@ pub(crate) fn workflow(
         images,
         sources,
         steps,
-        spans: &mut spans,
         image_refs: &mut image_refs,
     };
     let workflow = ir::Workflow::deserialize(de).map_err(|error| {
@@ -75,12 +73,55 @@ pub(crate) fn workflow(
         let message = message.read(&tokens);
         Fault::new(at.unwrap_or(fields.span), message).note(place(&pointer), None)
     })?;
+    let mut below = Below::default();
+    let root = below.place(fields);
     let map = SourceMap {
         sources: sources.clone(),
         whole: fields.span,
-        spans,
+        root,
+        below: below.spans,
     };
     Ok((workflow, map, image_refs))
+}
+
+#[derive(Default)]
+struct Below {
+    places: BTreeMap<*const (), usize>,
+    spans: BTreeMap<(usize, String), (Span, Option<usize>)>,
+}
+
+impl Below {
+    fn place(&mut self, value: &Value) -> Option<usize> {
+        let (address, items, entries): (*const (), &[Value], &[Entry]) = match &value.kind {
+            Kind::List(items) | Kind::Tuple(items) => (items.as_ptr().cast(), items, &[]),
+            Kind::Dict(dict) => (dict.as_ptr().cast(), &[], dict),
+            Kind::None
+            | Kind::Bool(_)
+            | Kind::Int(_)
+            | Kind::Float(_)
+            | Kind::Str(_)
+            | Kind::Function(_)
+            | Kind::Builtin(_)
+            | Kind::Image(_)
+            | Kind::Module(_)
+            | Kind::Hosted(_) => return None,
+        };
+        if let Some(place) = self.places.get(&address) {
+            return Some(*place);
+        }
+        let place = self.places.len();
+        self.places.insert(address, place);
+        let indexed = (items.iter().enumerate()).map(|(index, item)| (index.to_string(), item));
+        let keyed = entries.iter().filter_map(|entry| match &entry.key {
+            Key::Str(key) => Some((String::from(&**key), &entry.value)),
+            Key::Number(_) => None,
+        });
+        for (token, below) in indexed.chain(keyed) {
+            let own = self.place(below);
+            self.spans.insert((place, token), (below.span, own));
+        }
+        Some(place)
+    }
 }
 
 /// Where a task's source wrote each value of its workflow's IR, by the value's place in the IR.
@@ -90,8 +131,10 @@ pub struct SourceMap {
     sources: Sources,
     /// The span of the whole IR: the `workflow()` call's.
     whole: Span,
-    /// The span of each value below the whole IR.
-    spans: BTreeMap<JsonPointer, Span>,
+    root: Option<usize>,
+    /// The span of each value below a list, a tuple or a dict, by that one's place and the value's
+    /// token, with the value's own place.
+    below: BTreeMap<(usize, String), (Span, Option<usize>)>,
 }
 
 impl SourceMap {
@@ -103,14 +146,12 @@ impl SourceMap {
     }
 
     fn span(&self, pointer: &JsonPointer) -> Span {
-        let mut reached = JsonPointer::root();
-        let mut span = self.whole;
+        let (mut span, mut place) = (self.whole, self.root);
         for token in pointer.tokens() {
-            reached = reached.token(token);
-            match self.spans.get(&reached) {
-                Some(below) => span = *below,
-                None => break,
-            }
+            let Some(&below) = place.and_then(|place| self.below.get(&(place, token))) else {
+                break;
+            };
+            (span, place) = below;
         }
         span
     }
@@ -357,25 +398,20 @@ struct De<'v, 'm> {
     images: &'v [Option<ir::Image>],
     sources: &'v Sources,
     steps: &'v Steps,
-    /// The span of each value read so far, at its place in the IR.
-    spans: &'m mut BTreeMap<JsonPointer, Span>,
     /// Each `Kind::Image` encountered, with its place in the IR.
     image_refs: &'m mut Vec<(JsonPointer, ImageId)>,
 }
 
 impl<'v> De<'v, '_> {
-    /// `value`, the value at `token` of this one, which is read next, noting its span.
+    /// `value`, the value at `token` of this one, which is read next.
     fn of(&mut self, token: impl fmt::Display, value: &'v Value) -> Result<De<'v, '_>, Error> {
         self.steps.take().map_err(de::Error::custom)?;
-        let pointer = self.pointer.token(token);
-        self.spans.insert(pointer.clone(), value.span);
         Ok(De {
             value,
-            pointer,
+            pointer: self.pointer.token(token),
             images: self.images,
             sources: self.sources,
             steps: self.steps,
-            spans: self.spans,
             image_refs: self.image_refs,
         })
     }
