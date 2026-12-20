@@ -9,13 +9,13 @@ use core::cmp::Ordering;
 use super::{Kind, quote};
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Number {
+pub enum Number {
     Int(i64),
     Float(f64),
 }
 
 impl Number {
-    pub(crate) fn of(kind: &Kind) -> Option<Self> {
+    pub fn of(kind: &Kind) -> Option<Self> {
         match kind {
             Kind::Int(int) => Some(Self::Int(*int)),
             Kind::Float(float) => Some(Self::Float(*float)),
@@ -33,7 +33,7 @@ impl Number {
         }
     }
 
-    pub(crate) fn kind(self) -> Kind {
+    pub fn kind(self) -> Kind {
         match self {
             Self::Int(int) => Kind::Int(int),
             Self::Float(float) => Kind::Float(float),
@@ -44,14 +44,14 @@ impl Number {
         clippy::cast_precision_loss,
         reason = "an int of magnitude 2^53 and up rounds to the nearest float, as the specification has it"
     )]
-    pub(crate) fn float(self) -> f64 {
+    pub fn float(self) -> f64 {
         match self {
             Self::Int(int) => int as f64,
             Self::Float(float) => float,
         }
     }
 
-    pub(crate) fn literal(self) -> String {
+    pub fn literal(self) -> String {
         match self {
             Self::Int(int) => format!("{int}"),
             Self::Float(float) => float_text(float),
@@ -119,7 +119,7 @@ fn against(int: i64, float: f64) -> Ordering {
     clippy::cast_possible_truncation,
     reason = "from -2^63 up to, not at, 2^63, both exact floats, the cast truncates exactly"
 )]
-pub(crate) fn truncated(float: f64) -> Option<i64> {
+pub fn truncated(float: f64) -> Option<i64> {
     const BOUND: f64 = 9_223_372_036_854_775_808.0;
     (-BOUND..BOUND).contains(&float).then_some(float as i64)
 }
@@ -134,7 +134,7 @@ fn truncation(float: f64) -> Option<(i64, f64)> {
     Some((whole, whole as f64))
 }
 
-pub(crate) fn floor(float: f64) -> f64 {
+pub fn floor(float: f64) -> f64 {
     // Past the ints a float has no fraction, and NaN and the infinities are their own floor.
     let Some((_, whole)) = truncation(float) else {
         return float;
@@ -145,7 +145,7 @@ pub(crate) fn floor(float: f64) -> f64 {
 }
 
 /// The remainder of `dividend` by `divisor`, of the divisor's sign, as `core`'s `%` gives it.
-pub(crate) fn modulo(dividend: f64, divisor: f64) -> f64 {
+pub fn modulo(dividend: f64, divisor: f64) -> f64 {
     // `core`'s remainder takes the dividend's sign; a zero one is `0.0`, as starlark-rust's is:
     // https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/values/types/float/float.rs#L221-L240
     let remainder = dividend % divisor;
@@ -160,7 +160,7 @@ pub(crate) fn modulo(dividend: f64, divisor: f64) -> f64 {
 
 /// How `str` writes `float`: the shortest decimal that reads back as it, with a fraction or an
 /// exponent, or `nan`, `+inf` or `-inf`.
-pub(crate) fn float_text(float: f64) -> String {
+pub fn float_text(float: f64) -> String {
     // As starlark-rust's `write_compact`, but for the switch to an exponent, which it takes where
     // `log10` gives -6 or less, or 6 or more, and `core` has no `log10`:
     // https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/values/types/float/float.rs#L165-L191
@@ -187,7 +187,7 @@ pub(crate) fn float_text(float: f64) -> String {
 /// What `float` makes of `text`, as Rust's `f64::from_str` reads it, or why it makes nothing.
 // As starlark-rust's `float`:
 // https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/values/types/float/globals.rs#L56-L88
-pub(crate) fn float_of(text: &str) -> Result<f64, String> {
+pub fn float_of(text: &str) -> Result<f64, String> {
     let shown = quote(text);
     match text.parse::<f64>() {
         // `f64::from_str` reads a text too large for a float as an infinity.

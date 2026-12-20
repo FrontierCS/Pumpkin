@@ -27,7 +27,7 @@ use crate::problem::{Fault, refusal};
 use crate::syntax::{Arithmetic, Operator};
 use crate::value::{Budget, Entry, Key, Kind, Number, Span, Value, floor, modulo};
 
-pub(super) fn binary(
+pub fn binary(
     operator: Operator,
     at: Span,
     left: &Value,
@@ -271,7 +271,7 @@ fn float(operator: Arithmetic, at: Span, left: Number, right: Number) -> Result<
     Ok(result)
 }
 
-pub(super) fn negate(at: Span, operand: &Value) -> Result<Kind, Fault> {
+pub fn negate(at: Span, operand: &Value) -> Result<Kind, Fault> {
     let int = match operand.kind {
         Kind::Int(int) => int,
         Kind::Float(float) => return Ok(Kind::Float(-float)),
@@ -307,12 +307,7 @@ fn overflow(at: Span, operation: &str) -> Fault {
     Fault::new(at, message)
 }
 
-pub(super) fn index(
-    object: &Value,
-    key: &Value,
-    at: Span,
-    budget: &Budget,
-) -> Result<Value, Fault> {
+pub fn index(object: &Value, key: &Value, at: Span, budget: &Budget) -> Result<Value, Fault> {
     let message = match &object.kind {
         Kind::List(items) | Kind::Tuple(items) => {
             let Kind::Int(index) = key.kind else {
@@ -380,7 +375,7 @@ pub(super) fn index(
     Err(origin(Fault::new(at, message), "the indexed value", object))
 }
 
-pub(super) fn elements(items: &Value, at: Span) -> Result<Vec<Value>, Fault> {
+pub fn elements(items: &Value, at: Span) -> Result<Vec<Value>, Fault> {
     let message = match &items.kind {
         Kind::List(items) | Kind::Tuple(items) => return Ok(items.to_vec()),
         Kind::Dict(dict) => return Ok(dict.iter().map(Entry::key_value).collect()),

@@ -18,14 +18,14 @@ use crate::value::{Hosted, Kind, Span, Value};
 use crate::{Loader, json};
 
 #[derive(Clone, Copy)]
-pub(crate) enum RunnerMethod {
+pub enum RunnerMethod {
     Get,
     Put,
     Run,
 }
 
 impl<L: Loader> Evaluation<'_, '_, L> {
-    pub(super) fn with_runner(&mut self, call: &Call<'_>, depth: usize) -> Result<Value, Fault> {
+    pub fn with_runner(&mut self, call: &Call<'_>, depth: usize) -> Result<Value, Fault> {
         let at = call.at;
         let [grant, callback, arguments @ ..] = call.positional.as_slice() else {
             return Err(Fault::new(
@@ -71,7 +71,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         }
     }
 
-    pub(super) fn runner_method(
+    pub fn runner_method(
         &mut self,
         lease: u64,
         method: RunnerMethod,

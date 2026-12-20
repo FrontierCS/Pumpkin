@@ -17,7 +17,7 @@
 //! counts it, through calls, each running its function's body as deep as its arguments nest. The
 //! first error ends it, as Starlark handles none (spec.md, "Module execution"), noting calls.
 
-pub(crate) mod body;
+pub mod body;
 mod call;
 mod operators;
 mod runner;
@@ -45,13 +45,13 @@ use crate::{Label, Loader, Root};
 // takes one, and so does a builtin or a method that the innermost function calls, so that it
 // evaluates every file the subset accepts:
 // https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/eval/runtime/evaluator.rs#L133
-pub(super) const MAX_CALLS: usize = 48;
+pub const MAX_CALLS: usize = 48;
 
-pub(crate) struct Evaluation<'l, 'h, L> {
+pub struct Evaluation<'l, 'h, L> {
     loader: &'l mut L,
     purpose: Purpose<'h>,
-    pub(crate) sources: Sources,
-    pub(crate) planned: Planned<'l>,
+    pub sources: Sources,
+    pub planned: Planned<'l>,
     modules: BTreeMap<Label, State>,
     /// The modules that are loading, the first file first, each loaded by the one before it.
     loading: Vec<Loading>,
@@ -94,7 +94,7 @@ struct Top {
 }
 
 /// What an evaluation is for, which decides what its first file is.
-pub(crate) enum Purpose<'h> {
+pub enum Purpose<'h> {
     /// A workflow's: its first file is the entry, which alone declares the workflow and images,
     /// and `package` is the entry's directory below the root.
     Workflow { package: String },
@@ -136,7 +136,7 @@ enum Scope<'s> {
 }
 
 impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
-    pub(crate) fn new(
+    pub fn new(
         loader: &'l mut L,
         purpose: Purpose<'h>,
         planned: Planned<'l>,
@@ -158,8 +158,18 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
         }
     }
 
+    fn target(&mut self) -> &mut dyn schema::workflow::body::Target {
+        let Purpose::Call(Host::Job(target) | Host::Final(target, _)) = &mut self.purpose else {
+            unreachable!(
+                "a `Target` or `Runner` is used outside a call of a job's or the final call's \
+                 body, though only such a call makes one, and no value outlives its evaluation"
+            )
+        };
+        *target
+    }
+
     // Runs the entry file at `label` and, before it, each file it loads.
-    pub(crate) fn entry(&mut self, label: &Label) -> Result<(), Vec<Problem>> {
+    pub fn entry(&mut self, label: &Label) -> Result<(), Vec<Problem>> {
         if label.root() == Root::Library {
             let message = "a file of the standard library can't be an entry, whose directory is \
                            below the task's root: evaluate a `//` file";

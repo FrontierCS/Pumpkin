@@ -30,16 +30,16 @@ pub enum ImageUse {
 }
 
 // What `pumpkin`'s functions have recorded of an evaluation so far.
-pub(crate) struct Planned<'a> {
-    pub(crate) args: &'a Args,
-    pub(crate) workflow: Option<WorkflowCall>,
+pub struct Planned<'a> {
+    pub args: &'a Args,
+    pub workflow: Option<WorkflowCall>,
     /// Each arg an `arg()` call has declared, with its first call.
-    pub(crate) declared: BTreeMap<String, Span>,
-    pub(crate) images: Vec<Declaration>,
+    pub declared: BTreeMap<String, Span>,
+    pub images: Vec<Declaration>,
 }
 
 impl<'a> Planned<'a> {
-    pub(crate) fn new(args: &'a Args) -> Self {
+    pub fn new(args: &'a Args) -> Self {
         Self {
             args,
             workflow: None,
@@ -49,10 +49,33 @@ impl<'a> Planned<'a> {
     }
 
     // The name of each `--arg` given that no `arg()` call has declared so far, sorted.
-    pub(crate) fn given_undeclared(&self) -> impl Iterator<Item = &str> {
+    pub fn given_undeclared(&self) -> impl Iterator<Item = &str> {
         (self.args.0.keys())
             .map(String::as_str)
             .filter(|name| !self.declared.contains_key(*name))
+    }
+
+    pub fn finish(self, entry: &Label, sources: Sources, steps: Steps) -> Result<Plan, Problems> {
+        let undeclared = self.undeclared(entry);
+        let problems = match self.workflow {
+            Some(workflow) if undeclared.is_empty() => {
+                return Ok(Plan {
+                    stand_ins: stand_ins(&workflow.fields, self.images.len()),
+                    sources,
+                    workflow,
+                    images: self.images,
+                    steps,
+                });
+            }
+            Some(_) => undeclared,
+            None => {
+                let message = "this file calls no `workflow()`: call it once, with the workflow";
+                let mut problems = Vec::from([Problem::file(entry, message)]);
+                problems.extend(undeclared);
+                problems
+            }
+        };
+        Err(sources.problems(problems))
     }
 
     fn undeclared(&self, entry: &Label) -> Vec<Problem> {
@@ -73,29 +96,29 @@ impl<'a> Planned<'a> {
 }
 
 // What a `workflow()` call gives: a dict of its keyword arguments, the IR's fields.
-pub(crate) struct WorkflowCall {
-    pub(crate) at: Span,
+pub struct WorkflowCall {
+    pub at: Span,
     /// Made at the call, with each key at its keyword.
-    pub(crate) fields: Value,
+    pub fields: Value,
 }
 
 // An image, and where it was first declared, for the problems that building it finds.
-pub(crate) struct Declaration {
-    pub(crate) image: Image,
+pub struct Declaration {
+    image: Image,
     place: Place,
 }
 
 // Two images that are equal are one: declaring the same one again gives the first.
 #[derive(PartialEq)]
-pub(crate) struct Image {
-    pub(crate) recipe: Recipe,
-    pub(crate) contexts: BTreeMap<String, ImageId>,
+pub struct Image {
+    pub recipe: Recipe,
+    pub contexts: BTreeMap<String, ImageId>,
 }
 
 // A call that declares an image, and the calls of functions that it is in, innermost first.
-pub(crate) struct Place {
-    pub(crate) at: Span,
-    pub(crate) calls: Vec<(String, Span)>,
+pub struct Place {
+    pub at: Span,
+    pub calls: Vec<(String, Span)>,
 }
 
 impl Place {
@@ -107,7 +130,7 @@ impl Place {
     }
 }
 
-pub(crate) fn declare(images: &mut Vec<Declaration>, image: Image, place: Place) -> ImageId {
+pub fn declare(images: &mut Vec<Declaration>, image: Image, place: Place) -> ImageId {
     if let Some(found) = images.iter().position(|declared| declared.image == image) {
         return ImageId(found);
     }
@@ -193,37 +216,6 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// The plan of the evaluation of the entry at `entry`, which has run, reading `sources` and
-    /// taking `steps`; refused if the entry calls no `workflow()`, or an `--arg` given names no
-    /// arg that an `arg()` call declares, each one.
-    pub(crate) fn new(
-        entry: &Label,
-        sources: Sources,
-        planned: Planned<'_>,
-        steps: Steps,
-    ) -> Result<Self, Problems> {
-        let undeclared = planned.undeclared(entry);
-        let problems = match planned.workflow {
-            Some(workflow) if undeclared.is_empty() => {
-                return Ok(Self {
-                    stand_ins: stand_ins(&workflow.fields, planned.images.len()),
-                    sources,
-                    workflow,
-                    images: planned.images,
-                    steps,
-                });
-            }
-            Some(_) => undeclared,
-            None => {
-                let message = "this file calls no `workflow()`: call it once, with the workflow";
-                let mut problems = Vec::from([Problem::file(entry, message)]);
-                problems.extend(undeclared);
-                problems
-            }
-        };
-        Err(Problems::new(sources, problems))
-    }
-
     /// Calls `lint` with the label and text of each file the evaluation read, and gives its
     /// findings as problems.
     ///
@@ -252,7 +244,7 @@ impl Plan {
         if problems.is_empty() {
             Ok(Ok(()))
         } else {
-            Ok(Err(Problems::new(self.sources.clone(), problems)))
+            Ok(Err(self.sources.clone().problems(problems)))
         }
     }
 
@@ -278,10 +270,10 @@ impl Plan {
         }
         match self.workflow_with_refs(&self.stand_ins) {
             Ok((workflow, map, _)) if problems.is_empty() => Ok((workflow, map)),
-            Ok(_) => Err(Problems::new(self.sources.clone(), problems)),
+            Ok(_) => Err(self.sources.clone().problems(problems)),
             Err(found) => {
                 problems.extend(found);
-                Err(Problems::new(self.sources.clone(), problems))
+                Err(self.sources.clone().problems(problems))
             }
         }
     }
@@ -300,7 +292,7 @@ impl Plan {
         let count = self.images.len();
         let (workflow, _, refs) = self
             .workflow_with_refs(&self.stand_ins)
-            .map_err(|problems| Problems::new(self.sources.clone(), problems))?;
+            .map_err(|problems| self.sources.clone().problems(problems))?;
         let mut uses: Vec<Vec<ImageUse>> = alloc::vec![Vec::new(); count];
         for (pointer, id) in refs {
             let entry = classify_image_use(&workflow, &pointer);
@@ -410,7 +402,7 @@ impl<T> TargetedPlan<T> {
             .collect();
         match self.plan.workflow_with_refs(&images) {
             Ok((workflow, _, _)) => Ok(workflow),
-            Err(problems) => Err(Problems::new(self.plan.sources, problems)),
+            Err(problems) => Err(self.plan.sources.problems(problems)),
         }
     }
 
@@ -557,7 +549,7 @@ impl<T> TargetedPlan<T> {
                 Problem::At(fault)
             })
             .collect();
-        Problems::new(self.plan.sources.clone(), problems)
+        self.plan.sources.clone().problems(problems)
     }
 }
 

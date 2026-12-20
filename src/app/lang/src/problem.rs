@@ -11,13 +11,13 @@ use crate::value::{FileId, Span};
 use crate::{Label, Root};
 
 /// `names`, each in backticks, separated by commas, for a message.
-pub(crate) fn list(names: &[&str]) -> String {
+pub fn list(names: &[&str]) -> String {
     let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
     names.join(", ")
 }
 
 /// `n` of `noun`, as `1 name` or `2 names`.
-pub(crate) fn count(n: usize, noun: &str) -> String {
+pub fn count(n: usize, noun: &str) -> String {
     if n == 1 {
         format!("1 {noun}")
     } else {
@@ -29,7 +29,7 @@ pub(crate) fn count(n: usize, noun: &str) -> String {
 /// to write `instead`: every refusal of the subset's is this one's, so that each says it is one.
 /// Any other problem is Starlark's own error, a limit the evaluation keeps to, such as how deep
 /// it nests, or one of Pumpkin's own, as of a label or a Pumpkin function.
-pub(crate) fn refusal(what: impl fmt::Display, instead: impl fmt::Display) -> String {
+pub fn refusal(what: impl fmt::Display, instead: impl fmt::Display) -> String {
     format!("{what} is not in Pumpkin's Starlark: {instead}")
 }
 
@@ -44,7 +44,7 @@ fn file(label: &Label) -> String {
 
 /// What a check finds wrong at a span, before it reads as a [`Problem`].
 #[derive(Debug)]
-pub(crate) struct Fault(
+pub struct Fault(
     // Boxed, so that the many results that may hold one, on the parser's and the evaluator's
     // deepest paths, stay small.
     Box<Found>,
@@ -59,13 +59,13 @@ struct Found {
 
 /// A line that says more about a fault: its text, then a place, if it names one.
 #[derive(Debug)]
-pub(crate) struct Note {
-    pub(crate) text: String,
-    pub(crate) at: Option<Span>,
+struct Note {
+    text: String,
+    at: Option<Span>,
 }
 
 impl Fault {
-    pub(crate) fn new(at: Span, message: impl Into<String>) -> Self {
+    pub fn new(at: Span, message: impl Into<String>) -> Self {
         Self(Box::new(Found {
             at,
             message: message.into(),
@@ -73,12 +73,12 @@ impl Fault {
         }))
     }
 
-    pub(crate) fn at(&self) -> Span {
+    pub fn at(&self) -> Span {
         self.0.at
     }
 
     #[must_use]
-    pub(crate) fn note(mut self, text: impl Into<String>, at: Option<Span>) -> Self {
+    pub fn note(mut self, text: impl Into<String>, at: Option<Span>) -> Self {
         self.0.notes.push(Note {
             text: text.into(),
             at,
@@ -98,13 +98,13 @@ pub struct Finding {
 }
 
 #[derive(Debug)]
-pub(crate) enum Problem {
+pub enum Problem {
     At(Fault),
     File { label: Label, message: String },
 }
 
 impl Problem {
-    pub(crate) fn file(label: &Label, message: impl Into<String>) -> Self {
+    pub fn file(label: &Label, message: impl Into<String>) -> Self {
         Self::File {
             label: label.clone(),
             message: message.into(),
@@ -133,7 +133,7 @@ impl From<Fault> for Vec<Problem> {
 
 /// Each file an evaluation has read, by its [`FileId`].
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Sources(Vec<Source>);
+pub struct Sources(Vec<Source>);
 
 #[derive(Clone, Debug)]
 struct Source {
@@ -144,29 +144,40 @@ struct Source {
 }
 
 impl Sources {
-    pub(crate) fn add(&mut self, label: Label, text: String) -> FileId {
+    pub fn problems(self, problems: Vec<Problem>) -> Problems {
+        assert!(
+            !problems.is_empty(),
+            "an evaluation reports a problem it found"
+        );
+        Problems {
+            sources: self,
+            problems,
+        }
+    }
+
+    pub fn add(&mut self, label: Label, text: String) -> FileId {
         let starts = text.match_indices('\n').map(|(newline, _)| newline + 1);
         let lines = core::iter::once(0).chain(starts).collect();
         self.0.push(Source { label, text, lines });
         FileId(self.0.len() - 1)
     }
 
-    pub(crate) fn text(&self, file: FileId) -> &str {
+    pub fn text(&self, file: FileId) -> &str {
         &self.0[file.0].text
     }
 
-    pub(crate) fn label(&self, file: FileId) -> &Label {
+    pub fn label(&self, file: FileId) -> &Label {
         &self.0[file.0].label
     }
 
     /// Each file, with its label and text, in the order read.
-    pub(crate) fn files(&self) -> impl Iterator<Item = (FileId, &Label, &str)> {
+    pub fn files(&self) -> impl Iterator<Item = (FileId, &Label, &str)> {
         let files = self.0.iter().enumerate();
         files.map(|(index, source)| (FileId(index), &source.label, source.text.as_str()))
     }
 
     /// Where `at` starts: `<file>:<line>:<column>`.
-    pub(crate) fn place(&self, at: Span) -> String {
+    pub fn place(&self, at: Span) -> String {
         let Location { line, column, .. } = self.locate(at);
         format!("{}:{line}:{column}", file(&self.0[at.file.0].label))
     }
@@ -238,13 +249,8 @@ struct Location<'t> {
 // length, and this many keep it linear in the sources.
 const MAX_SHOWN: usize = 20;
 
-/// The problems that evaluations found, in the order they found them, never empty.
-///
-/// Each reads as GNU's form has it: `<file>:<line>:<column>: <message>`, the file being its path
-/// below the root, the line and the column counted from 1, the column in Unicode scalar values.
-/// Then come the source line, with carets under the span, and notes that say more, such as the
-/// place in the IR. A problem with a whole file has its path alone. How many are shown is
-/// `MAX_SHOWN`'s.
+/// One or more evaluation problems in the order they were reported.
+/// Source positions count lines and Unicode scalar values from one.
 #[derive(Debug)]
 pub struct Problems {
     sources: Sources,
@@ -252,16 +258,7 @@ pub struct Problems {
 }
 
 impl Problems {
-    pub(crate) fn new(sources: Sources, problems: Vec<Problem>) -> Self {
-        assert!(
-            !problems.is_empty(),
-            "an evaluation reports a problem it found"
-        );
-        Self { sources, problems }
-    }
-
-    /// How many problems there are, those that its display counts past the ones it shows
-    /// included.
+    /// Includes any problems omitted from the display.
     pub fn count(&self) -> usize {
         self.problems.len()
     }

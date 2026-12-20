@@ -40,7 +40,7 @@ fn names(group: &[&str]) -> String {
 #[test]
 fn language_reference() {
     let builtins = [
-        ("Functions", names(&Universal::ALL.map(Universal::name))),
+        ("Functions", names(&Universal::names())),
         (
             "String methods",
             names(&STRING_METHODS.map(|(name, _)| name)),

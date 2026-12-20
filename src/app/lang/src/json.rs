@@ -32,7 +32,7 @@ use crate::value::{
 // where bytes order it after, so the two implementations differ there:
 // https://github.com/google/starlark-go/blob/4f4267fb140d1e8b91c9bce55cee2f809e8840dd/lib/json/json.go#L163-L186
 // https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/java/net/starlark/java/lib/json/Json.java#L150-L159
-pub(crate) fn encode(argument: &(Span, Value), budget: &Budget) -> Result<String, Fault> {
+pub fn encode(argument: &(Span, Value), budget: &Budget) -> Result<String, Fault> {
     let mut text = String::new();
     write(&mut text, &argument.1, argument.0, budget)?;
     Ok(text)
@@ -159,11 +159,7 @@ fn quote(text: &mut String, string: &str, at: Span, budget: &Budget) -> Result<(
 /// repeats a key are refused.
 // After starlark-go's `decode`, which reads the text as this does, byte by byte:
 // https://github.com/google/starlark-go/blob/4f4267fb140d1e8b91c9bce55cee2f809e8840dd/lib/json/json.go#L316-L556
-pub(crate) fn decode(
-    text: &str,
-    argument: &(Span, Value),
-    call: &Call<'_>,
-) -> Result<Value, Fault> {
+pub fn decode(text: &str, argument: &(Span, Value), call: &Call<'_>) -> Result<Value, Fault> {
     let mut decoder = Decoder {
         text,
         offset: 0,
@@ -515,11 +511,7 @@ impl Decoder<'_> {
 /// The value that `json`, which `serde_json` has read, holds, each part made at `at`: a number
 /// that `serde_json` holds as an int is an int, and any other a float. An int outside 64 bits is
 /// refused, as `decode` refuses it.
-pub(crate) fn value_of(
-    json: &serde_json::Value,
-    at: Span,
-    budget: &Budget,
-) -> Result<Value, Fault> {
+pub fn value_of(json: &serde_json::Value, at: Span, budget: &Budget) -> Result<Value, Fault> {
     nested_value_of(json, at, budget, 0)
 }
 

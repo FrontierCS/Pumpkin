@@ -11,7 +11,7 @@ use crate::problem::Fault;
 use crate::syntax::Name;
 use crate::value::{Budget, Dict, Key, Kind, Span, Text, Value};
 
-pub(crate) enum BoundMethod<'v> {
+pub enum BoundMethod<'v> {
     Dict(&'v Dict, DictMethod),
     String(&'v str, &'v (Span, Value), StringMethod),
     Module(ModuleMethod),
@@ -19,7 +19,7 @@ pub(crate) enum BoundMethod<'v> {
 }
 
 impl BoundMethod<'_> {
-    pub(crate) fn call<L: Loader>(
+    pub fn call<L: Loader>(
         self,
         name: &Name,
         call: &Call<'_>,
@@ -39,13 +39,13 @@ impl BoundMethod<'_> {
 }
 
 // A call's arguments, evaluated.
-pub(crate) struct Call<'a> {
+pub struct Call<'a> {
     /// The whole call, where a fault of the call points.
-    pub(crate) at: Span,
-    pub(crate) positional: Vec<(Span, Value)>,
+    pub at: Span,
+    pub positional: Vec<(Span, Value)>,
     keyword: Vec<(&'a Name, Value)>,
     kwargs: Option<Kwargs>,
-    pub(crate) budget: &'a Budget,
+    pub budget: &'a Budget,
 }
 
 // The entries of the dict that `**` passes, each keyed by a string that names no keyword argument
@@ -57,19 +57,14 @@ struct Kwargs {
 }
 
 // A keyword argument: its name, where it is given and its value.
-pub(crate) struct Keyword<'c> {
-    pub(crate) name: &'c str,
-    pub(crate) span: Span,
-    pub(crate) value: &'c Value,
+pub struct Keyword<'c> {
+    pub name: &'c str,
+    pub span: Span,
+    pub value: &'c Value,
 }
 
 impl<'a> Call<'a> {
-    pub(super) fn fits_repeated(
-        &self,
-        base: usize,
-        count: usize,
-        item_bytes: usize,
-    ) -> Result<(), Fault> {
+    pub fn fits_repeated(&self, base: usize, count: usize, item_bytes: usize) -> Result<(), Fault> {
         let bytes = count
             .checked_mul(item_bytes)
             .and_then(|n| base.checked_add(n));
@@ -83,7 +78,7 @@ impl<'a> Call<'a> {
     ///
     /// `kwargs` is no dict, one of its keys is no string, or one names a keyword argument of
     /// `keyword`.
-    pub(crate) fn new(
+    pub fn new(
         at: Span,
         positional: Vec<(Span, Value)>,
         keyword: Vec<(&'a Name, Value)>,
@@ -107,7 +102,7 @@ impl<'a> Call<'a> {
     }
 
     /// The call of `positional` and `keyword` arguments alone.
-    pub(crate) fn of(
+    pub fn of(
         at: Span,
         positional: Vec<(Span, Value)>,
         keyword: Vec<(&'a Name, Value)>,
@@ -123,7 +118,7 @@ impl<'a> Call<'a> {
     }
 
     /// Each keyword argument: those written by name, then those that `**` passes.
-    pub(crate) fn keywords(&self) -> impl Iterator<Item = Keyword<'_>> {
+    pub fn keywords(&self) -> impl Iterator<Item = Keyword<'_>> {
         let written = self.keyword.iter().map(|(name, value)| Keyword {
             name: &name.text,
             span: name.span,

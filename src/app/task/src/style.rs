@@ -10,9 +10,6 @@ use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
 const ALWAYS: [&str; 2] = ["--config=off", "--type=default"];
 
-// The formatter answers at once, so this bound ends only one that hangs. It is TigerBeetle's
-// default for each command that its scripts run:
-// https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L462-L469
 const FORMAT_TIMEOUT: Duration = Duration::from_mins(10);
 
 const LINTS: [(&str, &str); 20] = [
@@ -145,6 +142,48 @@ impl Position {
 
 pub struct Formatter(PathBuf);
 
+pub fn lint(formatter: &Formatter, text: &str) -> Result<Vec<Finding>, String> {
+    let args = ["--mode=check", "--lint=warn", "--format=json"];
+    let output = formatter
+        .run(&args, text)
+        .map_err(|failure| failure.to_string())?;
+    let report: Report = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("the formatter's report isn't what is expected: {error}"))?;
+    let Report { files } = report;
+    let [Linted { valid, warnings }] = <[Linted; 1]>::try_from(files)
+        .map_err(|files| format!("the formatter reported {} files, not 1", files.len()))?;
+    if !valid {
+        return Err("the formatter doesn't read the file as Starlark, as `pumpkin` does".into());
+    }
+    let mut findings = Vec::new();
+    for Warning {
+        category,
+        start,
+        end,
+    } in warnings
+    {
+        let Some((_, message)) = LINTS.iter().find(|(name, _)| *name == category) else {
+            return Err(format!(
+                "the formatter reported the lint `{category}`, which no file that `pumpkin` \
+                 evaluates can have: expected one of the lints that `pumpkin` says"
+            ));
+        };
+        let (Some(from), Some(to)) = (start.offset(text), end.offset(text)) else {
+            return Err(format!(
+                "the formatter reported `{category}` at {}:{}, which the file doesn't have",
+                start.line, start.column
+            ));
+        };
+        let span = from..to.max(from);
+        findings.push(Finding {
+            span,
+            message: (*message).to_owned(),
+        });
+    }
+    findings.sort_by_key(|finding| (finding.span.start, finding.span.end));
+    Ok(findings)
+}
+
 impl Formatter {
     pub fn embedded() -> Result<Self, String> {
         embedded::path(Embedded::Buildifier).map(Self)
@@ -165,50 +204,6 @@ impl Formatter {
             }
             Err(failure) => Err(failure.to_string()),
         }
-    }
-
-    pub(crate) fn lint(&self, text: &str) -> Result<Vec<Finding>, String> {
-        let args = ["--mode=check", "--lint=warn", "--format=json"];
-        let output = self
-            .run(&args, text)
-            .map_err(|failure| failure.to_string())?;
-        let report: Report = serde_json::from_slice(&output.stdout)
-            .map_err(|error| format!("the formatter's report isn't what is expected: {error}"))?;
-        let Report { files } = report;
-        let [Linted { valid, warnings }] = <[Linted; 1]>::try_from(files)
-            .map_err(|files| format!("the formatter reported {} files, not 1", files.len()))?;
-        if !valid {
-            return Err(
-                "the formatter doesn't read the file as Starlark, as `pumpkin` does".into(),
-            );
-        }
-        let mut findings = Vec::new();
-        for Warning {
-            category,
-            start,
-            end,
-        } in warnings
-        {
-            let Some((_, message)) = LINTS.iter().find(|(name, _)| *name == category) else {
-                return Err(format!(
-                    "the formatter reported the lint `{category}`, which no file that `pumpkin` \
-                     evaluates can have: expected one of the lints that `pumpkin` says"
-                ));
-            };
-            let (Some(from), Some(to)) = (start.offset(text), end.offset(text)) else {
-                return Err(format!(
-                    "the formatter reported `{category}` at {}:{}, which the file doesn't have",
-                    start.line, start.column
-                ));
-            };
-            let span = from..to.max(from);
-            findings.push(Finding {
-                span,
-                message: (*message).to_owned(),
-            });
-        }
-        findings.sort_by_key(|finding| (finding.span.start, finding.span.end));
-        Ok(findings)
     }
 
     fn run(&self, args: &[&str], text: &str) -> Result<Output, Failure> {

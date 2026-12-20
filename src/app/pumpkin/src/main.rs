@@ -364,7 +364,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
         args: cli::TaskArgs(args),
         config,
     } = flags;
-    let formatter = task::style::Formatter::embedded().map_err(|error| {
+    let formatter = task::Formatter::embedded().map_err(|error| {
         format!("`check` lints a task's files with the formatter that `pumpkin` embeds: {error}")
     })?;
     let settings = check_config(config.as_deref())?;
@@ -441,12 +441,12 @@ fn check_config(config: Option<&str>) -> Result<Option<(PathBuf, config::ForChec
 
 fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
     let cli::Fmt { paths, check } = flags;
-    let formatter = task::style::Formatter::embedded().map_err(|error| {
+    let formatter = task::Formatter::embedded().map_err(|error| {
         format!("`fmt` formats with the formatter that `pumpkin` embeds: {error}")
     })?;
     let mut files = Vec::new();
     if paths.is_empty() {
-        task::style::star_files(Path::new("."), &mut files)?;
+        task::star_files(Path::new("."), &mut files)?;
         for file in &mut files {
             if let Ok(below) = file.strip_prefix(".") {
                 *file = below.to_owned();
@@ -454,11 +454,11 @@ fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
         }
     }
     for path in &paths {
-        task::style::star_files(Path::new(path), &mut files)?;
+        task::star_files(Path::new(path), &mut files)?;
     }
     let mut failed = Vec::new();
     for file in files {
-        let problem = match task::style::formatted(&formatter, &file, check) {
+        let problem = match task::formatted(&formatter, &file, check) {
             Ok(false) if check => format!("{}: the file isn't formatted", file.display()),
             Ok(_) => continue,
             Err(problem) => problem,
