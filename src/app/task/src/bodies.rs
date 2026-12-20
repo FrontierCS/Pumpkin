@@ -67,30 +67,42 @@ impl<L: Loader> Loader for Keeping<'_, L> {
 ///
 /// # Errors
 ///
-/// The problems of the first body that [`lang::check`] refuses.
+/// The problems of each body that [`lang::check`] refuses.
 pub(crate) fn check(
     workflow: &Workflow,
     sources: Sources,
     args: &Args,
 ) -> Result<Sources, Problems> {
-    for (_, function) in workflow.job_functions() {
-        let body = body(&function.body.file, &function.body.def, &function.keywords);
-        lang::check(&body, BodyKind::Job, &mut &sources, args, Bounds::WORKFLOW)?;
-    }
+    let mut seen = Vec::new();
+    let jobs = (workflow.job_functions())
+        .filter(|(_, function)| {
+            let shared = (&function.body, &function.keywords);
+            let new = !seen.contains(&shared);
+            seen.push(shared);
+            new
+        })
+        .map(|(_, function)| {
+            let body = body(&function.body.file, &function.body.def, &function.keywords);
+            (body, BodyKind::Job)
+        });
     let final_call = workflow.final_call();
-    let body = body(
+    let last = body(
         &final_call.body.file,
         &final_call.body.def,
         &final_call.keywords,
     );
-    lang::check(
-        &body,
-        BodyKind::Final,
-        &mut &sources,
-        args,
-        Bounds::WORKFLOW,
-    )?;
-    Ok(sources)
+    let mut refused = jobs
+        .chain([(last, BodyKind::Final)])
+        .filter_map(|(body, kind)| {
+            lang::check(&body, kind, &mut &sources, args, Bounds::WORKFLOW).err()
+        });
+    match refused.next() {
+        Some(mut problems) => {
+            problems.extend(refused);
+            Err(problems)
+        }
+        None => Ok(sources),
+    }
 }
 
 fn body<'b>(file: &'b Label, def: &'b Name, keywords: &'b Map<String, Value>) -> Body<'b> {

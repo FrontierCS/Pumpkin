@@ -1091,3 +1091,44 @@ def train_call(target, payload):
                 in `train_call()`, called at lib/verify.star:1:5"#]],
     );
 }
+
+#[test]
+fn problems_of_two_checks_read_together() {
+    let files = files();
+    let shown = on_stack(|| {
+        let fixture = r#"
+#- //lib/job.star
+def job(target, payload, extra):
+    return {}
+#- //lib/finish.star
+def finish(target, outputs, more):
+    return {}
+"#;
+        let (_, case) = Case::parse(fixture, &files, Bounds::WORKFLOW);
+        let args = Args::parse([]).unwrap();
+        let keywords = serde_json::Map::new();
+        let mut sources = Sources {
+            held: &case.held,
+            files: &files,
+        };
+        let mut refused = |file: &str, def: &str, kind| {
+            let file = Label::parse(file).unwrap();
+            let body = Body {
+                file: &file,
+                def,
+                keywords: &keywords,
+            };
+            lang::check(&body, kind, &mut sources, &args, Bounds::WORKFLOW).unwrap_err()
+        };
+        let mut problems = refused("//lib/job.star", "job", BodyKind::Job);
+        problems.extend([refused("//lib/finish.star", "finish", BodyKind::Final)]);
+        problems.to_string()
+    });
+    expect![[r#"
+        lib/job.star:1:26: `job`'s `extra` follows the payload, so its caller gives it: annotate it `str`, `int` or `bool`
+            1 | def job(target, payload, extra):
+              |                          ^^^^^
+        lib/finish.star:1:29: `finish`'s `more` follows the outputs, and the final call has no caller to give it: remove it
+            1 | def finish(target, outputs, more):
+              |                             ^^^^"#]].assert_eq(&shown);
+}
