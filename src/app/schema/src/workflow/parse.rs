@@ -562,12 +562,13 @@ impl<'ir> Parser<'ir> {
     fn uncalled(&mut self, final_target: Option<TargetId>) {
         let targets: Vec<RoleId> = self.targets.keys().copied().collect();
         for target in targets {
+            let name = &self.roles[target.0].name;
+            let named = self.role_ids.get(name.as_str()) == Some(&target);
             let called = self
                 .called
                 .iter()
                 .any(|(called, _, _)| called.role() == target);
-            if !called && final_target != Some(TargetId(target)) {
-                let name = &self.roles[target.0].name;
+            if named && !called && final_target != Some(TargetId(target)) {
                 let message = format!(
                     "`{name}` is a target that no job function or final call names: name it from \
                      one"
