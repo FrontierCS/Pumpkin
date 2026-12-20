@@ -986,9 +986,13 @@ impl Fields<'_, '_> {
         let given = self.call.positional.len();
         let argument = index.and_then(|index| self.call.positional.get(index));
         argument.cloned().ok_or_else(|| {
+            let more = match index.and_then(|index| index.checked_add(1)) {
+                Some(least) => format!("give it at least {least}"),
+                None => String::from("number it with fewer digits"),
+            };
             reject(format!(
                 "`{{{shown}}}` names no argument of this `format` call, which has {given} by \
-                 position: give it one more"
+                 position: {more}"
             ))
         })
     }

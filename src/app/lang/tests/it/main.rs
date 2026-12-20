@@ -2017,9 +2017,16 @@ X = FINAL.update({})"#,
     check(
         r#"X = "{} {}".format(1)"#,
         &expect![[r#"
-            text.star:1:5: `{}` names no argument of this `format` call, which has 1 by position: give it one more
+            text.star:1:5: `{}` names no argument of this `format` call, which has 1 by position: give it at least 2
                 1 | X = "{} {}".format(1)
                   |     ^^^^^^^"#]],
+    );
+    check(
+        r#"X = "{3}".format(1)"#,
+        &expect![[r#"
+            text.star:1:5: `{3}` names no argument of this `format` call, which has 1 by position: give it at least 4
+                1 | X = "{3}".format(1)
+                  |     ^^^^^"#]],
     );
     check(
         r#"X = "{x}".format(y = 1)"#,
