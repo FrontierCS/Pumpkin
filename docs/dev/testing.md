@@ -6,17 +6,11 @@ Test behavior a caller relies on through its public interface, from the package'
 
 ## Snapshots
 
-Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. `cargo xtask update snapshots --package <crate> [filter]` rewrites each snapshot that differs. Inspect the diff afterward. A snapshot takes one of three forms:
+Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. `cargo xtask update snapshots --package <crate> [filter]` rewrites each snapshot that differs; inspect the diff afterward.
 
-- An inline expectation, `expect![[...]]`, sits in the test's source. For example, `cargo xtask update snapshots --package schema whole_mib_memory` updates the memory-limit errors, and `--package pumpkin help::` updates each command's help.
-- Styled terminal output is an SVG file in `src/app/pumpkin/tests/it/ls/` or `run/`, which `cargo xtask update snapshots --package pumpkin ls::` rewrites. When one differs, the test fails with that file and the command that updates it.
-- A `snapshot` block holds a test's expected output directly in a guide. To find the test, search for the block's name, as in `git grep --line-number '"hello-summary"'`. When the output differs, the failing test prints the command that updates the block. For example, `cargo xtask update snapshots --package lang language_reference` updates the tables in the language guide.
+A snapshot is an inline expectation, `expect![[...]]`, in the test's source; an SVG file of styled terminal output beside the test; or a `snapshot` block in a guide, which `git grep` on its name finds the test of. When an SVG or a guide's block differs, the failing test prints the command that updates it.
 
-The Hello summary in the README, its verdict in the record guide, and the inline expectation of `run::writes_only_in_its_workspace` come from a test that needs containerd and BuildKit. CI uses neither, so it cannot tell when a change to `docs/examples/hello/` leaves them stale. After such a change, refresh them on a local containerd and BuildKit setup:
-
-```sh
-cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_its_workspace
-```
+CI runs neither containerd nor BuildKit, so it can't tell when a snapshot of a test that needs them goes stale. After a change to what such a test shows, refresh it on a machine with both by adding `--containerd`.
 
 [expect-test's inline expectations](https://github.com/rust-analyzer/expect-test/blob/9e616f9e8e94cd80b0f09155b7d9b4c57e133dbc/src/lib.rs#L21-L37) · [xflags' marked regions](https://github.com/matklad/xflags/blob/bc37dc0b02dd3853aff7cafff1c4f0dd4293af45/crates/xflags-macros/src/update.rs#L3-L66)
 
@@ -47,7 +41,7 @@ CI has two tiers, and the author runs both by hand. GitHub runs nothing for a PR
 - `cargo xtask ci` runs on every finished change. It leaves out the slow tests that `default-filter` in `.config/nextest.toml` lists, which time out on a busy machine.
 - `cargo xtask ci --full` also runs the slower checks, among them those tests. An author runs it on a change to `sandboxd`, `ec2-boot` or the dependencies, features or linker settings they build with, to a doc comment or a doctest, to `deploy/aws`, or to one of the slow tests or their timeout. The maintainer of a release runs it on the release candidate.
 
-`cargo xtask test` and `cargo xtask update snapshots` run the slow tests too, with the limit that `.config/nextest.toml` gives them.
+`cargo xtask test` runs the slow tests too, with the limit that `.config/nextest.toml` gives them.
 
 The repository lint is the test `tidy_repository::repository_tidy`, in `src/tools/xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, and test it in `src/tools/xtask/tests/it/main.rs`. API bans are in `.clippy.toml`, and test timeouts and the slow tests in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
 

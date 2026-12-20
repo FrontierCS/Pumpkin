@@ -31,7 +31,7 @@ xflags::xflags! {
         cmd update {
             /// Run a package's tests and rewrite each expected output that differs.
             cmd snapshots {
-                /// Run this package's tests, after building the workspace as CI does.
+                /// Run this package's tests, with its own dependency features.
                 required -p, --package package: String
                 /// Run the tests whose names contain this.
                 optional filter: String

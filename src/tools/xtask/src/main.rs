@@ -187,26 +187,19 @@ fn embeds(package: Option<&str>) -> Result<bool> {
 }
 
 fn snapshots(package: &str, filter: Option<&str>, containerd: bool) -> Result<()> {
-    let mut test = if containerd {
-        live::containerd_tests()?
+    // expect-test finds an expectation by its build-time line in the file as this process first
+    // read it, so one process makes every update to a file; one thread, as some tests set `PATH` or
+    // the umask.
+    let mut test = cargo(&["test", "--locked", "--package", package, "--tests"]);
+    test.args(["--", "--test-threads=1"]);
+    if containerd {
+        embedded::build(embedded::Profile::Release)?;
+        test.arg("--ignored");
     } else {
         embedded::build(embedded::Profile::Debug)?;
-        subcommand(
-            tools::NEXTEST,
-            &[
-                "nextest",
-                "run",
-                "--workspace",
-                "--locked",
-                "--ignore-default-filter",
-            ],
-        )?
-    };
-    let selected = format!("package(={package})");
-    test.args(["--filterset", &selected])
-        .args(filter)
-        .env("UPDATE_EXPECT", "1");
-    let tested = ran(&mut test, step(BUILD_TIMEOUT).named("cargo nextest run"));
+    }
+    test.args(filter).env("UPDATE_EXPECT", "1");
+    let tested = ran(&mut test, step(BUILD_TIMEOUT).named("cargo test"));
     let repo = Repo { root: root() };
     ran(
         &mut repo.command(["--no-pager", "diff", "--stat"]),

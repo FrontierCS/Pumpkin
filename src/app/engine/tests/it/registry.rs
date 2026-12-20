@@ -304,7 +304,7 @@ fn check_repository_outcomes() {
 
 #[expect(
     unsafe_code,
-    reason = "nextest isolates processes and ENV_LOCK serializes callers"
+    reason = "one test runs at a time, and ENV_LOCK serializes callers"
 )]
 mod env_guard {
     use super::{Mutex, MutexGuard, OsStr, OsString, Path, PoisonError, env};
