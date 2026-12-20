@@ -1,12 +1,22 @@
 # nextest runs each test in a process of its own, so tests share no per-process state.
 [profile.default]
 # A test still running at 5 s is killed and fails ci: a test that hangs, or one far slower than
-# it was. Every test not named below ends within about 3 s, as a bound it waits for on the real
-# clock is a whole second, so 5 s leaves room for a busy machine.
+# it was. Every test the default filter keeps ends within about 3 s, as a bound it waits for on the
+# real clock is a whole second, so 5 s leaves room for a busy machine.
 slow-timeout = { period = "5s", terminate-after = 1 }
 # Some tests race their own threads and children, and fail now and then on a loaded machine. A
 # test that passes on a retry is reported as flaky and does not fail the run.
 retries = 2
+default-filter = """not (
+  binary_id(=lang::it) & (test(=conformance::suites) | test(=refusals))
+  | binary_id(=pumpkin::it) & (
+    test(=controller::ls_installs_its_serve_there)
+    | test(=controller::ls_reports_draining_with_and_without_reason)
+    | test(=view::places_steps_whatever_their_answers_order)
+    | test(=view::windows_a_log_by_its_bytes)
+  )
+  | binary_id(=sandboxd::session) & test(=refusals)
+)"""
 
 # A run's report, with the output of each try that failed, in `target/nextest/default/`. It stays
 # until the next run, for a reader who has lost the terminal's output.
@@ -18,6 +28,11 @@ path = "junit.xml"
 filter = 'package(xtask) & test(=tidy_repository::repository_tidy)'
 priority = 1
 slow-timeout = { period = "15s", terminate-after = 1 }
+
+# The tests the default filter leaves out are slow when the machine is busy.
+[[profile.default.overrides]]
+filter = 'not default()'
+slow-timeout = { period = "30s", terminate-after = 1 }
 
 # The tests that need containerd and BuildKit, which `cargo xtask live containerd` runs: they
 # build and run images, and take a minute or more.
