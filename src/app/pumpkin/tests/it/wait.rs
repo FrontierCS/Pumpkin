@@ -294,8 +294,8 @@ fn names_a_local_runs_directory_past_a_controller() {
     let mut steps = vec![report(invoked, &output, &scratch.0, false)];
     // Two, so that a pasted command that names neither `--runs` nor `--controller` is refused at
     // once, before it connects to either, and the snapshot shows the refusal.
-    let config = "[controllers.one]\naddress = \"127.0.0.1:1\"\n\n\
-                  [controllers.two]\naddress = \"127.0.0.1:1\"\n";
+    let config = "[controllers.one.ssh]\naddress = \"127.0.0.1:1\"\n\n\
+                  [controllers.two.ssh]\naddress = \"127.0.0.1:1\"\n";
     scratch.write("home/.config/pumpkin/pumpkin.toml", config);
     let said = String::from_utf8(output.stderr).unwrap();
     let removes = said

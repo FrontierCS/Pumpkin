@@ -193,7 +193,10 @@ fn connected<'a>(
     cli: &'a mut Option<Cli>,
     reached: &Reached,
 ) -> Result<(&'a Cli, Interface), String> {
-    let Find::Ec2 { region, interface } = &reached.find else {
+    let Find::Ec2 {
+        region, interface, ..
+    } = &reached.find
+    else {
         return Err(format!(
             "controller `{}` is at the address that the configuration names, which EC2 knows \
              nothing of: remove the workspace's `.pumpkin/controller`, which holds where an EC2 \

@@ -235,7 +235,7 @@ impl Client {
         let config = home.join(".config/pumpkin");
         fs::create_dir_all(&config)?;
         let text = format!(
-            "[controllers.{NAME}]\naddress = \"127.0.0.1:{}\"\n",
+            "[controllers.{NAME}.ssh]\naddress = \"127.0.0.1:{}\"\n",
             compose.port
         );
         fs::write(config.join("pumpkin.toml"), text)?;

@@ -24,7 +24,7 @@ The settings name the members' list in `[deployment] members`: an SSM parameter'
 - `timer`: the role of the EC2 timer, which terminates instances.
 - `sandbox`: the EC2 provider's instances' role, which pulls their images.
 - `modal-pull`: the role that Modal assumes to import the roles' images.
-- `client`: what a machine whose configuration names `[controllers.<name>]` needs.
+- `client`: what a machine whose configuration names `[controllers.<name>.<kind>]` needs.
 - `check`: what `pumpkin-admin check` needs to read the deployment.
 
 <!-- snapshot: policy-placeholders -->

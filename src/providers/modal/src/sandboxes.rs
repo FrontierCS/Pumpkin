@@ -62,7 +62,7 @@ impl Modal {
                 create.class
             ));
         };
-        let gpu = class.gpu.as_ref().map(|gpu| gpu.written.as_str());
+        let gpu = class.gpu.as_ref().map(|gpu| gpu.name.written.as_str());
         let request = Request::Create(create::request(create, dials, gpu, self.dials_from)?);
         let made = self
             .reached

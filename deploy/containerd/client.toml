@@ -1,2 +1,2 @@
-[controllers.lab]
+[controllers.lab.ssh]
 address = "lab.example.org:2222"
