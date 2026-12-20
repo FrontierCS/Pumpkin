@@ -1,12 +1,12 @@
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use stdx::process::Environment;
 
 use crate::repo::STEP_TIMEOUT;
-use crate::{Result, ran, release_binary, step, tools};
+use crate::{Result, debug_binary, ran, release_binary, step, tools};
 
 #[expect(dead_code, reason = "xtask builds the files by the list alone")]
 #[path = "../../../app/embedded/build/files.rs"]
@@ -23,23 +23,53 @@ pub(crate) fn executables() -> impl Iterator<Item = &'static str> {
     FILES.iter().filter(executable).map(|file| file.name)
 }
 
-pub(crate) fn build() -> Result<&'static Path> {
-    let dir = Path::new(DIR);
-    fs::create_dir_all(dir).map_err(|error| format!("making {} failed: {error}", dir.display()))?;
-    for file in &FILES {
-        match file.source {
-            Source::Package => {
-                let path = release_binary(file.name, install::TARGET_TRIPLE)?;
-                let bytes = fs::read(&path)
-                    .map_err(|error| format!("reading {} failed: {error}", path.display()))?;
-                statically_linked(&bytes).map_err(|wrong| format!("{} {wrong}", path.display()))?;
-                place(dir, file.name, &bytes)?;
-            }
-            Source::Buildifier => place(dir, file.name, &buildifier(dir, file.name)?)?,
-            Source::ModalHelper => {}
+#[derive(Clone, Copy)]
+pub(crate) enum Profile {
+    Debug,
+    Release,
+}
+
+impl Profile {
+    fn directories(self) -> &'static [&'static str] {
+        match self {
+            Self::Debug => &["debug"],
+            Self::Release => &["release", "debug"],
         }
     }
-    Ok(dir)
+}
+
+pub(crate) fn build(profile: Profile) -> Result<&'static Path> {
+    let dirs: Vec<PathBuf> = (profile.directories().iter())
+        .map(|name| Path::new(DIR).join(name))
+        .collect();
+    for dir in &dirs {
+        fs::create_dir_all(dir)
+            .map_err(|error| format!("making {} failed: {error}", dir.display()))?;
+    }
+    for file in &FILES {
+        let bytes = match file.source {
+            Source::Package => {
+                let path = match profile {
+                    Profile::Debug => debug_binary(file.name)?,
+                    Profile::Release => release_binary(file.name, install::TARGET_TRIPLE)?,
+                };
+                let bytes = fs::read(&path)
+                    .map_err(|error| format!("reading {} failed: {error}", path.display()))?;
+                match profile {
+                    Profile::Debug => {}
+                    Profile::Release => statically_linked(&bytes)
+                        .map_err(|wrong| format!("{} {wrong}", path.display()))?,
+                }
+                bytes
+            }
+            Source::Buildifier => buildifier(&dirs[0], file.name)?,
+            Source::ModalHelper => continue,
+        };
+        for dir in &dirs {
+            place(dir, file.name, &bytes)?;
+        }
+    }
+    Ok(Path::new(DIR))
 }
 
 fn buildifier(dir: &Path, name: &str) -> Result<Vec<u8>> {

@@ -25,7 +25,8 @@ fn written() -> Result<(), String> {
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("cargo set no OUT_DIR")?);
     let manifest = env::var_os("CARGO_MANIFEST_DIR").ok_or("cargo set no CARGO_MANIFEST_DIR")?;
     let helper = Path::new(&manifest).join("../../providers/modal/helper");
-    let Some(built) = env::var_os(BUILT).map(PathBuf::from) else {
+    let profile = env::var_os("PROFILE").ok_or("cargo set no PROFILE")?;
+    let Some(built) = env::var_os(BUILT).map(|dir| PathBuf::from(dir).join(profile)) else {
         println!(
             "cargo::warning={BUILT} is unset, which `.cargo/config.toml` sets: this \
              `pumpkin` lacks the files it embeds, and says so where it would use them"
@@ -60,8 +61,8 @@ fn written() -> Result<(), String> {
         println!("cargo::rerun-if-changed={}", built.display());
         println!(
             "cargo::warning={} lacks {}: this `pumpkin` lacks the files it embeds, and says so \
-             where it would use them: build them with `cargo xtask embed`, which `cargo xtask \
-             build`, `test` and `ci` run first",
+             where it would use them: build them with `cargo xtask embed`, or `cargo xtask embed \
+             --release` for a release build, which `cargo xtask build`, `test` and `ci` run first",
             built.display(),
             missing.join(", ")
         );

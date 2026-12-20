@@ -34,7 +34,7 @@ impl Terraform {
     pub(super) fn format_error(&self) -> String {
         format!(
             "{MODULE} isn't formatted, as the diff above shows: run `{} fmt -recursive \
-                 {MODULE}`, then run `cargo xtask ci` again",
+                 {MODULE}`, then run `cargo xtask ci --full` again",
             self.binary.display()
         )
     }

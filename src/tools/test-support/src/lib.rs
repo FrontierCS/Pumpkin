@@ -169,7 +169,7 @@ pub fn ctr() -> Command {
 }
 
 pub fn sandboxd() -> PathBuf {
-    let built = Path::new(env!("PUMPKIN_EMBEDDED")).join("sandboxd");
+    let built = Path::new(env!("PUMPKIN_EMBEDDED")).join("release/sandboxd");
     built.canonicalize().unwrap_or_else(|error| {
         panic!(
             "{} can't be found ({error}): run the ignored tests with `cargo xtask live \

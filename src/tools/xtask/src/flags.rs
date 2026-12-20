@@ -10,7 +10,11 @@ xflags::xflags! {
             optional --check
         }
         /// Run the checks every PR must pass.
-        cmd ci {}
+        cmd ci {
+            /// Also run the slower checks that a release needs: the release embed, rustdoc, the
+            /// doctests, Terraform, and the tests that fail on a loaded machine.
+            optional --full
+        }
         /// Check a Markdown draft for links to code at a revision that moves, and retired words.
         cmd prose {
             required file: PathBuf
@@ -48,9 +52,15 @@ xflags::xflags! {
             /// Start a local controller, run src/tools/xtask/src/live/smoke and check its members.
             cmd controller {}
         }
-        /// Build the executables that `pumpkin` embeds, and print the directory of them that its
-        /// build script reads. `build`, `test` and `ci` build them first.
-        cmd embed {}
+        /// Build the debug executables that `pumpkin` embeds, and print the directory that its
+        /// build script reads, which holds a subdirectory for each Cargo profile. `test` and `ci`
+        /// build them first.
+        cmd embed {
+            /// Build the static musl executables that a release embeds, into the release
+            /// subdirectory and the debug one. `build`, `live`, `release` and `ci --full` build
+            /// them first.
+            optional --release
+        }
         /// Build and install Pumpkin under <root>/bin on Linux x86-64.
         cmd build {
             /// Defaults to this checkout's .pumpkin directory.
