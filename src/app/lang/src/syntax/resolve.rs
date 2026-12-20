@@ -132,7 +132,7 @@ fn bind<'m>(
     };
     let (at, name) = (name.span, &name.text);
     let (message, note) = match (earlier.0, binding) {
-        (Binding::Global, Binding::Global) => (
+        (Binding::Global, Binding::Global | Binding::Loaded) => (
             format!("`{name}` is bound already: bind each global once"),
             "it is first bound at",
         ),
@@ -143,13 +143,6 @@ fn bind<'m>(
         (Binding::Loaded, Binding::Global) => (
             format!("`{name}` is loaded, so this file can't bind it: bind another name"),
             "it is loaded at",
-        ),
-        (Binding::Global, Binding::Loaded) => (
-            format!(
-                "`{name}` is bound in this file, so it can't be loaded: load it as another \
-                 name, as `y = \"{name}\"`"
-            ),
-            "it is bound at",
         ),
     };
     Some(Fault::new(at, message).note(note, Some(earlier.1)))
