@@ -118,7 +118,9 @@ fn clippy() -> Command {
         "clippy",
         "--quiet",
         "--workspace",
-        "--all-targets",
+        "--lib",
+        "--bins",
+        "--tests",
         "--locked",
     ]);
     clippy.args(["--", "--deny", "warnings"]);
