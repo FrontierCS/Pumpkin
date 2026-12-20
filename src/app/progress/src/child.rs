@@ -7,7 +7,6 @@ use std::time::Duration;
 use runtime::{CallEnd, CallOf, CallSpan, Closed, Direction, LeaseSpan, Work};
 use schema::ir::Container;
 use schema::sandbox::ExitStatus;
-use schema::sandbox::op::{CommandEnd, TransferEnd};
 use schema::words::counted;
 use stdx::terminal::Text;
 
@@ -137,11 +136,7 @@ pub(super) fn command(work: &Work) -> String {
             container,
             end,
         } => {
-            let ended = end.map(|end| match end {
-                CommandEnd::TimedOut => "timed out".to_owned(),
-                CommandEnd::Unstarted => "didn't start".to_owned(),
-                CommandEnd::Exited(status) => exited(status),
-            });
+            let ended = end.as_ref().map(super::command_ended);
             let argv = shown(&argv.join(" "), COMMAND_SHOWN_BYTES);
             let what = format!("`{argv}`{}", in_container(container));
             (what, ended)
@@ -161,14 +156,7 @@ pub(super) fn command(work: &Work) -> String {
                 Direction::Replace => format!("put {from} to {to}{within}, replacing it"),
                 Direction::Get => format!("get {from}{within} to {to}"),
             };
-            let ended = end.as_ref().map(|end| match end {
-                TransferEnd::Moved { entries, bytes } => format!(
-                    "moved {}, {}",
-                    counted(*entries, "entry"),
-                    counted(*bytes, "byte")
-                ),
-                TransferEnd::Failed(reason) => format!("failed: {}", Text::line(reason)),
-            });
+            let ended = end.as_ref().map(super::transfer_ended);
             (what, ended)
         }
     };

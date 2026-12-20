@@ -16,6 +16,7 @@ use runtime::{
     Sandbox, Used, Writer,
 };
 use schema::ir::Name;
+use schema::sandbox::op::{CommandEnd, TransferEnd};
 use schema::words::counted;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,7 +34,7 @@ mod model;
 mod row;
 
 pub use agent::{caller_lane, line as agent_line};
-use child::{call_end, call_name, command, lease_end, lease_name, over_budget};
+use child::{call_end, call_name, command, exited, lease_end, lease_name, over_budget};
 pub use child::{called, leased};
 use clip::Clip;
 pub use clip::clipped;
@@ -513,6 +514,25 @@ fn number_shown(number: f64) -> String {
 /// one line and cut after [`TEXT_SHOWN_BYTES`].
 pub fn call_failed(reason: &str) -> String {
     format!("failed: {}", clipped(Text::line(reason), TEXT_SHOWN_BYTES))
+}
+
+pub fn command_ended(end: &CommandEnd) -> String {
+    match end {
+        CommandEnd::TimedOut => "timed out".to_owned(),
+        CommandEnd::Unstarted => "didn't start".to_owned(),
+        CommandEnd::Exited(status) => exited(*status),
+    }
+}
+
+pub fn transfer_ended(end: &TransferEnd) -> String {
+    match end {
+        TransferEnd::Moved { entries, bytes } => format!(
+            "moved {}, {}",
+            counted(*entries, "entry"),
+            counted(*bytes, "byte")
+        ),
+        TransferEnd::Failed(reason) => format!("failed: {}", Text::line(reason)),
+    }
 }
 
 /// What a call's result shows, or `a result` if it shows nothing.
