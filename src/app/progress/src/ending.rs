@@ -217,9 +217,9 @@ fn again(record: &Record, args: &[String]) {
 /// The command line of a run that went to the controller, for this machine.
 ///
 /// The task's entry is its path in this machine's repository, whose files the run's tree holds
-/// where the repository does; `config`, if given, replaces the `--config` it had; and `controller`,
-/// if given, is named by `--controller`. A record whose command doesn't end with an entry below the
-/// run's tree on the controller gives its command as it is.
+/// where the repository does. The job's `--config` is left out, and `config` and `controller`, if
+/// given, are named by `--config` and `--controller`. A record whose command doesn't end with an
+/// entry below the run's tree on the controller gives its command as it is.
 pub fn here(
     record: &Record,
     config: Option<&str>,
