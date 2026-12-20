@@ -1,17 +1,16 @@
 //! Assign each workflow role to the smallest sandbox class it fits.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::collections::BTreeMap;
 
-use schema::ir::{JsonPointer, Name};
+use schema::ir::{Gpu, JsonPointer, Name};
 use schema::words;
-use schema::workflow::{At, Class, Offers, ParseError, ParseErrors, Sandbox, Workflow};
+use schema::workflow::{At, Class, Offers, ParseError, ParseErrors, Resources, Sandbox, Workflow};
 
 mod misfit;
 mod placed;
 mod policy;
 
-pub use placed::{ByProvider, Placed, Placement};
+pub use placed::{ByProvider, Placed, Placement, place};
 pub use policy::{Classes, CompanionLimit, Host, Policy};
 
 /// A provider's classes and the rules shared by those classes.
@@ -20,74 +19,21 @@ pub struct Offer<'a> {
     pub policy: Policy,
 }
 
-impl Offer<'_> {
-    /// A provider that can declare any class and imposes no additional limits.
-    pub fn declared(classes: &BTreeMap<Name, Class>) -> Offer<'_> {
-        Offer {
-            classes,
-            policy: Policy {
-                classes: Classes::Configurable(|_, _| true),
-                resources: None,
-                companions: None,
-                asset_path: None,
-            },
-        }
+impl CompanionLimit {
+    fn exceeded(self, resources: Resources, declared: usize) -> Option<usize> {
+        let held = (self.capacity)(resources);
+        (declared > held).then_some(held)
     }
 }
 
-/// Chooses the eligible class with the least memory, then the least CPU.
-/// Provider and class names break ties.
-///
-/// Returns the used providers or reports all unplaced roles in declaration order.
-pub fn place<P>(
-    workflow: Workflow,
-    offered: BTreeMap<Name, P>,
-    offer: impl Fn(&P) -> Offer<'_>,
-) -> Result<(Placed, ByProvider<P>), ParseErrors> {
-    let mut policies = Vec::new();
-    let mut candidates = Vec::new();
-    for (provider, offering) in &offered {
-        let Offer { classes, policy } = offer(offering);
-        policies.push((provider, policy));
-        for (class, declared) in classes {
-            candidates.push((
-                Candidate {
-                    provider,
-                    class,
-                    policy,
-                },
-                declared,
-            ));
-        }
+impl Policy {
+    fn supports(self, resources: Resources, gpu: Option<&Gpu>, companions: usize) -> bool {
+        self.resources
+            .is_none_or(|check| check(resources, gpu).is_ok())
+            && self
+                .companions
+                .is_none_or(|limit| limit.exceeded(resources, companions).is_none())
     }
-    candidates.sort_by_key(|(c, declared)| {
-        (
-            declared.offers.memory_bytes,
-            declared.offers.cpu_millis,
-            c.provider,
-            c.class,
-        )
-    });
-    let placements = workflow.check_roles(|(role, sandbox)| {
-        let (c, declared) = select(sandbox, workflow.companions(role), &candidates, &policies)?;
-        Ok(Placement {
-            provider: c.provider.clone(),
-            class: c.class.clone(),
-            startup: Duration::from_secs(declared.startup_seconds.get()),
-        })
-    })?;
-    let used: BTreeSet<_> = placements.values().map(|p| &p.provider).collect();
-    let providers = offered
-        .into_iter()
-        .filter(|(name, _)| used.contains(name))
-        .collect();
-    Ok((
-        Placed {
-            workflow,
-            placements,
-        },
-        ByProvider(providers),
-    ))
 }
 
 impl Host {

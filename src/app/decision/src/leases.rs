@@ -16,29 +16,29 @@ use core::ops::{Index, IndexMut};
 use core::time::Duration;
 
 use schema::sandbox::op::{CommandEnd, TransferEnd};
-use schema::workflow::SessionId;
+use schema::workflow::{Holder, SessionId, TargetId, Workflow};
 
-use super::{Action, Caller, Core, LeaseId};
+use super::{Action, Caller, LeaseId, Run};
 
 #[derive(Debug, Default)]
-pub(super) struct Leases(Vec<Lease>);
+pub struct Leases(Vec<Lease>);
 
 #[derive(Debug)]
-pub(super) struct Lease {
+pub struct Lease {
     /// Who opened it, and alone may use it.
-    pub(super) holder: Caller,
-    pub(super) grant: SessionId,
+    pub holder: Caller,
+    pub grant: SessionId,
     /// Since the run started.
-    pub(super) opened: Duration,
+    pub opened: Duration,
     /// How long it lasts from when its runner is ready.
-    pub(super) life: Duration,
+    pub life: Duration,
     /// Which one it is among its holder's leases of the grant that have not ended, below the
     /// grant's `instances` ([`Leases::open`]).
-    pub(super) instance: u32,
-    pub(super) state: State,
+    pub instance: u32,
+    pub state: State,
     /// The commands and transfers accepted, even if one fails to start; they share one numbering.
-    pub(super) commands: u64,
-    pub(super) last: Option<Work>,
+    commands: u64,
+    pub last: Option<Work>,
     /// The time it was busy before the work that runs began.
     busy: Duration,
     /// Since when the work that runs has run, until it ends or the lease is closed.
@@ -46,7 +46,7 @@ pub(super) struct Lease {
 }
 
 #[derive(Debug)]
-pub(super) enum State {
+pub enum State {
     /// Opened; its runner has not started, and no time counts.
     Starting,
     /// Its runner has been ready since `since`, and its time counts.
@@ -59,7 +59,7 @@ pub(super) enum State {
 }
 
 #[derive(Debug)]
-pub(super) enum End {
+pub enum End {
     /// The holder closed it, or the core did as the holder's work ended.
     Closed,
     /// Its own life or its grant's cumulative time ran out.
@@ -71,7 +71,7 @@ pub(super) enum End {
 #[derive(Debug)]
 /// A command or a transfer of a lease, numbered from 0 among them, with its end once the
 /// runtime reports it.
-pub(super) enum Work {
+pub enum Work {
     Command {
         number: u64,
         ended: Option<(CommandEnd, String, String)>,
@@ -84,16 +84,16 @@ pub(super) enum Work {
 
 #[derive(Clone, Copy, Debug, Default)]
 /// What a holder's leases of one grant have used.
-pub(super) struct Usage {
+pub struct Usage {
     /// The leases that have not ended, those closing included, which still hold their instances.
-    pub(super) open: u32,
-    pub(super) closing: u32,
+    pub open: u32,
+    pub closing: u32,
     /// Of those open, the ones whose time counts.
-    pub(super) ready: u32,
+    ready: u32,
     /// The time counted, the ended leases' included.
-    pub(super) used: Duration,
+    pub used: Duration,
     /// The commands and transfers accepted, the ended leases' included.
-    pub(super) commands: u64,
+    pub commands: u64,
 }
 
 impl Usage {
@@ -116,14 +116,14 @@ impl Usage {
 }
 
 impl State {
-    pub(super) fn ready(&mut self, at: Duration) {
+    pub fn ready(&mut self, at: Duration) {
         if let Self::Starting = self {
             *self = Self::Ready { since: at };
         }
     }
 
     /// Closes it with `end` and returns whether it did: one closing or ended keeps its end.
-    pub(super) fn close(&mut self, at: Duration, end: End) -> bool {
+    fn close(&mut self, at: Duration, end: End) -> bool {
         let used = match *self {
             Self::Starting => Duration::ZERO,
             Self::Ready { since } => at.saturating_sub(since),
@@ -135,7 +135,7 @@ impl State {
 
     /// Takes the runner as gone. The lease ends with `end` unless it was closing, whose end stays,
     /// and a ready lease's time counts until `at`.
-    pub(super) fn report(&mut self, at: Duration, end: End) {
+    fn report(&mut self, at: Duration, end: End) {
         self.close(at, end);
         *self = match mem::replace(self, Self::Starting) {
             Self::Closing { used, end } => Self::Ended { used, end },
@@ -153,7 +153,7 @@ impl State {
 }
 
 impl Work {
-    pub(super) fn name(&self) -> String {
+    pub fn name(&self) -> String {
         match self {
             Self::Command { number, .. } => format!("command {number}"),
             Self::Transfer { number, .. } => format!("transfer {number}"),
@@ -169,19 +169,19 @@ impl Work {
 }
 
 impl Lease {
-    pub(super) fn running(&self) -> Option<&Work> {
+    pub fn running(&self) -> Option<&Work> {
         self.last.as_ref().filter(|work| !work.ended())
     }
 
     /// Takes in the work that `work` builds from the lease's next number, and returns the number.
-    pub(super) fn accept(&mut self, work: impl FnOnce(u64) -> Work, now: Duration) -> u64 {
+    pub fn accept(&mut self, work: impl FnOnce(u64) -> Work, now: Duration) -> u64 {
         assert!(
             matches!(self.state, State::Ready { since } if since <= now),
             "a lease took work before its runner was ready, though the core gives work only to a \
              ready lease, and its clock doesn't go back"
         );
         assert!(
-            self.running().is_none() && self.working.is_none(),
+            self.last.as_ref().is_none_or(Work::ended) && self.working.is_none(),
             "a lease took work while it ran some, though the core gives a lease one command or \
              transfer at a time"
         );
@@ -193,7 +193,7 @@ impl Lease {
     }
 
     // A report of any work but the last changes nothing.
-    pub(super) fn command_ended(
+    pub fn command_ended(
         &mut self,
         number: u64,
         ended: (CommandEnd, String, String),
@@ -210,7 +210,7 @@ impl Lease {
         }
     }
 
-    pub(super) fn transfer_ended(&mut self, number: u64, ended: TransferEnd, at: Duration) {
+    pub fn transfer_ended(&mut self, number: u64, ended: TransferEnd, at: Duration) {
         if let Some(Work::Transfer {
             number: last,
             ended: end,
@@ -222,19 +222,19 @@ impl Lease {
         }
     }
 
-    pub(super) fn close(&mut self, at: Duration, end: End) -> bool {
+    pub fn close(&mut self, at: Duration, end: End) -> bool {
         self.rest(at);
         self.state.close(at, end)
     }
 
-    pub(super) fn report(&mut self, at: Duration, end: End) {
+    pub fn report(&mut self, at: Duration, end: End) {
         self.rest(at);
         self.state.report(at, end);
     }
 
     /// The time the lease was busy, from when work was accepted until its end was reported or the
     /// lease was closed, and the time it was ready and not busy, up to `now`.
-    pub(super) fn busy_idle(&self, now: Duration) -> (Duration, Duration) {
+    pub fn busy_idle(&self, now: Duration) -> (Duration, Duration) {
         let working = (self.working).map_or(Duration::ZERO, |since| now.saturating_sub(since));
         let busy = self.busy + working;
         (busy, self.state.used(now).saturating_sub(busy))
@@ -249,7 +249,7 @@ impl Lease {
 
 impl Leases {
     /// Opens a lease in the first free instance of this holder and grant.
-    pub(super) fn open(
+    pub fn open(
         &mut self,
         (holder, grant): (Caller, SessionId),
         life: Duration,
@@ -280,17 +280,13 @@ impl Leases {
         lease
     }
 
-    pub(super) fn find(&self, number: u64) -> Option<LeaseId> {
+    pub fn find(&self, number: u64) -> Option<LeaseId> {
         let index = usize::try_from(number).ok()?;
         (index < self.0.len()).then_some(LeaseId(number))
     }
 
     /// Closes each lease that `which` selects and that is not closing or ended, and returns them.
-    pub(super) fn close_where(
-        &mut self,
-        now: Duration,
-        which: impl Fn(&Lease) -> bool,
-    ) -> Vec<LeaseId> {
+    pub fn close_where(&mut self, now: Duration, which: impl Fn(&Lease) -> bool) -> Vec<LeaseId> {
         let mut closed = Vec::new();
         for (index, lease) in self.0.iter_mut().enumerate() {
             if which(lease) && lease.close(now, End::Closed) {
@@ -300,21 +296,26 @@ impl Leases {
         closed
     }
 
-    pub(super) fn all_ended(&self) -> bool {
+    pub fn all_ended(&self) -> bool {
         self.active().next().is_none()
     }
 
-    pub(super) fn active(&self) -> impl Iterator<Item = &Lease> {
+    pub fn active_on(&self, workflow: &Workflow, target: TargetId) -> bool {
+        self.active()
+            .any(|lease| workflow.session(lease.grant).holder == Holder::Target(target))
+    }
+
+    fn active(&self) -> impl Iterator<Item = &Lease> {
         self.0
             .iter()
             .filter(|lease| !matches!(lease.state, State::Ended { .. }))
     }
 
-    pub(super) fn holds(&self, holder: Caller) -> bool {
+    pub fn holds(&self, holder: Caller) -> bool {
         self.active().any(|lease| lease.holder == holder)
     }
 
-    pub(super) fn usage(&self, grant: SessionId, holder: Caller, now: Duration) -> Usage {
+    pub fn usage(&self, grant: SessionId, holder: Caller, now: Duration) -> Usage {
         let mut usage = Usage::default();
         for (key, lease) in self.keyed() {
             if key == (holder, grant) {
@@ -353,7 +354,7 @@ impl Lease {
     /// lease's holder has used of the grant by `now`, which counts this lease among the ready ones.
     /// What is left of that time is shared equally among the holder's ready leases of the grant,
     /// so the end moves as leases come and go.
-    pub(super) fn ready_end(
+    pub fn ready_end(
         &self,
         since: Duration,
         now: Duration,
@@ -381,7 +382,7 @@ impl Lease {
     }
 }
 
-impl Core<'_> {
+impl Run<'_> {
     fn lease_ends(&self) -> impl Iterator<Item = (LeaseId, Duration)> + '_ {
         let ready = self
             .leases
@@ -415,11 +416,11 @@ impl Core<'_> {
         })
     }
 
-    pub(super) fn leases_due(&self) -> Option<Duration> {
+    pub fn leases_due(&self) -> Option<Duration> {
         self.lease_ends().map(|(_, end)| end).min()
     }
 
-    pub(super) fn expire_leases(&mut self, actions: &mut Vec<Action>) {
+    pub fn expire_leases(&mut self, actions: &mut Vec<Action>) {
         // Every end is read before any lease closes: a close changes the others' shares, and leases
         // that fall due together must expire together.
         let due: Vec<_> = self
@@ -433,7 +434,7 @@ impl Core<'_> {
         }
     }
 
-    pub(super) fn on_lease(&mut self, lease: LeaseId, apply: impl FnOnce(&mut Lease)) {
+    pub fn on_lease(&mut self, lease: LeaseId, apply: impl FnOnce(&mut Lease)) {
         if let Some(lease) = self.leases.find(lease.0) {
             apply(&mut self.leases[lease]);
         }

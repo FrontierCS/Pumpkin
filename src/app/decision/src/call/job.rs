@@ -8,17 +8,17 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use schema::ir::{Name, argument};
-use schema::sandbox::op::{CallReply, JobReply, OpReply, Remaining};
-use schema::workflow::{Holder, JobFunctionId, JobOf, TargetId};
+use schema::sandbox::op::{CallReply, JobReply, OpReply};
+use schema::workflow::{JobFunctionId, JobOf, TargetId};
 
 use super::fits;
-use crate::{Action, Caller, Core, PayloadRef};
+use crate::{Action, Caller, PayloadRef, Run};
 
-impl Core<'_> {
+impl Run<'_> {
     /// The reply to a call of job function `id` with `payload` and its caller's `arguments`, as
     /// text, by the agent, whose work ends at `deadline`: a job, if the function's limits let it
     /// start.
-    pub(super) fn job(
+    pub fn job(
         &mut self,
         id: JobFunctionId,
         payload: PayloadRef,
@@ -100,19 +100,6 @@ impl Core<'_> {
     fn work_target_busy(&self, target: TargetId) -> bool {
         // A job can report its end while its runner still occupies this target's slot.
         self.jobs.active_on(self.workflow, target).is_some()
-            || self
-                .leases
-                .active()
-                .any(|lease| self.workflow.session(lease.grant).holder == Holder::Target(target))
-    }
-
-    pub(crate) fn remaining(&self, id: JobFunctionId) -> Remaining {
-        let function = self.workflow.job_function(id);
-        let usage = self.jobs.usage(JobOf::Function(id));
-        Remaining {
-            calls: (function.calls).map(|calls| calls.get().saturating_sub(usage.calls)),
-            seconds: (function.cumulative())
-                .map(|total| total.saturating_sub(usage.used).as_secs()),
-        }
+            || self.leases.active_on(self.workflow, target)
     }
 }

@@ -25,7 +25,7 @@ fn parse(raw: Value) -> Workflow {
 }
 
 fn place(raw: Value, providers: Providers) -> Result<(Placed, ByProvider<Classes>), ParseErrors> {
-    placement::place(parse(raw), providers, placement::Offer::declared)
+    placement::place(parse(raw), providers, test_support::declared)
 }
 
 fn refusal(raw: Value, providers: Providers) -> ParseError {

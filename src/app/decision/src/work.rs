@@ -8,19 +8,19 @@ use core::time::Duration;
 use schema::workflow::{AgentId, JobOf};
 
 use crate::{
-    Action, AgentOutcome, AgentOutput, Caller, Core, Outcome, PayloadRef, Phase, WorkEnd, jobs,
+    Action, AgentOutcome, AgentOutput, Caller, Outcome, PayloadRef, Phase, Run, WorkEnd, jobs,
 };
 
 #[derive(Debug, Default)]
-pub(super) struct AgentWork {
-    pub(super) output: Option<PayloadRef>,
+pub struct AgentWork {
+    pub output: Option<PayloadRef>,
     /// The end of the agent's grace, set when it locks its output, even if it saved none.
-    pub(super) grace_end: Option<Duration>,
-    pub(super) ended: Option<Ended>,
+    pub grace_end: Option<Duration>,
+    pub ended: Option<Ended>,
 }
 
 #[derive(Debug)]
-pub(super) struct Ended {
+pub struct Ended {
     reason: WorkEnd,
     torn_down: bool,
 }
@@ -46,8 +46,8 @@ impl AgentWork {
     }
 }
 
-impl Core<'_> {
-    pub(super) fn work_due(&self, agent: AgentId) -> Option<(Duration, WorkEnd)> {
+impl Run<'_> {
+    pub fn work_due(&self, agent: AgentId) -> Option<(Duration, WorkEnd)> {
         let Phase::Work { deadline } = self.phase else {
             return None;
         };
@@ -61,13 +61,13 @@ impl Core<'_> {
         }
     }
 
-    pub(super) fn start_work(&mut self) {
+    pub fn start_work(&mut self) {
         if let Phase::Work { deadline } = &mut self.phase {
             *deadline = (*deadline).min(self.now.saturating_add(self.workflow.work_deadline()));
         }
     }
 
-    pub(super) fn agent_torn_down(&mut self, agent: AgentId) {
+    pub fn agent_torn_down(&mut self, agent: AgentId) {
         if let Some(work) = self.agents.get_mut(&agent)
             && let Some(end) = &mut work.ended
         {
@@ -75,7 +75,7 @@ impl Core<'_> {
         }
     }
 
-    pub(super) fn end_due_work(&mut self, actions: &mut Vec<Action>) {
+    pub fn end_due_work(&mut self, actions: &mut Vec<Action>) {
         for agent in self.workflow.agents() {
             if let Some((end, reason)) = self.work_due(agent.id)
                 && self.now >= end
@@ -85,7 +85,7 @@ impl Core<'_> {
         }
     }
 
-    pub(super) fn end_work(&mut self, agent: AgentId, reason: WorkEnd, actions: &mut Vec<Action>) {
+    pub fn end_work(&mut self, agent: AgentId, reason: WorkEnd, actions: &mut Vec<Action>) {
         if !matches!(self.phase, Phase::Work { .. }) {
             return;
         }
@@ -117,7 +117,7 @@ impl Core<'_> {
         actions.push(Action::TearDownAgent { agent });
     }
 
-    pub(super) fn advance(&mut self, actions: &mut Vec<Action>) {
+    pub fn advance(&mut self, actions: &mut Vec<Action>) {
         match self.phase {
             Phase::Work { .. } => {
                 if self

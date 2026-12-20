@@ -1411,6 +1411,7 @@ dependencies = [
  "carrier",
  "expect-test",
  "gateway",
+ "placement",
  "provider",
  "rustls",
  "schema",
