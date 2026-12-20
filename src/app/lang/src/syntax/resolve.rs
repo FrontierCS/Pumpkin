@@ -27,7 +27,7 @@ use crate::value::Span;
 
 /// The problems with `module`'s names, in the order of their places; `entry` says whether the
 /// module is the entry file's.
-pub(crate) fn resolve(module: &Module, entry: bool) -> Vec<Fault> {
+pub fn resolve(module: &Module, entry: bool) -> Vec<Fault> {
     let mut faults = Vec::new();
     let bound = bindings(module, entry, &mut faults);
     let mut uses = Uses {

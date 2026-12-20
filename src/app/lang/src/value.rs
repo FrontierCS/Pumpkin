@@ -29,28 +29,28 @@ use crate::{Bounds, MAX_NESTING};
 
 mod number;
 
-pub(crate) use number::{Number, float_of, float_text, floor, modulo, truncated};
+pub use number::{Number, float_of, float_text, floor, modulo, truncated};
 
 /// A file an evaluation reads, by the order in which it read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FileId(pub(crate) usize);
+pub struct FileId(pub usize);
 
 impl FileId {
     /// The file that an evaluation reads first: a workflow's entry, or a body's file.
-    pub(crate) const FIRST: Self = Self(0);
+    pub const FIRST: Self = Self(0);
 }
 
 /// A range of one file's text, in bytes, each end on a character's boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Span {
-    pub(crate) file: FileId,
-    pub(crate) start: usize,
-    pub(crate) end: usize,
+pub struct Span {
+    pub file: FileId,
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Span {
     /// The span from the start of `self` to the end of `last`, which is in the same file.
-    pub(crate) fn to(self, last: Self) -> Self {
+    pub fn to(self, last: Self) -> Self {
         Self {
             end: last.end,
             ..self
@@ -59,13 +59,13 @@ impl Span {
 }
 
 #[derive(Clone)]
-pub(crate) struct Value {
-    pub(crate) kind: Kind,
-    pub(crate) span: Span,
+pub struct Value {
+    pub kind: Kind,
+    pub span: Span,
 }
 
 #[derive(Clone)]
-pub(crate) enum Kind {
+pub enum Kind {
     None,
     Bool(bool),
     /// 64 bits, where the specification's ints are unbounded.
@@ -84,24 +84,24 @@ pub(crate) enum Kind {
 
 /// An image that `image()` declares, by its place among its evaluation's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ImageId(pub(crate) usize);
+pub struct ImageId(pub usize);
 
 /// The bytes that an evaluation's values may take in all, and its steps. Each value is charged
 /// once, when it is made, and nothing is refunded when it is dropped.
-pub(crate) struct Budget {
+pub struct Budget {
     used: Cell<usize>,
     max: usize,
-    pub(crate) steps: Steps,
+    pub steps: Steps,
 }
 
 #[derive(Clone)]
-pub(crate) struct Steps {
+pub struct Steps {
     taken: Cell<u64>,
     max: u64,
 }
 
 impl Steps {
-    pub(crate) fn take(&self) -> Result<(), String> {
+    pub fn take(&self) -> Result<(), String> {
         let taken = self.taken.get();
         if taken >= self.max {
             return Err(format!(
@@ -116,7 +116,7 @@ impl Steps {
 }
 
 impl Budget {
-    pub(crate) fn new(bounds: Bounds) -> Self {
+    pub fn new(bounds: Bounds) -> Self {
         Self {
             used: Cell::new(0),
             max: bounds.bytes,
@@ -135,7 +135,7 @@ impl Budget {
 
     /// Checks the size before allocating, without charging it. Overflow in the size
     /// calculation (`None`) exceeds any budget, including on a 32-bit worker.
-    pub(crate) fn fits(&self, size: Option<usize>, at: Span) -> Result<usize, Fault> {
+    pub fn fits(&self, size: Option<usize>, at: Span) -> Result<usize, Fault> {
         if let Some(bytes) = size
             && bytes <= self.max - self.used.get()
         {
@@ -151,34 +151,29 @@ impl Budget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Text(Rc<str>);
+pub struct Text(Rc<str>);
 
 impl Text {
-    pub(crate) fn new(text: &str, at: Span, budget: &Budget) -> Result<Self, Fault> {
+    pub fn new(text: &str, at: Span, budget: &Budget) -> Result<Self, Fault> {
         budget.charge(Some(text.len()), at)?;
         Ok(Self(text.into()))
     }
 
-    pub(crate) fn concat(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
+    pub fn concat(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
         budget.charge(self.len().checked_add(other.len()), at)?;
         Ok(Self([&**self, &**other].concat().into()))
     }
 
     /// Shares the text of a literal in the syntax tree, which the file's size already bounds, so
     /// it charges nothing.
-    pub(crate) fn literal(text: &Rc<str>) -> Self {
+    pub fn literal(text: &Rc<str>) -> Self {
         Self(Rc::clone(text))
     }
 }
 
 // Repeated fields and shared values can expand to much more text than they occupy.
 // Only the finished string is charged, so check each piece before writing it.
-pub(crate) fn push_text(
-    text: &mut String,
-    piece: &str,
-    at: Span,
-    budget: &Budget,
-) -> Result<(), Fault> {
+pub fn push_text(text: &mut String, piece: &str, at: Span, budget: &Budget) -> Result<(), Fault> {
     budget.fits(text.len().checked_add(piece.len()), at)?;
     text.push_str(piece);
     Ok(())
@@ -195,12 +190,12 @@ impl Deref for Text {
 /// The elements of a list, tuple or dict, shared between clones, which charge nothing. `depth`
 /// is one more than the deepest element's.
 #[derive(Clone)]
-pub(crate) struct Nested<T> {
+pub struct Nested<T> {
     elements: Rc<[T]>,
     depth: usize,
 }
 
-pub(crate) trait Element {
+pub trait Element {
     /// What one element costs the budget: an estimate of its bytes on the heap, at least what
     /// the assertions below count.
     const BYTES: usize;
@@ -209,7 +204,7 @@ pub(crate) trait Element {
 }
 
 impl<T: Element> Nested<T> {
-    pub(crate) fn new(elements: Vec<T>, at: Span, budget: &Budget) -> Result<Self, Fault> {
+    pub fn new(elements: Vec<T>, at: Span, budget: &Budget) -> Result<Self, Fault> {
         budget.charge(elements.len().checked_mul(T::BYTES), at)?;
         let depth = deeper(elements.iter().map(Element::depth), at)?;
         let elements = elements.into();
@@ -230,7 +225,7 @@ fn deeper(depths: impl Iterator<Item = usize>, at: Span) -> Result<usize, Fault>
 }
 
 impl<T: Clone + Element> Nested<T> {
-    pub(crate) fn concat(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
+    pub fn concat(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
         let count = self.len().checked_add(other.len());
         budget.charge(count.and_then(|n| n.checked_mul(T::BYTES)), at)?;
         let elements = self.iter().chain(other.iter()).cloned().collect();
@@ -288,14 +283,14 @@ const _: () = assert!(
 
 /// A dict in insertion order. `index` gives each key's place in `entries`.
 #[derive(Clone)]
-pub(crate) struct Dict {
+pub struct Dict {
     entries: Nested<Entry>,
     index: Rc<BTreeMap<Key, usize>>,
 }
 
 impl Dict {
     /// A key that repeats keeps its first form and place, and its last value.
-    pub(crate) fn new(entries: Vec<Entry>, at: Span, budget: &Budget) -> Result<Self, Fault> {
+    pub fn new(entries: Vec<Entry>, at: Span, budget: &Budget) -> Result<Self, Fault> {
         Self::merged(entries.len(), entries, at, budget)
     }
 
@@ -320,13 +315,13 @@ impl Dict {
         Ok(Self { entries, index })
     }
 
-    pub(crate) fn get(&self, key: &Key) -> Option<&Entry> {
+    pub fn get(&self, key: &Key) -> Option<&Entry> {
         self.index.get(key).map(|&place| &self.entries[place])
     }
 
     /// The entries of `self`, then those of `other`, where a key in both keeps its place in
     /// `self` and its value in `other`.
-    pub(crate) fn union(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
+    pub fn union(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
         let added = other
             .index
             .keys()
@@ -348,14 +343,14 @@ impl Deref for Dict {
 }
 
 #[derive(Clone)]
-pub(crate) struct Entry {
-    pub(crate) key: Key,
-    pub(crate) key_span: Span,
-    pub(crate) value: Value,
+pub struct Entry {
+    pub key: Key,
+    pub key_span: Span,
+    pub value: Value,
 }
 
 impl Entry {
-    pub(crate) fn key_value(&self) -> Value {
+    pub fn key_value(&self) -> Value {
         let kind = match &self.key {
             Key::Number(number) => number.kind(),
             Key::Str(text) => Kind::Str(text.clone()),
@@ -370,7 +365,7 @@ impl Entry {
 /// A dict's key, which the subset holds to a string or a number, where the specification takes
 /// any hashable value (spec.md, "Dictionaries"). Equal numbers are one key, so `1` finds `1.0`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Key {
+pub enum Key {
     Number(Number),
     Str(Text),
 }
@@ -400,7 +395,7 @@ fn hashable(value: &Value, steps: &Steps) -> Result<bool, String> {
 }
 
 impl Key {
-    pub(crate) fn of(value: &Value, steps: &Steps) -> Result<Self, String> {
+    pub fn of(value: &Value, steps: &Steps) -> Result<Self, String> {
         let what = value.kind.describe();
         let instead = "key a dict with strings or numbers";
         match &value.kind {
@@ -419,7 +414,7 @@ impl Key {
         }
     }
 
-    pub(crate) fn literal(&self) -> String {
+    pub fn literal(&self) -> String {
         match self {
             Self::Number(number) => number.literal(),
             Self::Str(text) => quote(text),
@@ -429,15 +424,15 @@ impl Key {
 
 /// A function made by a `def`, with the module whose globals it reads and the values of its
 /// parameters' defaults, `None` for a parameter without one.
-pub(crate) struct Function {
-    pub(crate) def: Rc<Def>,
-    pub(crate) module: FileId,
-    pub(crate) defaults: Vec<Option<Value>>,
+pub struct Function {
+    pub def: Rc<Def>,
+    pub module: FileId,
+    pub defaults: Vec<Option<Value>>,
     depth: usize,
 }
 
 impl Function {
-    pub(crate) fn new(
+    pub fn new(
         def: Rc<Def>,
         module: FileId,
         defaults: Vec<Option<Value>>,
@@ -456,20 +451,20 @@ impl Function {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Builtin {
+pub enum Builtin {
     Universal(Universal),
     Pumpkin(Pumpkin),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Module {
+pub enum Module {
     Json,
 }
 
 /// A value that a call of a body makes for its host, and no name gives: the body's handle, or
 /// a payload. Each payload carries its slot in the call's inputs.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Hosted<P = (), R = ()> {
+pub enum Hosted<P = (), R = ()> {
     Target,
     /// A callback's handle on one lease.
     Runner(R),
@@ -482,7 +477,7 @@ impl Hosted {
     // Each type a body writes for a value the host makes, named as Buck2 names its context's type,
     // `ctx: AnalysisContext`:
     // https://github.com/facebook/buck2/blob/e3dc98f84acf5f70c40b857819556baa7ec9c929/app/buck2_build_api/src/interpreter/rule_defs/context.rs#L396-L398
-    pub(crate) const TYPES: [(&'static str, Self); 3] = [
+    pub const TYPES: [(&'static str, Self); 3] = [
         ("Target", Self::Target),
         ("Runner", Self::Runner(())),
         ("Payload", Self::Payload(())),
@@ -490,7 +485,7 @@ impl Hosted {
 }
 
 impl<P, R> Hosted<P, R> {
-    pub(crate) fn ty(&self) -> Hosted {
+    pub fn ty(&self) -> Hosted {
         match self {
             Self::Target => Hosted::Target,
             Self::Runner(_) => Hosted::Runner(()),
@@ -498,7 +493,7 @@ impl<P, R> Hosted<P, R> {
         }
     }
 
-    pub(crate) fn describe(self) -> &'static str {
+    pub fn describe(self) -> &'static str {
         match self {
             Self::Target => "a `Target`",
             Self::Runner(_) => "a `Runner`",
@@ -508,7 +503,7 @@ impl<P, R> Hosted<P, R> {
 }
 
 impl Value {
-    pub(crate) fn truth(&self) -> bool {
+    pub fn truth(&self) -> bool {
         match &self.kind {
             Kind::None => false,
             Kind::Bool(bool) => *bool,
@@ -525,7 +520,7 @@ impl Value {
         }
     }
 
-    pub(crate) fn equals(&self, other: &Self, steps: &Steps) -> Result<bool, String> {
+    pub fn equals(&self, other: &Self, steps: &Steps) -> Result<bool, String> {
         steps.take()?;
         if let (Some(left), Some(right)) = (Number::of(&self.kind), Number::of(&other.kind)) {
             return Ok(left == right);
@@ -584,7 +579,7 @@ impl Value {
         })
     }
 
-    pub(crate) fn shown(&self) -> String {
+    pub fn shown(&self) -> String {
         self.kind.shown()
     }
 }
@@ -592,7 +587,7 @@ impl Value {
 impl Kind {
     /// How a message names this value: `None`, a bool, a number or a string by its literal, any
     /// other by its type.
-    pub(crate) fn shown(&self) -> String {
+    pub fn shown(&self) -> String {
         match self {
             Self::None => String::from("`None`"),
             Self::Bool(true) => String::from("`True`"),
@@ -611,7 +606,7 @@ impl Kind {
         }
     }
 
-    pub(crate) fn describe(&self) -> &'static str {
+    pub fn describe(&self) -> &'static str {
         match self {
             Self::None => "`None`",
             Self::Bool(_) => "a bool",
@@ -642,7 +637,7 @@ fn cut(text: &str) -> Cow<'_, str> {
 /// Makes `text` safe to put in a message: cut to `SHOWN` characters, with quotes, backslashes,
 /// control characters, line and paragraph separators and bidirectional controls written as the
 /// language's escape in a double-quoted string, or as `<U+XXXX>` where it has none.
-pub(crate) fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut escaped = String::new();
     for char in cut(text).chars() {
         match char {
@@ -678,6 +673,6 @@ pub(crate) fn escape(text: &str) -> String {
     escaped
 }
 
-pub(crate) fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     format!("\"{}\"", escape(text))
 }

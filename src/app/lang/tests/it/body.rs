@@ -178,7 +178,7 @@ fn check_within(
 }
 
 #[track_caller]
-pub(crate) fn shown(
+pub fn shown(
     bounds: Bounds,
     def: &str,
     kind: BodyKind,

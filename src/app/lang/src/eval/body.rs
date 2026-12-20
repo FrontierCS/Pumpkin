@@ -1,20 +1,6 @@
-//! Bodies: a `def` of a loaded file that a host calls during a run, by its file and name, with the
-//! arguments that [`crate::call`]'s doc names, on an evaluation of the file of its own, or reads
-//! without calling it ([`crate::check`]).
-//!
-//! A body's file runs as a loaded file does, so a `def` of it gives the same function as in the
-//! workflow's evaluation, which is hermetic; what a body must be to be called is
-//! [`crate::check`]'s doc's. The host calls the body as starlark-rust's
-//! `Evaluator::eval_function` calls a function, with positional and named arguments:
-//! <https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/eval.rs#L174-L203>.
-//!
-//! A handle is a value with methods, as a native value of starlark-rust's has them, through a
-//! `MethodsBuilder`:
-//! <https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/values/types/string/methods.rs#L151>.
-//! Unlike such a value, a handle holds nothing: its methods reach the host through the
-//! evaluation, as a native function of starlark-rust's reaches its embedder's state through
-//! `Evaluator::extra_mut`, but typed, where starlark-rust downcasts:
-//! <https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/eval/runtime/evaluator.rs#L173-L177>.
+//! Load a body in its own evaluation. A handle identifies an operation.
+//! The host that can carry it out belongs to the evaluation, so a Starlark
+//! value cannot retain access to the host after the call.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -56,16 +42,7 @@ pub enum Host<'h> {
     Final(&'h mut dyn Target, &'h [(ir::Name, Option<usize>)]),
 }
 
-impl Host<'_> {
-    pub(crate) fn kind(&self) -> BodyKind {
-        match self {
-            Self::Job(_) => BodyKind::Job,
-            Self::Final(..) => BodyKind::Final,
-        }
-    }
-}
-
-pub(crate) struct Read {
+pub struct Read {
     function: Rc<Function>,
     keywords: Vec<(Name, Value)>,
 }
@@ -124,19 +101,9 @@ fn output_dict(
 }
 
 impl<L: Loader> Evaluation<'_, '_, L> {
-    pub(super) fn target(&mut self) -> &mut dyn Target {
-        let Purpose::Call(Host::Job(target) | Host::Final(target, _)) = &mut self.purpose else {
-            unreachable!(
-                "a `Target` or `Runner` is used outside a call of a job's or the final call's \
-                 body, though only such a call makes one, and no value outlives its evaluation"
-            )
-        };
-        *target
-    }
-
     /// The body that `body` names, once its file and the files it loads have run, read against
     /// `kind`, as [`crate::check`] has it.
-    pub(crate) fn body(&mut self, body: &Body<'_>, kind: BodyKind) -> Result<Read, Vec<Problem>> {
+    pub fn body(&mut self, body: &Body<'_>, kind: BodyKind) -> Result<Read, Vec<Problem>> {
         let text = (self.loader.load(body.file))
             .map_err(|message| Vec::from([Problem::file(body.file, message)]))?;
         self.first(body.file, text)?;
@@ -153,7 +120,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
     }
 
     /// What the body of `read` returns, called as [`crate::call`] calls it.
-    pub(crate) fn returned(
+    pub fn returned(
         &mut self,
         read: &Read,
         arguments: &BTreeMap<ir::Name, ir::ArgumentValue>,
@@ -367,7 +334,7 @@ fn annotation_refusal(
     }
 }
 
-pub(super) fn check_reply(value: &Value) -> Result<(), Fault> {
+pub fn check_reply(value: &Value) -> Result<(), Fault> {
     let invalid = Cell::new(None);
     let reply = Reply {
         value,
@@ -522,14 +489,14 @@ fn parameters(function: &Function, kind: BodyKind) -> Vec<Fault> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Method {
+pub enum Method {
     WithRunner,
     Runner(super::runner::RunnerMethod),
     Target(fn(&mut dyn Target, &Name, &Call<'_>) -> Result<value::Kind, Fault>),
 }
 
 impl<P, R> Hosted<P, R> {
-    pub(crate) fn methods(self) -> Result<&'static [(&'static str, Method)], &'static str> {
+    pub fn methods(self) -> Result<&'static [(&'static str, Method)], &'static str> {
         match self {
             Self::Target => Ok(&[
                 ("caller", Method::Target(caller)),
@@ -550,7 +517,7 @@ impl<P, R> Hosted<P, R> {
 }
 
 impl Method {
-    pub(crate) fn call<L: Loader>(
+    pub fn call<L: Loader>(
         self,
         evaluation: &mut Evaluation<'_, '_, L>,
         handle: Hosted<usize, u64>,
@@ -627,7 +594,7 @@ fn capture(target: &mut dyn Target, name: &Name, call: &Call<'_>) -> Result<valu
     Ok(value::Kind::Str(Text::new(&text, call.at, call.budget)?))
 }
 
-pub(super) fn command_argv(name: &Name, at: Span, argv: &Value) -> Result<Argv, Fault> {
+pub fn command_argv(name: &Name, at: Span, argv: &Value) -> Result<Argv, Fault> {
     let refused = |what: &Value| {
         let message = format!(
             "`{}` can't run {}: give it a list of strings",
@@ -667,7 +634,7 @@ fn get(target: &mut dyn Target, name: &Name, call: &Call<'_>) -> Result<value::K
 }
 
 // The absolute path that `argument`, `what`, gives.
-pub(super) fn absolute(what: &str, argument: &(Span, Value)) -> Result<AbsolutePath, Fault> {
+pub fn absolute(what: &str, argument: &(Span, Value)) -> Result<AbsolutePath, Fault> {
     let path = string(what, argument.0, &argument.1)?;
     AbsolutePath::try_from(String::from(path))
         .map_err(|problem| origin(Fault::new(argument.0, problem), "the argument", &argument.1))

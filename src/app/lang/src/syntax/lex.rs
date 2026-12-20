@@ -27,12 +27,12 @@ use alloc::vec::Vec;
 use crate::problem::refusal;
 use crate::value::{FileId, Span, float_text};
 
-pub(crate) struct Token {
-    pub(crate) kind: TokenKind,
-    pub(crate) span: Span,
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
 }
 
-pub(crate) enum TokenKind {
+pub enum TokenKind {
     /// Its spelling is the source at the token's span, as in Zig's tokenizer:
     /// <https://github.com/ziglang/zig/blob/6d44a6222d6eba600deb7f16c124bfa30628fb60/lib/std/zig/tokenizer.zig#L4-L11>.
     Name,
@@ -56,14 +56,14 @@ macro_rules! tokens {
     ($(#[$doc:meta])* $kind:ident { $($token:ident = $text:literal,)* }) => {
         $(#[$doc])*
         #[derive(Clone, Copy, PartialEq, Eq)]
-        pub(crate) enum $kind {
+        pub enum $kind {
             $($token,)*
         }
 
         impl $kind {
             const ALL: &[Self] = &[$(Self::$token,)*];
 
-            pub(crate) fn text(self) -> &'static str {
+            pub fn text(self) -> &'static str {
                 match self {
                     $(Self::$token => $text,)*
                 }
@@ -103,7 +103,7 @@ const RESERVED: [&str; 18] = [
 ];
 
 /// The tokens of `text`, which end with `Eof`, or with the `Error` that refuses its first fault.
-pub(crate) fn lex(file: FileId, text: &str) -> Vec<Token> {
+pub fn lex(file: FileId, text: &str) -> Vec<Token> {
     let mut lexer = Lexer {
         file,
         text,
@@ -126,7 +126,7 @@ pub(crate) fn lex(file: FileId, text: &str) -> Vec<Token> {
     lexer.tokens
 }
 
-pub(crate) fn is_name(text: &str) -> bool {
+pub fn is_name(text: &str) -> bool {
     let mut chars = text.chars();
     chars.next().is_some_and(starts_name) && chars.all(in_name)
 }

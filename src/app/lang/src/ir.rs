@@ -38,13 +38,13 @@ use crate::problem::{Fault, Sources, list};
 use crate::syntax::Type;
 use crate::value::{Entry, Function, ImageId, Key, Kind, Span, Steps, Value, escape, quote};
 
-pub(crate) type ImageRefs = Vec<(JsonPointer, ImageId)>;
+pub type ImageRefs = Vec<(JsonPointer, ImageId)>;
 
 /// The IR's workflow that `fields`, the dict of the keyword arguments of `workflow()`, gives, where
 /// `sources` wrote each of its values, and each `Kind::Image` encountered with its JSON Pointer.
 /// An image in it is the ID at its place in `images`. A fault is at the value that is wrong, and
 /// notes where in the IR it is.
-pub(crate) fn workflow(
+pub fn workflow(
     fields: &Value,
     images: &[Option<ir::Image>],
     sources: &Sources,
@@ -160,7 +160,7 @@ impl SourceMap {
 /// The faults of `errors`, which `schema` gives for the IR whose values `map` places, each at the
 /// span that `map` gives its pointer. Errors that say the same at one span make one fault. It
 /// notes each of their pointers, with what the IR holds there, then each why and each help.
-pub(crate) fn locate(map: &SourceMap, errors: &[ParseError]) -> Vec<Fault> {
+pub fn locate(map: &SourceMap, errors: &[ParseError]) -> Vec<Fault> {
     let mut located: Vec<(Span, &ParseError, Vec<String>)> = Vec::new();
     for error in errors {
         // The evaluation finds the place in the source itself, from the pointer.

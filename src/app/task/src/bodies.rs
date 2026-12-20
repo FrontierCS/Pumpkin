@@ -28,20 +28,20 @@ impl Loader for &Sources {
 }
 
 /// A [`Loader`] that keeps the text of each file that `loader` gives.
-pub(crate) struct Keeping<'l, L> {
+pub struct Keeping<'l, L> {
     loader: &'l mut L,
     kept: Sources,
 }
 
 impl<'l, L: Loader> Keeping<'l, L> {
-    pub(crate) fn new(loader: &'l mut L) -> Self {
+    pub fn new(loader: &'l mut L) -> Self {
         Self {
             loader,
             kept: Sources::default(),
         }
     }
 
-    pub(crate) fn kept(self) -> Sources {
+    pub fn kept(self) -> Sources {
         self.kept
     }
 }
@@ -68,11 +68,7 @@ impl<L: Loader> Loader for Keeping<'_, L> {
 /// # Errors
 ///
 /// The problems of each body that [`lang::check`] refuses.
-pub(crate) fn check(
-    workflow: &Workflow,
-    sources: Sources,
-    args: &Args,
-) -> Result<Sources, Problems> {
+pub fn check(workflow: &Workflow, sources: Sources, args: &Args) -> Result<Sources, Problems> {
     let mut seen = Vec::new();
     let jobs = (workflow.job_functions())
         .filter(|(_, function)| {

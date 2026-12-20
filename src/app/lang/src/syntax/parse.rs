@@ -19,7 +19,7 @@ use crate::value::{FileId, Hosted, Span};
 use crate::{Label, MAX_NESTING};
 
 /// The module that `text` is, or the fault at its first refused token.
-pub(crate) fn parse(file: FileId, text: &str) -> Result<Module, Fault> {
+pub fn parse(file: FileId, text: &str) -> Result<Module, Fault> {
     let tokens = lex(file, text);
     let mut parser = Parser {
         text,

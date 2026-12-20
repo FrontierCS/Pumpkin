@@ -39,7 +39,7 @@ const _: () = assert!(MAX_MODEL_REQUESTS > 0);
 
 type Constant = fn() -> Kind;
 
-pub(super) const CONSTANTS: &[(&str, Constant)] = &[
+pub const CONSTANTS: &[(&str, Constant)] = &[
     ("KiB", || Kind::Int(1 << 10)),
     ("MiB", || Kind::Int(1 << 20)),
     ("GiB", || Kind::Int(1 << 30)),
@@ -50,7 +50,7 @@ pub(super) const CONSTANTS: &[(&str, Constant)] = &[
     ("MAX_MODEL_REQUESTS", || Kind::Int(MAX_MODEL_REQUESTS)),
 ];
 
-pub(crate) fn predeclared(name: &str) -> Option<Kind> {
+pub fn predeclared(name: &str) -> Option<Kind> {
     if let Some((_, constant)) = CONSTANTS.iter().find(|(spelling, _)| *spelling == name) {
         return Some(constant());
     }
@@ -61,7 +61,7 @@ pub(crate) fn predeclared(name: &str) -> Option<Kind> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pumpkin {
+pub enum Pumpkin {
     Workflow,
     Arg,
     Image,
@@ -69,9 +69,9 @@ pub(crate) enum Pumpkin {
 }
 
 impl Pumpkin {
-    pub(super) const ALL: [Self; 4] = [Self::Workflow, Self::Arg, Self::Image, Self::PackageName];
+    pub const ALL: [Self; 4] = [Self::Workflow, Self::Arg, Self::Image, Self::PackageName];
 
-    pub(crate) fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Workflow => "workflow",
             Self::Arg => "arg",
@@ -81,7 +81,7 @@ impl Pumpkin {
     }
 
     #[cfg(test)]
-    pub(super) fn signature(self) -> (String, &'static [&'static str]) {
+    pub fn signature(self) -> (String, &'static [&'static str]) {
         let (params, optional) = match self {
             Self::Workflow => WORKFLOW.parameters(),
             Self::Arg => ARG.parameters(),
@@ -91,7 +91,7 @@ impl Pumpkin {
         (format!("{}({})", self.name(), params.join(", ")), optional)
     }
 
-    pub(crate) fn call(
+    pub fn call(
         self,
         call: &Call<'_>,
         site: &Site<'_>,
@@ -107,14 +107,14 @@ impl Pumpkin {
 }
 
 // Where a function of Pumpkin's is called.
-pub(crate) struct Site<'e> {
+pub struct Site<'e> {
     /// The file whose statements are running.
-    pub(crate) module: &'e Label,
+    pub module: &'e Label,
     /// The entry's directory below the root, while the statements running are a workflow's
     /// entry's; else `None`.
-    pub(crate) package: Option<&'e str>,
+    pub package: Option<&'e str>,
     /// The functions running, outermost first, each with its call.
-    pub(crate) calls: &'e [(Rc<Def>, Span)],
+    pub calls: &'e [(Rc<Def>, Span)],
 }
 
 impl<'e> Site<'e> {

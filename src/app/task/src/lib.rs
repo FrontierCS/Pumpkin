@@ -12,15 +12,16 @@ use schema::workflow::Workflow;
 use stdx::terminal::Text;
 use voice::show;
 
-pub mod bodies;
+mod bodies;
 mod build;
-pub mod style;
+mod style;
 
+pub use bodies::{Bodies, Sources};
 pub use build::BuildMode;
 pub use lang::Args;
+pub use style::{Formatter, formatted, star_files};
 
-use crate::bodies::{Keeping, Sources};
-use crate::style::Formatter;
+use crate::bodies::Keeping;
 
 pub const MARKER: &str = "PUMPKIN.star";
 
@@ -326,7 +327,7 @@ pub fn check(
              source_map,
          }| {
             let lint = plan.lint(|label, text| {
-                let linted = formatter.lint(text);
+                let linted = style::lint(formatter, text);
                 linted.map_err(|error| format!("linting `{}` failed: {error}", label.path()))
             })?;
             Ok(Ok(Checked {
@@ -338,7 +339,7 @@ pub fn check(
     )
 }
 
-pub(crate) type Tags = BTreeMap<Image, String>;
+type Tags = BTreeMap<Image, String>;
 
 pub struct Task<'r> {
     pub workflow: Workflow,

@@ -40,7 +40,7 @@ enum Argument {
 }
 
 impl Parser<'_> {
-    pub(super) fn expressions(&mut self) -> Result<Expr, Fault> {
+    pub fn expressions(&mut self) -> Result<Expr, Fault> {
         let first = self.test()?;
         if !self.at_punct(Punct::Comma) {
             return Ok(first);
@@ -64,7 +64,7 @@ impl Parser<'_> {
         })
     }
 
-    pub(super) fn test(&mut self) -> Result<Expr, Fault> {
+    pub fn test(&mut self) -> Result<Expr, Fault> {
         let then = self.binary(OR)?;
         if self.at_keyword(Keyword::If) {
             self.conditional(then)

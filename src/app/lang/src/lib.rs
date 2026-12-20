@@ -1,26 +1,8 @@
-//! Pumpkin's workflow language: a subset of Starlark, the language of Bazel's files, that
-//! [`evaluate`] runs to a [`Plan`]: the images to build, and the workflow that names them.
+//! Evaluate a workflow to a [`Plan`] without building its images.
 //!
-//! The subset only refuses, with one addition the Starlark specification
-//! (<https://github.com/bazelbuild/starlark/blob/master/spec.md>) lacks: type annotations on a
-//! `def`'s parameters and return, which starlark-rust
-//! (<https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/docs/types.md#L1-L25>)
-//! and Bazel
-//! (<https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/java/com/google/devtools/build/lib/packages/semantics/BuildLanguageOptions.java#L663-L675>)
-//! accept.
-//! An annotation only refuses too, where a value doesn't fit it, so a file the subset
-//! accepts, with its annotations dropped, is valid Starlark and means what the specification
-//! says it does. The workflow is what the entry file's `workflow()` call gives.
-//!
-//! An evaluation is hermetic: it reads source only through its [`Loader`], by [`Label`]s, which
-//! stay below their root, and its `--arg`s ([`Args`]); and the crate is `no_std`, so that its own
-//! code can name no file, clock, environment, process or randomly seeded hash, though `schema`'s
-//! I/O items stay reachable through it. An
-//! image is only declared, for its caller to build. The same sources and args always give the
-//! same plan. An evaluation always ends, within [`STACK_BYTES`] of stack and its [`Bounds`], once
-//! each method of the [`Host`] that it calls has returned; how its problems read is [`Problems`]'
-//! doc's, and a linter's findings in the files it read read so too ([`Plan::lint`]). A host calls
-//! a body through [`call`], whose handle alone reaches the [`Host`].
+//! The caller supplies source through a [`Loader`] and limits the evaluation
+//! with [`Bounds`]. A body can interact with the running workflow only through
+//! the [`Host`] passed to [`call`].
 
 #![no_std]
 
@@ -77,24 +59,19 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    // So that a file that would run for minutes or never end, as nested comprehensions can, or
-    // would ask for gigabytes, as doubling a string or a list can, ends at once: over 80 times
-    // the steps, and 2,000 times the bytes, of the heaviest workflow of the task repository.
+    // Limit both work and allocation. A short expression can exhaust either
+    // budget through nested comprehensions or repeated doubling.
     pub const WORKFLOW: Self = Self {
         steps: 1_000_000,
         bytes: 256 << 20,
     };
 }
 
-/// Evaluates the entry file at `entry`, and the files it loads, each read through `loader` once,
-/// given `args`, to its plan, within `bounds`. The calling thread needs a stack of
-/// [`STACK_BYTES`].
+/// Evaluate the entry and each file it loads once. The calling thread needs
+/// [`STACK_BYTES`] of stack.
 ///
-/// # Errors
-///
-/// An entry of the standard library; a file's first syntax error, or every name it fails to
-/// resolve; the first error while the files run, passing `bounds` among them; or, once they have
-/// run, the entry calling no `workflow()`, and each of `args` that no `arg()` call declares.
+/// Report syntax, name resolution and evaluation errors before checking for
+/// a missing `workflow()` call and undeclared arguments.
 pub fn evaluate(
     entry: &Label,
     loader: &mut impl Loader,
@@ -109,14 +86,11 @@ pub fn evaluate(
     };
     let mut evaluation = eval::Evaluation::new(loader, purpose, planned, &budget);
     if let Err(problems) = evaluation.entry(entry) {
-        return Err(Problems::new(evaluation.sources, problems));
+        return Err(evaluation.sources.problems(problems));
     }
-    Plan::new(
-        entry,
-        evaluation.sources,
-        evaluation.planned,
-        budget.steps.clone(),
-    )
+    evaluation
+        .planned
+        .finish(entry, evaluation.sources, budget.steps.clone())
 }
 
 /// Checks, without calling it, that `body` takes a call of `kind`, on an evaluation of its file,
@@ -141,7 +115,7 @@ pub fn check(
     let mut evaluation = eval::Evaluation::new(loader, purpose, planned, &budget);
     match evaluation.body(body, kind) {
         Ok(_) => Ok(()),
-        Err(problems) => Err(Problems::new(evaluation.sources, problems)),
+        Err(problems) => Err(evaluation.sources.problems(problems)),
     }
 }
 
@@ -163,14 +137,17 @@ pub fn call(
 ) -> Result<Vec<(schema::ir::Name, serde_json::Value)>, Problems> {
     let budget = value::Budget::new(bounds);
     let planned = Planned::new(args);
-    let kind = host.kind();
+    let kind = match &host {
+        Host::Job(_) => BodyKind::Job,
+        Host::Final(..) => BodyKind::Final,
+    };
     let purpose = Purpose::Call(host);
     let mut evaluation = eval::Evaluation::new(loader, purpose, planned, &budget);
     let returned = match evaluation.body(body, kind) {
         Ok(read) => (evaluation.returned(&read, arguments)).map_err(Vec::from),
         Err(problems) => Err(problems),
     };
-    returned.map_err(|problems| Problems::new(evaluation.sources, problems))
+    returned.map_err(|problems| evaluation.sources.problems(problems))
 }
 
 /// Where an evaluation reads its source, below either [`Root`].

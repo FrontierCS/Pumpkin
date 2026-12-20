@@ -14,7 +14,7 @@ use crate::value::{FileId, Function, Kind, Span, Steps, Value};
 use crate::{Loader, MAX_NESTING};
 
 #[derive(Clone, Copy)]
-pub(super) enum Caller {
+pub enum Caller {
     Host,
     Expression { depth: usize },
 }
@@ -22,7 +22,7 @@ pub(super) enum Caller {
 impl<L: Loader> Evaluation<'_, '_, L> {
     /// The function that `def` makes, run at `module`'s top level, where its defaults are
     /// evaluated, each refused unless it fits its parameter's annotation.
-    pub(super) fn define(&mut self, def: &Rc<Def>, module: FileId) -> Result<Value, Fault> {
+    pub fn define(&mut self, def: &Rc<Def>, module: FileId) -> Result<Value, Fault> {
         let scope = Scope::Top(module);
         let mut defaults = Vec::new();
         for param in &def.params {
@@ -64,7 +64,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         })
     }
 
-    pub(super) fn function(
+    pub fn function(
         &mut self,
         function: &Function,
         call: &Call<'_>,
@@ -261,7 +261,7 @@ fn checked_return(
 
 /// The refusal, at `at`, of the value that `inside` finds in the one that `whole` names, with a
 /// note on where that value is made.
-pub(super) fn refusal_inside(inside: &Inside, whole: &str, at: Span) -> Fault {
+pub fn refusal_inside(inside: &Inside, whole: &str, at: Span) -> Fault {
     let mut named = format!("{} ", inside.part.of());
     for part in &inside.outer {
         named.push_str(part.of());

@@ -1,27 +1,5 @@
-//! The predeclared names (spec.md, "Built-in constants and functions" and "Built-in methods"),
-//! Pumpkin's own among them.
-//!
-//! Each does what the specification has it do, but for what the subset refuses:
-//! - `str`, `fail` and `format` format numbers and strings only;
-//! - `len` takes no string, as Starlark's implementations count its elements differently;
-//! - `int` reads a string of decimal digits, after a sign or none, takes no base, and truncates a
-//!   float within 64 bits only;
-//! - `sorted` sorts a list, a tuple or a dict's keys, all numbers or all strings, and takes no
-//!   `key` or `reverse`;
-//! - `bool` takes a value, `fail` one, its message, and a `format` field is `{}`, `{0}` or
-//!   `{name}`, with no conversion or format spec;
-//! - `split` takes a separator, `startswith` and `endswith` one string, and `replace` no count,
-//!   nor an empty string to replace, which Starlark's implementations place differently;
-//! - a dict's keys are strings or numbers, as `crate::value::Key` has them, and no method changes
-//!   a value, as none does in the subset.
-//!
-//! Each takes its arguments by position, but `format`, which takes keyword ones too.
-//!
-//! `json` is the module of Bazel's and starlark-go's Starlark, with its functions `encode` and
-//! `decode`, as [`crate::json`] has them, and without `encode_indent` and `indent`.
-//!
-//! What the subset leaves out is refused where it is named, with what to write instead, not told
-//! to be unknown: a function by [`left_out`], a method by the lists of those it leaves out.
+//! Predeclared Starlark names and methods. Recognize unsupported built-ins so
+//! an error can suggest a replacement instead of reporting an unknown name.
 
 mod call;
 
@@ -32,7 +10,7 @@ use alloc::{format, vec};
 use core::fmt;
 use core::num::IntErrorKind;
 
-pub(crate) use call::{Call, Keyword};
+pub use call::{Call, Keyword};
 
 use self::call::BoundMethod;
 use crate::problem::{self, Fault, list, refusal};
@@ -44,7 +22,7 @@ use crate::value::{
 use crate::{json, pumpkin};
 
 /// The value that `name` names in every file that doesn't bind it.
-pub(crate) fn predeclared(name: &str) -> Option<Kind> {
+pub fn predeclared(name: &str) -> Option<Kind> {
     match name {
         "None" => Some(Kind::None),
         "True" => Some(Kind::Bool(true)),
@@ -58,7 +36,7 @@ pub(crate) fn predeclared(name: &str) -> Option<Kind> {
 }
 
 // The refusal of the name of a Starlark function that the subset leaves out, if it is one.
-pub(crate) fn left_out(name: &str) -> Option<String> {
+pub fn left_out(name: &str) -> Option<String> {
     let (why, instead) = match name {
         "print" => (" whose output nothing reads", "show a value with `fail`"),
         "dict" | "enumerate" | "list" | "range" | "reversed" | "set" | "tuple" | "zip" => {
@@ -85,7 +63,7 @@ pub(crate) fn left_out(name: &str) -> Option<String> {
 ///
 /// More arguments by position than `positional`, a keyword that names none of `params`, or a
 /// parameter given twice.
-pub(crate) fn place(
+pub fn place(
     function: &str,
     params: &[&str],
     positional: usize,
@@ -126,7 +104,7 @@ pub(crate) fn place(
     Ok(given)
 }
 
-pub(crate) fn lacks(function: &str, missing: &[&str], at: Span) -> Fault {
+pub fn lacks(function: &str, missing: &[&str], at: Span) -> Fault {
     let them = if missing.len() == 1 { "it" } else { "them" };
     let message = format!("`{function}` lacks {}: give {them}", list(missing));
     Fault::new(at, message)
@@ -146,13 +124,13 @@ fn surplus(function: &str, params: &[&str], positional: usize, at: Span) -> Faul
     Fault::new(at, message)
 }
 
-pub(crate) fn called(def: &Def) -> String {
+pub fn called(def: &Def) -> String {
     format!("in `{}()`, called at", def.name.text)
 }
 
 // The functions in scope in every file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Universal {
+pub enum Universal {
     Bool,
     Fail,
     Float,
@@ -163,7 +141,7 @@ pub(crate) enum Universal {
 }
 
 impl Universal {
-    pub(super) const ALL: [Self; 7] = [
+    const ALL: [Self; 7] = [
         Self::Bool,
         Self::Fail,
         Self::Float,
@@ -173,7 +151,12 @@ impl Universal {
         Self::Str,
     ];
 
-    pub(crate) fn name(self) -> &'static str {
+    #[cfg(test)]
+    pub fn names() -> [&'static str; Self::ALL.len()] {
+        Self::ALL.map(Self::name)
+    }
+
+    fn name(self) -> &'static str {
         match self {
             Self::Bool => "bool",
             Self::Fail => "fail",
@@ -211,7 +194,7 @@ impl Universal {
         }
     }
 
-    pub(crate) fn call(self, call: &Call<'_>) -> Result<Value, Fault> {
+    pub fn call(self, call: &Call<'_>) -> Result<Value, Fault> {
         let name = self.name();
         let one = || positional::<1>(name, self.takes(), call).map(|[argument]| argument);
         let kind = match self {
@@ -281,14 +264,14 @@ fn count(n: usize) -> i64 {
 // needs by position only, so a call that Starlark accepts and the subset does not is refused, and
 // any other call is Starlark's own error.
 #[derive(Clone, Copy)]
-pub(crate) struct Takes {
+pub struct Takes {
     min: usize,
     max: usize,
     keywords: &'static [&'static str],
 }
 
 impl Takes {
-    pub(crate) const fn exactly(n: usize) -> Self {
+    pub const fn exactly(n: usize) -> Self {
         Self {
             min: n,
             max: n,
@@ -298,7 +281,7 @@ impl Takes {
 }
 
 // The `N` arguments by position that `function` takes, or the fault of a call that gives other.
-pub(crate) fn positional<'c, const N: usize>(
+pub fn positional<'c, const N: usize>(
     function: &str,
     starlark: Takes,
     call: &'c Call<'_>,
@@ -376,7 +359,7 @@ fn narrowed(function: &str, argument: &(Span, Value), takes: &str) -> Fault {
 
 /// `fault`, with a note on where `value`, which `what` names, was made, unless the fault is
 /// already there.
-pub(crate) fn origin(fault: Fault, what: &str, value: &Value) -> Fault {
+pub fn origin(fault: Fault, what: &str, value: &Value) -> Fault {
     if value.span == fault.at() {
         return fault;
     }
@@ -525,14 +508,14 @@ type DictMethod = fn(&str, &Dict, &Call<'_>) -> Result<Value, Fault>;
 
 type StringMethod = fn(&str, &str, &(Span, Value), &Call<'_>) -> Result<Kind, Fault>;
 
-pub(super) const DICT_METHODS: [(&str, DictMethod); 4] = [
+pub const DICT_METHODS: [(&str, DictMethod); 4] = [
     ("get", get),
     ("items", items),
     ("keys", keys),
     ("values", values),
 ];
 
-pub(super) const STRING_METHODS: [(&str, StringMethod); 6] = [
+pub const STRING_METHODS: [(&str, StringMethod); 6] = [
     ("endswith", ends_with),
     ("format", format),
     ("join", join),
@@ -543,7 +526,7 @@ pub(super) const STRING_METHODS: [(&str, StringMethod); 6] = [
 
 type ModuleMethod = fn(&Call<'_>) -> Result<Value, Fault>;
 
-pub(super) const JSON_METHODS: [(&str, ModuleMethod); 2] = [("decode", decode), ("encode", encode)];
+pub const JSON_METHODS: [(&str, ModuleMethod); 2] = [("decode", decode), ("encode", encode)];
 
 // The functions of Bazel's and starlark-go's `json` module that the subset leaves out.
 const JSON_LEFT_OUT: [&str; 2] = ["encode_indent", "indent"];
@@ -585,10 +568,7 @@ const STRING_LEFT_OUT: [&str; 26] = [
 
 // Looks up the method before its arguments run (spec.md, "Function and method calls").
 // https://github.com/bazelbuild/starlark/blob/c0af0ea03dc90d3bbc021394b693e6957cc15030/spec.md#L2530-L2534
-pub(crate) fn method<'v>(
-    receiver: &'v (Span, Value),
-    name: &Name,
-) -> Result<BoundMethod<'v>, Fault> {
+pub fn method<'v>(receiver: &'v (Span, Value), name: &Name) -> Result<BoundMethod<'v>, Fault> {
     let method = name.text.as_str();
     let to_a_function = "give it to a function, as `len`";
     let (methods, left_out): (Result<Vec<&str>, &str>, &[&str]) = match &receiver.1.kind {
@@ -877,7 +857,7 @@ fn text_of<'v>(function: &str, argument: &'v (Span, Value)) -> Result<&'v str, F
     )
 }
 
-pub(crate) fn string(what: impl fmt::Display, at: Span, value: &Value) -> Result<&str, Fault> {
+pub fn string(what: impl fmt::Display, at: Span, value: &Value) -> Result<&str, Fault> {
     let Kind::Str(text) = &value.kind else {
         let message = format!("{what} can't be {}: give a string", value.shown());
         return Err(origin(Fault::new(at, message), "the argument", value));
