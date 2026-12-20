@@ -61,9 +61,6 @@ pub(crate) struct Evaluation<'l, 'h, L> {
     running: FileId,
     /// The functions running now, outermost first, each with its call.
     calls: Vec<(Rc<Def>, Span)>,
-    /// How many expressions it has evaluated, its files' and the functions' they call.
-    steps: u64,
-    max_steps: u64,
     runners: BTreeMap<u64, schema::ir::Name>,
     budget: &'l Budget,
     /// How deep the running function's body starts: the sum of the `depth`s of the calls that
@@ -143,7 +140,6 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
         loader: &'l mut L,
         purpose: Purpose<'h>,
         planned: Planned<'l>,
-        max_steps: u64,
         budget: &'l Budget,
     ) -> Self {
         Self {
@@ -157,8 +153,6 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
             running: FileId::FIRST,
             calls: Vec::new(),
             runners: BTreeMap::new(),
-            steps: 0,
-            max_steps,
             budget,
             depth: 0,
         }
@@ -369,16 +363,7 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
 
     fn eval(&mut self, scope: &Scope<'_>, expr: &Expr) -> Result<Value, Fault> {
         let span = expr.span;
-        // So that no file runs past `max_steps`, whatever it computes.
-        self.steps += 1;
-        if self.steps > self.max_steps {
-            let message = format!(
-                "this evaluation runs past {} steps, an expression's evaluation each: \
-                 compute less, as with fewer `for` clauses or smaller lists",
-                self.max_steps
-            );
-            return Err(Fault::new(span, message));
-        }
+        (self.budget.steps.take()).map_err(|message| Fault::new(span, message))?;
         let kind = match &expr.kind {
             ExprKind::Name(name) => return self.lookup(scope, name, span),
             ExprKind::Int(int) => Kind::Int(*int),
@@ -455,7 +440,7 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
         for (key_expr, value) in entries {
             let key_value = self.eval(scope, key_expr)?;
             let value = self.eval(scope, value)?;
-            let key = key(&key_value, key_expr.span)?;
+            let key = key(&key_value, key_expr.span, self.budget)?;
             match first.entry(key.clone()) {
                 Slot::Vacant(slot) => {
                     slot.insert(key_expr.span);
@@ -592,7 +577,7 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
                 }
                 Suffix::Index(index) => {
                     let key = self.eval(scope, index)?;
-                    operators::index(&value, &key, index.span)?
+                    operators::index(&value, &key, index.span, self.budget)?
                 }
             };
         }
@@ -718,8 +703,9 @@ fn bound(value: Option<&Value>, name: &str, span: Span) -> Result<Value, Fault> 
     })
 }
 
-fn key(value: &Value, at: Span) -> Result<Key, Fault> {
-    Key::of(value).map_err(|message| origin(Fault::new(at, message), "the key", value))
+fn key(value: &Value, at: Span, budget: &Budget) -> Result<Key, Fault> {
+    Key::of(value, &budget.steps)
+        .map_err(|message| origin(Fault::new(at, message), "the key", value))
 }
 
 // Binds each name of `target` to its part of `value`: a target of several names takes a list or a
@@ -875,7 +861,7 @@ impl Made<'_> {
                 let key_value = evaluation.eval(scope, key_expr)?;
                 let value = evaluation.eval(scope, value)?;
                 entries.push(Entry {
-                    key: key(&key_value, key_expr.span)?,
+                    key: key(&key_value, key_expr.span, evaluation.budget)?,
                     key_span: key_value.span,
                     value,
                 });

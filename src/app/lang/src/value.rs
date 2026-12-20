@@ -21,11 +21,11 @@ use core::cell::Cell;
 use core::fmt::Write;
 use core::ops::Deref;
 
-use crate::MAX_NESTING;
 use crate::builtins::Universal;
 use crate::problem::{Fault, refusal};
 use crate::pumpkin::Pumpkin;
 use crate::syntax::Def;
+use crate::{Bounds, MAX_NESTING};
 
 mod number;
 
@@ -86,18 +86,44 @@ pub(crate) enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ImageId(pub(crate) usize);
 
-/// The bytes that an evaluation's values may take in all. Each value is charged once, when it is
-/// made, and nothing is refunded when it is dropped.
+/// The bytes that an evaluation's values may take in all, and its steps. Each value is charged
+/// once, when it is made, and nothing is refunded when it is dropped.
 pub(crate) struct Budget {
     used: Cell<usize>,
     max: usize,
+    pub(crate) steps: Steps,
+}
+
+#[derive(Clone)]
+pub(crate) struct Steps {
+    taken: Cell<u64>,
+    max: u64,
+}
+
+impl Steps {
+    pub(crate) fn take(&self) -> Result<(), String> {
+        let taken = self.taken.get();
+        if taken >= self.max {
+            return Err(format!(
+                "this evaluation runs past {} steps: compute less, as with fewer `for` clauses \
+                 or smaller lists",
+                self.max
+            ));
+        }
+        self.taken.set(taken + 1);
+        Ok(())
+    }
 }
 
 impl Budget {
-    pub(crate) fn new(max: usize) -> Self {
+    pub(crate) fn new(bounds: Bounds) -> Self {
         Self {
             used: Cell::new(0),
-            max,
+            max: bounds.bytes,
+            steps: Steps {
+                taken: Cell::new(0),
+                max: bounds.steps,
+            },
         }
     }
 
@@ -349,29 +375,39 @@ pub(crate) enum Key {
     Str(Text),
 }
 
-fn hashable(value: &Value) -> bool {
+fn hashable(value: &Value, steps: &Steps) -> Result<bool, String> {
+    steps.take()?;
     match &value.kind {
-        Kind::Tuple(items) => items.iter().all(hashable),
-        Kind::List(_) | Kind::Dict(_) | Kind::Image(_) | Kind::Module(_) | Kind::Hosted(_) => false,
+        Kind::Tuple(items) => {
+            for item in items.iter() {
+                if !hashable(item, steps)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Kind::List(_) | Kind::Dict(_) | Kind::Image(_) | Kind::Module(_) | Kind::Hosted(_) => {
+            Ok(false)
+        }
         Kind::None
         | Kind::Bool(_)
         | Kind::Int(_)
         | Kind::Float(_)
         | Kind::Str(_)
         | Kind::Function(_)
-        | Kind::Builtin(_) => true,
+        | Kind::Builtin(_) => Ok(true),
     }
 }
 
 impl Key {
-    pub(crate) fn of(value: &Value) -> Result<Self, String> {
+    pub(crate) fn of(value: &Value, steps: &Steps) -> Result<Self, String> {
         let what = value.kind.describe();
         let instead = "key a dict with strings or numbers";
         match &value.kind {
             Kind::Int(int) => Ok(Self::Number(Number::Int(*int))),
             Kind::Float(float) => Ok(Self::Number(Number::Float(*float))),
             Kind::Str(text) => Ok(Self::Str(text.clone())),
-            Kind::Tuple(items) if !items.iter().all(hashable) => Err(format!(
+            Kind::Tuple(_) if !hashable(value, steps)? => Err(format!(
                 "a tuple that holds an unhashable value can't be a dict's key: {instead}"
             )),
             Kind::None | Kind::Bool(_) | Kind::Tuple(_) | Kind::Function(_) | Kind::Builtin(_) => {
@@ -489,24 +525,39 @@ impl Value {
         }
     }
 
-    pub(crate) fn equals(&self, other: &Self) -> bool {
+    pub(crate) fn equals(&self, other: &Self, steps: &Steps) -> Result<bool, String> {
+        steps.take()?;
         if let (Some(left), Some(right)) = (Number::of(&self.kind), Number::of(&other.kind)) {
-            return left == right;
+            return Ok(left == right);
         }
-        match (&self.kind, &other.kind) {
+        Ok(match (&self.kind, &other.kind) {
             (Kind::None, Kind::None) => true,
             (Kind::Bool(left), Kind::Bool(right)) => left == right,
             (Kind::Str(left), Kind::Str(right)) => left == right,
             (Kind::List(left), Kind::List(right)) | (Kind::Tuple(left), Kind::Tuple(right)) => {
-                left.len() == right.len()
-                    && (left.iter().zip(right.iter())).all(|(left, right)| left.equals(right))
+                if left.len() != right.len() {
+                    return Ok(false);
+                }
+                for (left, right) in left.iter().zip(right.iter()) {
+                    if !left.equals(right, steps)? {
+                        return Ok(false);
+                    }
+                }
+                true
             }
             (Kind::Dict(left), Kind::Dict(right)) => {
-                left.len() == right.len()
-                    && left.iter().all(|entry| {
-                        (right.get(&entry.key))
-                            .is_some_and(|other| other.value.equals(&entry.value))
-                    })
+                if left.len() != right.len() {
+                    return Ok(false);
+                }
+                for entry in left.iter() {
+                    let Some(other) = right.get(&entry.key) else {
+                        return Ok(false);
+                    };
+                    if !other.value.equals(&entry.value, steps)? {
+                        return Ok(false);
+                    }
+                }
+                true
             }
             // A `def` runs once, and so makes one function, which equals only itself.
             (Kind::Function(left), Kind::Function(right)) => Rc::ptr_eq(&left.def, &right.def),
@@ -530,7 +581,7 @@ impl Value {
                 | Kind::Hosted(_),
                 _,
             ) => false,
-        }
+        })
     }
 
     pub(crate) fn shown(&self) -> String {

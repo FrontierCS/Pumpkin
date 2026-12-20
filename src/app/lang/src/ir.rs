@@ -36,7 +36,7 @@ use serde::{Deserialize, forward_to_deserialize_any};
 
 use crate::problem::{Fault, Sources, list};
 use crate::syntax::Type;
-use crate::value::{Entry, Function, ImageId, Key, Kind, Span, Value, escape, quote};
+use crate::value::{Entry, Function, ImageId, Key, Kind, Span, Steps, Value, escape, quote};
 
 pub(crate) type ImageRefs = Vec<(JsonPointer, ImageId)>;
 
@@ -48,6 +48,7 @@ pub(crate) fn workflow(
     fields: &Value,
     images: &[Option<ir::Image>],
     sources: &Sources,
+    steps: &Steps,
 ) -> Result<(ir::Workflow, SourceMap, ImageRefs), Fault> {
     let mut spans = BTreeMap::new();
     let mut image_refs = Vec::new();
@@ -56,6 +57,7 @@ pub(crate) fn workflow(
         pointer: JsonPointer::root(),
         images,
         sources,
+        steps,
         spans: &mut spans,
         image_refs: &mut image_refs,
     };
@@ -354,6 +356,7 @@ struct De<'v, 'm> {
     pointer: JsonPointer,
     images: &'v [Option<ir::Image>],
     sources: &'v Sources,
+    steps: &'v Steps,
     /// The span of each value read so far, at its place in the IR.
     spans: &'m mut BTreeMap<JsonPointer, Span>,
     /// Each `Kind::Image` encountered, with its place in the IR.
@@ -362,17 +365,19 @@ struct De<'v, 'm> {
 
 impl<'v> De<'v, '_> {
     /// `value`, the value at `token` of this one, which is read next, noting its span.
-    fn of(&mut self, token: impl fmt::Display, value: &'v Value) -> De<'v, '_> {
+    fn of(&mut self, token: impl fmt::Display, value: &'v Value) -> Result<De<'v, '_>, Error> {
+        self.steps.take().map_err(de::Error::custom)?;
         let pointer = self.pointer.token(token);
         self.spans.insert(pointer.clone(), value.span);
-        De {
+        Ok(De {
             value,
             pointer,
             images: self.images,
             sources: self.sources,
+            steps: self.steps,
             spans: self.spans,
             image_refs: self.image_refs,
-        }
+        })
     }
 
     // The body that `function` is, `visitor`'s map: its file's label, its name, and, if the type
@@ -648,7 +653,7 @@ impl<'de> SeqAccess<'de> for &mut Seq<'_, '_> {
         let Some((index, item)) = self.1.next() else {
             return Ok(None);
         };
-        let element = seed.deserialize(self.0.of(index, item));
+        let element = self.0.of(index, item).and_then(|de| seed.deserialize(de));
         element
             .map(Some)
             .map_err(|error| error.at(item.span, Token::Index(index)))
@@ -699,7 +704,7 @@ impl<'de> MapAccess<'de> for Map<'_, '_> {
                  ask for a value only after its key"
             )
         };
-        let value = seed.deserialize(self.de.of(key, &entry.value));
+        let value = (self.de.of(key, &entry.value)).and_then(|de| seed.deserialize(de));
         value.map_err(|error| error.at(entry.value.span, Token::Key(String::from(key))))
     }
 
@@ -790,7 +795,7 @@ impl<'v> Variant<'v, '_> {
         error.at(self.entry.value.span, Token::Key(String::from(self.kind)))
     }
 
-    fn value(&mut self) -> De<'v, '_> {
+    fn value(&mut self) -> Result<De<'v, '_>, Error> {
         self.de.of(self.kind, &self.entry.value)
     }
 }
@@ -799,12 +804,11 @@ impl<'de> VariantAccess<'de> for Variant<'_, '_> {
     type Error = Error;
 
     fn unit_variant(mut self) -> Result<(), Error> {
-        <()>::deserialize(self.value()).map_err(|error| self.below(error))
+        (self.value().and_then(<()>::deserialize)).map_err(|error| self.below(error))
     }
 
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(mut self, seed: T) -> Result<T::Value, Error> {
-        seed.deserialize(self.value())
-            .map_err(|error| self.below(error))
+        (self.value().and_then(|de| seed.deserialize(de))).map_err(|error| self.below(error))
     }
 
     fn tuple_variant<V: Visitor<'de>>(
@@ -812,7 +816,9 @@ impl<'de> VariantAccess<'de> for Variant<'_, '_> {
         _len: usize,
         visitor: V,
     ) -> Result<V::Value, Error> {
-        de::Deserializer::deserialize_seq(self.value(), visitor).map_err(|error| self.below(error))
+        let value = self.value();
+        (value.and_then(|de| de::Deserializer::deserialize_seq(de, visitor)))
+            .map_err(|error| self.below(error))
     }
 
     fn struct_variant<V: Visitor<'de>>(
@@ -820,7 +826,9 @@ impl<'de> VariantAccess<'de> for Variant<'_, '_> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        de::Deserializer::deserialize_map(self.value(), visitor).map_err(|error| self.below(error))
+        let value = self.value();
+        (value.and_then(|de| de::Deserializer::deserialize_map(de, visitor)))
+            .map_err(|error| self.below(error))
     }
 }
 

@@ -2448,7 +2448,7 @@ fn bounds() {
         steps(126),
         counted,
         &expect![[r#"
-        text.star:2:11: this evaluation runs past 126 steps, an expression's evaluation each: compute less, as with fewer `for` clauses or smaller lists
+        text.star:2:11: this evaluation runs past 126 steps: compute less, as with fewer `for` clauses or smaller lists
             2 | fail(len([0 for a in L for b in L]))
               |           ^"#]],
     );
@@ -2608,6 +2608,42 @@ fail(int(X == ""))"#,
             1 | X = "ab{{{missing}".format()
               |     ^^^^^^^^^^^^^^^^^^^^^^^^"#]],
     );
+}
+
+#[test]
+fn walks_over_shared_values_take_steps() {
+    use std::fmt::Write as _;
+
+    let steps = Bounds {
+        steps: 100,
+        ..Bounds::WORKFLOW
+    };
+    let mut doubled = String::from("X0 = \"a\"\nT0 = (\"a\",)\n");
+    for n in 0..7 {
+        writeln!(doubled, "X{} = [X{n}, X{n}]", n + 1).unwrap();
+        writeln!(doubled, "T{} = (T{n}, T{n})", n + 1).unwrap();
+    }
+    let annotation = format!("{}str{}", "list[".repeat(7), "]".repeat(7));
+    let cases = [
+        format!("{doubled}Y = X7 == X7"),
+        format!("{doubled}Y = T7 in {{}}"),
+        format!(
+            "#- //text.star\nload(\"//lib.star\", \"f\")\n{doubled}Y = f(X7)\n#- //lib.star\ndef \
+             f(x: {annotation}):\n    return x\n"
+        ),
+        format!(
+            "{doubled}workflow(final = {{\"keywords\": {{\"data\": X7}}}}, name = \"x\", roles = \
+             [], deadline_seconds = 1)"
+        ),
+    ];
+    let shown: Vec<String> = (cases.iter())
+        .map(|case| shown(steps, case).lines().next().unwrap().to_owned())
+        .collect();
+    expect![[r#"
+        text.star:17:8: this evaluation runs past 100 steps: compute less, as with fewer `for` clauses or smaller lists
+        text.star:17:8: this evaluation runs past 100 steps: compute less, as with fewer `for` clauses or smaller lists
+        text.star:18:5: this evaluation runs past 100 steps: compute less, as with fewer `for` clauses or smaller lists
+        text.star:5:6: this evaluation runs past 100 steps: compute less, as with fewer `for` clauses or smaller lists"#]].assert_eq(&shown.join("\n"));
 }
 
 #[test]

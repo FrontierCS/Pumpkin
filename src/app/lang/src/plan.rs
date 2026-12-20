@@ -17,7 +17,7 @@ use schema::sandbox::RelativePath;
 use schema::workflow::{RoleId, Workflow};
 
 use crate::problem::{Fault, Finding, Problem, Problems, Sources, list};
-use crate::value::{ImageId, Key, Kind, Span, Value};
+use crate::value::{ImageId, Key, Kind, Span, Steps, Value};
 use crate::{Args, Label, SourceMap};
 
 /// Where a declared image is directly referenced in the workflow's IR.
@@ -189,16 +189,18 @@ pub struct Plan {
     workflow: WorkflowCall,
     images: Vec<Declaration>,
     stand_ins: Vec<Option<ir::Image>>,
+    steps: Steps,
 }
 
 impl Plan {
-    /// The plan of the evaluation of the entry at `entry`, which has run, reading `sources`;
-    /// refused if the entry calls no `workflow()`, or an `--arg` given names no arg that an
-    /// `arg()` call declares, each one.
+    /// The plan of the evaluation of the entry at `entry`, which has run, reading `sources` and
+    /// taking `steps`; refused if the entry calls no `workflow()`, or an `--arg` given names no
+    /// arg that an `arg()` call declares, each one.
     pub(crate) fn new(
         entry: &Label,
         sources: Sources,
         planned: Planned<'_>,
+        steps: Steps,
     ) -> Result<Self, Problems> {
         let undeclared = planned.undeclared(entry);
         let problems = match planned.workflow {
@@ -208,6 +210,7 @@ impl Plan {
                     sources,
                     workflow,
                     images: planned.images,
+                    steps,
                 });
             }
             Some(_) => undeclared,
@@ -359,7 +362,8 @@ impl Plan {
         images: &[Option<ir::Image>],
     ) -> Result<(Workflow, SourceMap, crate::ir::ImageRefs), Vec<Problem>> {
         let fields = &self.workflow.fields;
-        let (ir, map, refs) = crate::ir::workflow(fields, images, &self.sources)?;
+        let steps = self.steps.clone();
+        let (ir, map, refs) = crate::ir::workflow(fields, images, &self.sources, &steps)?;
         match Workflow::parse(&ir) {
             Ok(workflow) => Ok((workflow, map, refs)),
             Err(errors) => {

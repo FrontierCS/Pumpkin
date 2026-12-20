@@ -1062,7 +1062,7 @@ def train_call(target, payload):
     return [n for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] if n]
 "#,
         &expect![[r#"
-            lib/verify.star:2:59: this evaluation runs past 20 steps, an expression's evaluation each: compute less, as with fewer `for` clauses or smaller lists
+            lib/verify.star:2:59: this evaluation runs past 20 steps: compute less, as with fewer `for` clauses or smaller lists
                 2 |     return [n for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] if n]
                   |                                                           ^
                 in `train_call()`, called at lib/verify.star:1:5"#]],
