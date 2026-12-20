@@ -1,6 +1,5 @@
-//! Why a command failed, in the cases that callers branch on. A failure's message says what went
-//! wrong, then what was expected or what to fix; what the failure means to the caller's operation
-//! is the caller's to add.
+//! Failures describe the command itself. Callers supply the context for
+//! the operation that needed it.
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -10,8 +9,7 @@ use std::{env, fmt, fs, io};
 
 use super::{Bound, Stream};
 
-// How much of the end of a failed command's standard error its failure reports: the end, where a
-// program, such as Python with its traceback, says what failed last.
+// Programs often put the cause last, after a long traceback.
 const REPORTED_BYTES: usize = 4096;
 
 /// Why a [`run`](super::run) failed. Each case names the command as [`Run::named`] says.
@@ -45,19 +43,18 @@ pub enum Failure {
     },
 }
 
-impl Failure {
-    pub fn unstarted(command: &Command, name: String, error: io::Error) -> Self {
-        let expected = expected(command, &error);
-        Self::Unstarted {
-            name,
-            error,
-            expected,
-        }
+pub fn unstarted(command: &Command, name: String, error: io::Error) -> Failure {
+    let expected = expected(command, &error);
+    Failure::Unstarted {
+        name,
+        error,
+        expected,
     }
+}
 
-    /// The end of what an [`Exited`](Self::Exited) command wrote to its standard error, if that
-    /// was captured, as a message quotes it: its last 4096 bytes, trimmed, less one trailing
-    /// period, which the message's own punctuation follows. Empty for any other failure.
+impl Failure {
+    /// The tail of captured stderr, trimmed for inclusion in a diagnostic.
+    /// Empty unless the command exited unsuccessfully with stderr captured.
     pub fn reported(&self) -> Cow<'_, str> {
         let Self::Exited {
             output,

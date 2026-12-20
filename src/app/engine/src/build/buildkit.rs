@@ -15,10 +15,11 @@ use sha2::{Digest as _, Sha256};
 use stdx::process::{self, Bound, Echo, Environment, Run};
 use stdx::{Context as _, WaitError};
 
-use crate::build::{BUILD_TIME, Built, Recipe, Scratch, file_sha256, hex, set_build_time};
-use crate::registry::{
-    CredentialHelper, ManifestRef, Registry, RegistryAddress, RepositoryName, Tag,
+use crate::build::{
+    BUILD_TIME, Built, Recipe, RegistryTarget, RegistryTargets, Scratch, file_sha256, hex,
+    set_build_time,
 };
+use crate::registry::{self, CredentialHelper, RegistryAddress, Tag};
 use crate::{CALL_TIMEOUT, PUSH_TIMEOUT, Platform, Staging, fix_reported};
 
 mod inflight;
@@ -29,12 +30,8 @@ const SANDBOXD_FORM: &str = "pumpkin-sandboxd/2";
 
 const CONTEXT_LOCAL: &str = "context";
 
-/// [RFC 2606](https://www.rfc-editor.org/rfc/rfc2606.html#section-2) non-routable domain prefix for
-/// images exported into local containerd.
-///
-/// BuildKit's containerimage exporter writes `name=` verbatim into containerd while its
-/// `docker-image://` resolver normalizes names with `ParseNormalizedNamed`, so an explicit
-/// dotted domain guarantees exact lookup parity and never hits mDNS or Docker Hub.
+// Use an explicit registry name so the exporter and the resolver agree on
+// the image name even when the resolver normalizes unqualified references.
 const LOCAL_REGISTRY: &str = "pumpkin.invalid";
 
 const WORKER_EXECUTOR_LABEL: &str = "org.mobyproject.buildkit.worker.executor";
@@ -93,12 +90,9 @@ impl TryFrom<String> for BuildKitHost {
             return Ok(Self::Unix(PathBuf::from(path)));
         }
         if let Some(authority) = host.strip_prefix("tcp://") {
-            let parsed = RegistryAddress::try_from(authority.to_owned())
-                .map_err(|_| refused("invalid tcp host or port"))?;
-            if !parsed.has_port() {
-                return Err(refused("tcp address must include a port"));
-            }
-            return Ok(Self::Tcp(parsed));
+            return registry::tcp_address(authority)
+                .map(Self::Tcp)
+                .map_err(refused);
         }
         Err(refused("scheme must be `unix://` or `tcp://`"))
     }
@@ -111,75 +105,6 @@ pub struct BuildKitConfig {
     pub host: BuildKitHost,
 }
 
-#[derive(Clone, Debug)]
-pub struct RegistryTarget {
-    pub registry: Registry,
-    pub repository: RepositoryName,
-}
-
-#[derive(Clone, Debug)]
-pub struct RegistryTargets {
-    primary: RegistryTarget,
-    extra: Vec<RegistryTarget>,
-}
-
-impl RegistryTargets {
-    pub fn single(primary: RegistryTarget) -> Self {
-        Self {
-            primary,
-            extra: Vec::new(),
-        }
-    }
-
-    pub fn new(primary: RegistryTarget, extra: Vec<RegistryTarget>) -> Result<Self, String> {
-        let plain_http = primary.registry.is_plain_http();
-        let mut deduped = Vec::with_capacity(extra.len());
-        for target in extra {
-            if target.registry.is_plain_http() != plain_http {
-                return Err(format!(
-                    "cannot export one image to both plain-HTTP and HTTPS registries (`{}` and \
-                     `{}`)",
-                    primary.registry.address(),
-                    target.registry.address()
-                ));
-            }
-            let duplicate = (target.registry.address() == primary.registry.address()
-                && target.repository == primary.repository)
-                || deduped.iter().any(|existing: &RegistryTarget| {
-                    existing.registry.address() == target.registry.address()
-                        && existing.repository == target.repository
-                });
-            if !duplicate {
-                deduped.push(target);
-            }
-        }
-        Ok(Self {
-            primary,
-            extra: deduped,
-        })
-    }
-
-    pub fn primary(&self) -> &RegistryTarget {
-        &self.primary
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &RegistryTarget> {
-        std::iter::once(&self.primary).chain(&self.extra)
-    }
-
-    pub fn len(&self) -> usize {
-        1 + self.extra.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        false
-    }
-
-    pub(crate) fn is_plain_http(&self) -> bool {
-        self.primary.registry.is_plain_http()
-    }
-}
-
 #[derive(Debug)]
 pub struct BuildKit {
     host: BuildKitHost,
@@ -189,13 +114,13 @@ pub struct BuildKit {
     staging: Staging,
 }
 
-pub(crate) struct LaunchSpec<'a> {
-    pub(crate) recipe: &'a Recipe,
-    pub(crate) given: &'a Given<&'a Built>,
-    pub(crate) output_spec: &'a str,
-    pub(crate) helpers: &'a BTreeMap<RegistryAddress, CredentialHelper>,
-    pub(crate) prefer_local: bool,
-    pub(crate) platform: &'a Platform,
+struct LaunchSpec<'a> {
+    recipe: &'a Recipe,
+    given: &'a Given<&'a Built>,
+    output_spec: &'a str,
+    helpers: &'a BTreeMap<RegistryAddress, CredentialHelper>,
+    prefer_local: bool,
+    platform: &'a Platform,
 }
 
 impl BuildKit {
@@ -263,10 +188,6 @@ impl BuildKit {
             Staging::Separate(dir)
         };
         self
-    }
-
-    pub fn host(&self) -> &BuildKitHost {
-        &self.host
     }
 
     fn check_platform_supported(&self, platform: &Platform) -> Result<(), String> {
@@ -373,9 +294,7 @@ impl BuildKit {
         self.check_platform_supported(&platform)
             .map_err(WaitError::Failed)?;
         let tag = sandboxd_tag(binaries).map_err(WaitError::Failed)?;
-        if let Some(found) = target
-            .registry
-            .manifest_digest(&target.repository, ManifestRef::Tag(&tag))
+        if let Some(found) = registry::tag_digest(&target.registry, &target.repository, &tag)
             .map_err(WaitError::Failed)?
         {
             return Ok(target.registry.reference(&target.repository, &found));
@@ -417,9 +336,8 @@ impl BuildKit {
                 Ok(target.registry.reference(&target.repository, &image))
             }
             Err(error) => {
-                if let Ok(Some(found)) = target
-                    .registry
-                    .manifest_digest(&target.repository, ManifestRef::Tag(tag))
+                if let Ok(Some(found)) =
+                    registry::tag_digest(&target.registry, &target.repository, tag)
                 {
                     return Ok(target.registry.reference(&target.repository, &found));
                 }
@@ -493,17 +411,14 @@ fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<ParsedWorkers, Str
     })
 }
 
-pub(crate) fn lookup_registry_targets(
+pub fn lookup_registry_targets(
     targets: &RegistryTargets,
     tag: &Tag,
 ) -> Result<Option<Image>, String> {
     let mut present: Vec<(&RegistryTarget, Image)> = Vec::new();
     let mut missing: Vec<&RegistryTarget> = Vec::new();
     for target in targets.iter() {
-        let Some(digest) = target
-            .registry
-            .manifest_digest(&target.repository, ManifestRef::Tag(tag))?
-        else {
+        let Some(digest) = registry::tag_digest(&target.registry, &target.repository, tag)? else {
             missing.push(target);
             continue;
         };
@@ -562,7 +477,7 @@ struct MetadataFile {
     digest: Option<String>,
 }
 
-pub(crate) fn parse_metadata_digest(bytes: &[u8], path: &Path) -> Result<Image, String> {
+pub fn parse_metadata_digest(bytes: &[u8], path: &Path) -> Result<Image, String> {
     let parsed: MetadataFile = serde_json::from_slice(bytes).map_err(|error| {
         format!(
             "the metadata `buildctl build` wrote to {} isn't valid JSON: {error}",
@@ -607,14 +522,14 @@ fn buildctl_opts_for_given(given: &Given<&Built>) -> Vec<String> {
     opts
 }
 
-pub(crate) fn local_output_spec(name: &str) -> String {
+fn local_output_spec(name: &str) -> String {
     format!(
         "type=image,name={name},unpack=true,compression=zstd,oci-mediatypes=true,\
          force-compression=true"
     )
 }
 
-pub(crate) fn registry_output_spec(targets: &RegistryTargets, tag: &Tag) -> String {
+fn registry_output_spec(targets: &RegistryTargets, tag: &Tag) -> String {
     let names = targets
         .iter()
         .map(|target| format!("{}/{}:{tag}", target.registry.address(), target.repository))
@@ -648,7 +563,7 @@ fn collect_target_helpers(
     helpers
 }
 
-pub(crate) fn collect_helpers(
+fn collect_helpers(
     targets: &RegistryTargets,
     given: &Given<&Built>,
 ) -> BTreeMap<RegistryAddress, CredentialHelper> {
@@ -686,7 +601,7 @@ fn write_docker_config(
     Ok(())
 }
 
-pub fn sandboxd_tag(binaries: &[(&str, &Path)]) -> Result<Tag, String> {
+fn sandboxd_tag(binaries: &[(&str, &Path)]) -> Result<Tag, String> {
     let mut hasher = Sha256::new();
     hasher.update(SANDBOXD_FORM.as_bytes());
     hasher.update(b"\n");
@@ -728,3 +643,6 @@ fn stage_sandboxd(stage: &Path, binaries: &[(&str, &Path)]) -> Result<(), String
     set_build_time(stage)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

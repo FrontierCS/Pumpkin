@@ -1,10 +1,3 @@
-//! Children that run on their own, which their caller follows to their end: their start, a wait
-//! for the first of them to exit, and a kill of the process group one leads.
-
-// A child that is to outlive a bounded run starts apart from one, as TigerBeetle's `spawn` does,
-// beside its `exec`:
-// https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L587-L612
-
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
@@ -14,13 +7,10 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
 use super::command::name;
-use super::{FIRST_PAUSE, Failure, MAX_PAUSE};
+use super::{FIRST_PAUSE, MAX_PAUSE, failure};
 use crate::Deadline;
 
-/// Starts `command` with `stdin`, `stdout` and `stderr` as its standard input, output and error.
-///
-/// It runs until its caller has it end: no bound ends it. An error says why it didn't start, as a
-/// [`Failure::Unstarted`] does.
+/// Start a child without a deadline. The caller is responsible for waiting for it.
 pub fn spawn(
     command: &mut Command,
     stdin: Stdio,
@@ -32,7 +22,7 @@ pub fn spawn(
         reason = "the start that `.clippy.toml` names, which makes its caller state each stream"
     )]
     let spawned = command.stdin(stdin).stdout(stdout).stderr(stderr).spawn();
-    spawned.map_err(|error| Failure::unstarted(command, name(command), error).to_string())
+    spawned.map_err(|error| failure::unstarted(command, name(command), error).to_string())
 }
 
 /// Starts `command` as the leader of a new process group (`process_group(0)`).
@@ -59,29 +49,11 @@ pub fn try_wait_any(children: &mut [&mut Child]) -> Option<(usize, io::Result<Ex
     None
 }
 
-/// Waits until one of `children` has exited, and gives its index in `children` and how it
-/// exited, having reaped it; or the index of one that can't be waited for, and why.
-///
-/// # Panics
-///
-/// Panics if `children` is empty, as none of them would ever exit.
-pub fn wait_any(children: &mut [&mut Child]) -> (usize, io::Result<ExitStatus>) {
-    assert!(!children.is_empty(), "a wait for one of no children");
-    let mut pause = FIRST_PAUSE;
-    loop {
-        if let Some(ended) = try_wait_any(children) {
-            return ended;
-        }
-        thread::sleep(pause);
-        pause = (pause * 2).min(MAX_PAUSE);
-    }
-}
-
 /// Kills every process in the group that `child`, unreaped, leads, and reaps `child`, giving how
 /// it exited.
-pub(super) fn kill(child: &mut Child) -> io::Result<ExitStatus> {
+pub fn kill(child: &mut Child) -> io::Result<ExitStatus> {
     // `Child::id` casts the child's pid_t to the u32 it returns, which `cast_signed` undoes.
-    kill_group(child.id().cast_signed())?;
+    signal_group(group_pid(child.id().cast_signed()), Signal::KILL)?;
     child.wait()
 }
 
@@ -107,8 +79,8 @@ pub fn terminate_groups(
     grace: Duration,
 ) -> Vec<io::Result<ExitStatus>> {
     enum State {
-        Running { group: i32, pid: Pid },
-        Exited { group: i32 },
+        Running(Pid),
+        Exited(Pid),
         Failed(io::Error),
     }
 
@@ -119,15 +91,14 @@ pub fn terminate_groups(
     let mut states: Vec<State> = children
         .iter()
         .map(|child| {
-            let group = child.id().cast_signed();
-            let pid = group_pid(group);
+            let pid = group_pid(child.id().cast_signed());
             // Check `waitid` before signalling so an already-reaped child (ECHILD) never signals
             // a potentially recycled PGID.
             match waitid_exited_nowait(pid) {
-                Ok(true) => State::Exited { group },
-                Ok(false) => match rustix::process::kill_process_group(pid, Signal::TERM) {
-                    Ok(()) | Err(Errno::SRCH) => State::Running { group, pid },
-                    Err(error) => State::Failed(error.into()),
+                Ok(true) => State::Exited(pid),
+                Ok(false) => match signal_group(pid, Signal::TERM) {
+                    Ok(()) => State::Running(pid),
+                    Err(error) => State::Failed(error),
                 },
                 Err(error) => State::Failed(error),
             }
@@ -139,11 +110,11 @@ pub fn terminate_groups(
     loop {
         let mut any_running = false;
         for state in &mut states {
-            let State::Running { group, pid } = *state else {
+            let State::Running(pid) = *state else {
                 continue;
             };
             match waitid_exited_nowait(pid) {
-                Ok(true) => *state = State::Exited { group },
+                Ok(true) => *state = State::Exited(pid),
                 Ok(false) => any_running = true,
                 Err(error) => *state = State::Failed(error),
             }
@@ -162,10 +133,10 @@ pub fn terminate_groups(
         .iter_mut()
         .zip(states)
         .map(|(child, state)| match state {
-            // `child` is still unreaped, so `group` cannot have been recycled; SIGKILL clears
+            // `child` is still unreaped, so `pid` cannot have been recycled; SIGKILL clears
             // both a leader that ignored SIGTERM and any descendants left after a leader exited.
-            State::Running { group, .. } | State::Exited { group } => {
-                kill_group(group)?;
+            State::Running(pid) | State::Exited(pid) => {
+                signal_group(pid, Signal::KILL)?;
                 child.wait()
             }
             State::Failed(error) => Err(error),
@@ -194,10 +165,11 @@ fn waitid_exited_nowait(pid: Pid) -> io::Result<bool> {
 ///
 /// Panics if `group` is 1 or less, which names no single process group.
 pub fn kill_group(group: i32) -> io::Result<()> {
-    let pid = group_pid(group);
-    // SIGKILL, with no SIGTERM first: a caller that kills a group gives up on it whole, so it
-    // has nothing to flush.
-    match rustix::process::kill_process_group(pid, Signal::KILL) {
+    signal_group(group_pid(group), Signal::KILL)
+}
+
+fn signal_group(pid: Pid, signal: Signal) -> io::Result<()> {
+    match rustix::process::kill_process_group(pid, signal) {
         Ok(()) | Err(Errno::SRCH) => Ok(()),
         Err(error) => Err(error.into()),
     }

@@ -11,9 +11,9 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use super::Failure;
 use super::command::{name, shown};
 use super::watch::{Group, Waited, Watched, wait_one};
+use super::{Failure, failure};
 use crate::Deadline;
 use crate::terminal::{self, Text};
 
@@ -292,7 +292,7 @@ fn start<I: AsRef<[u8]>>(
     #[expect(clippy::disallowed_methods, reason = "the child is watched to its end")]
     let child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => return Err(Failure::unstarted(command, name, error)),
+        Err(error) => return Err(failure::unstarted(command, name, error)),
     };
     match Watched::new(child, group, by, feed) {
         Ok(child) => Ok((

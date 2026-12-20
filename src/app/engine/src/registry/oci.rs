@@ -17,17 +17,19 @@ use stdx::Deadline;
 use tls::Client;
 
 use super::{
-    CredentialHelper, Credentials, Host, Login, ManifestRef, RegistryAddress, RegistryConfig,
-    RepositoryName, helper,
+    CredentialHelper, Credentials, Host, Login, RegistryAddress, RegistryConfig, RepositoryName,
+    Tag, helper,
 };
 use crate::MANIFEST_TYPES;
 
-pub(super) const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
+mod platform;
+
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ATTEMPTS: usize = 4;
 const MAX_ERROR_BODY: u64 = 64 * 1024;
 // OCI Distribution Spec (v1.1.1) recommends supporting manifests of at least 4 MB:
 // https://github.com/opencontainers/distribution-spec/blob/a139cc423184af6078077b9b7ee336eddbd03f8f/spec.md#L493-L495
-pub(super) const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const PROBE_DIGEST: &str =
     "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -49,13 +51,13 @@ const SYSTEM_CA_BUNDLES: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Scheme {
+enum Scheme {
     Https,
     Http,
 }
 
 impl Scheme {
-    pub(super) fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::Https => "https",
             Self::Http => "http",
@@ -71,6 +73,61 @@ pub struct Registry {
     scheme: Scheme,
 }
 
+pub fn is_plain_http(registry: &Registry) -> bool {
+    registry.scheme == Scheme::Http
+}
+
+// Use GET so registries can count the lookup as a pull. The body also lets
+// us compute the digest if the registry omits Docker-Content-Digest.
+pub fn tag_digest(
+    registry: &Registry,
+    repository: &RepositoryName,
+    tag: &Tag,
+) -> Result<Option<Image>, String> {
+    let qualified = format!("{repository}:{tag}");
+    let (response, _) =
+        registry.get_manifest(repository, tag, None, Deadline::after(OPERATION_TIMEOUT))?;
+    let status = response.status().as_u16();
+    match status {
+        200 => {
+            if let Some(header) = response.headers().get("docker-content-digest") {
+                return registry.parse_digest_header(header, &qualified).map(Some);
+            }
+            let body = read_bounded(
+                response,
+                MAX_MANIFEST_BYTES,
+                &qualified,
+                &registry.config.address,
+            )?;
+            if body.is_empty() {
+                return Err(format!(
+                    "registry `{}` returned an empty manifest body for `{qualified}` without \
+                     a `Docker-Content-Digest` header",
+                    registry.config.address
+                ));
+            }
+            let digest = Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(&body)));
+            let image = Image::try_from(digest.as_str().to_owned()).map_err(|error| {
+                format!(
+                    "computing digest for `{qualified}` in registry `{}` failed: {error}",
+                    registry.config.address
+                )
+            })?;
+            Ok(Some(image))
+        }
+        404 => Ok(None),
+        401 | 403 => Err(format!(
+            "registry `{}` refused access to `{qualified}` (HTTP {status}): \
+             check credentials and permissions",
+            registry.config.address
+        )),
+        _ => Err(format!(
+            "fetching `{qualified}` from registry `{}` returned unexpected HTTP {status}",
+            registry.config.address
+        )),
+    }
+}
+
 impl Registry {
     /// Creates an HTTPS registry client using `SSL_CERT_FILE` or the host's root certificates.
     pub fn new(config: RegistryConfig) -> Result<Self, String> {
@@ -81,8 +138,8 @@ impl Registry {
         })
     }
 
-    /// Creates an HTTPS registry client trusting only `root_der`.
-    pub fn trusting_root(config: RegistryConfig, root_der: &[u8]) -> io::Result<Self> {
+    #[cfg(test)]
+    fn trusting_root(config: RegistryConfig, root_der: &[u8]) -> io::Result<Self> {
         Ok(Self {
             config,
             client: Client::trusting_der([root_der.to_vec()])?,
@@ -90,7 +147,7 @@ impl Registry {
         })
     }
 
-    /// Creates a plain-HTTP registry client, allowed only for loopback addresses.
+    #[cfg(test)]
     pub fn loopback_http(config: RegistryConfig) -> Result<Self, String> {
         if !config.address.is_loopback() {
             return Err(format!(
@@ -117,20 +174,12 @@ impl Registry {
         self.config.cache.as_ref()
     }
 
-    pub(crate) fn is_plain_http(&self) -> bool {
-        self.scheme == Scheme::Http
-    }
-
-    pub(super) fn scheme(&self) -> Scheme {
-        self.scheme
-    }
-
     pub fn reference(&self, repository: &RepositoryName, image: &Image) -> String {
         format!("{}/{repository}@{image}", self.config.address)
     }
 
     /// Obtains fresh credentials from the configured credential helper, if any.
-    pub fn login(&self) -> Result<Option<Login>, String> {
+    fn login(&self) -> Result<Option<Login>, String> {
         self.config
             .credential_helper
             .as_ref()
@@ -177,68 +226,7 @@ impl Registry {
         }
     }
 
-    /// Returns the manifest digest for `reference` in `repository`, or `None` if absent.
-    ///
-    /// Uses `GET` rather than `HEAD` so registries with pull-based lifecycle policies record the
-    /// lookup as a pull, and hashes the manifest body when `Docker-Content-Digest` is omitted.
-    pub fn manifest_digest(
-        &self,
-        repository: &RepositoryName,
-        reference: ManifestRef<'_>,
-    ) -> Result<Option<Image>, String> {
-        let qualified = reference.qualified(repository);
-        let (response, _) = self.get_manifest(
-            repository,
-            reference,
-            None,
-            Deadline::after(OPERATION_TIMEOUT),
-        )?;
-        let status = response.status().as_u16();
-        match status {
-            200 => {
-                if let Some(header) = response.headers().get("docker-content-digest") {
-                    return self.parse_digest_header(header, &qualified).map(Some);
-                }
-                let body = read_bounded(
-                    response,
-                    MAX_MANIFEST_BYTES,
-                    &qualified,
-                    &self.config.address,
-                )?;
-                if body.is_empty() {
-                    return Err(format!(
-                        "registry `{}` returned an empty manifest body for `{qualified}` without \
-                         a `Docker-Content-Digest` header",
-                        self.config.address
-                    ));
-                }
-                let digest = Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(&body)));
-                let image = Image::try_from(digest.as_str().to_owned()).map_err(|error| {
-                    format!(
-                        "computing digest for `{qualified}` in registry `{}` failed: {error}",
-                        self.config.address
-                    )
-                })?;
-                Ok(Some(image))
-            }
-            404 => Ok(None),
-            401 | 403 => Err(format!(
-                "registry `{}` refused access to `{qualified}` (HTTP {status}): \
-                 check credentials and permissions",
-                self.config.address
-            )),
-            _ => Err(format!(
-                "fetching `{qualified}` from registry `{}` returned unexpected HTTP {status}",
-                self.config.address
-            )),
-        }
-    }
-
-    pub(super) fn parse_digest_header(
-        &self,
-        value: &HeaderValue,
-        qualified: &str,
-    ) -> Result<Image, String> {
+    fn parse_digest_header(&self, value: &HeaderValue, qualified: &str) -> Result<Image, String> {
         let digest = value.to_str().map_err(|_| {
             format!(
                 "registry `{}` returned a non-UTF-8 `Docker-Content-Digest` header for \
@@ -254,7 +242,7 @@ impl Registry {
         })
     }
 
-    pub(super) fn get_manifest(
+    fn get_manifest(
         &self,
         repository: &RepositoryName,
         reference: impl std::fmt::Display,
@@ -270,7 +258,7 @@ impl Registry {
         self.oci_get(&url, &accept, prefetched_login, by)
     }
 
-    pub(super) fn oci_get(
+    fn oci_get(
         &self,
         url: &str,
         accept: &str,
@@ -384,7 +372,7 @@ impl Registry {
         }
     }
 
-    pub(super) fn get_with_retry(
+    fn get_with_retry(
         &self,
         url: &str,
         accept: &str,
@@ -480,7 +468,7 @@ enum Method<'a> {
     PostForm { body: &'a str },
 }
 
-pub(super) fn read_bounded(
+fn read_bounded(
     response: Response<Body>,
     limit: u64,
     qualified: &str,
@@ -904,3 +892,6 @@ fn system_roots() -> Result<Client, String> {
     }
     Ok(Client::web_pki())
 }
+
+#[cfg(test)]
+mod tests;

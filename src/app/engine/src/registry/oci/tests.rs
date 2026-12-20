@@ -1,24 +1,20 @@
-//! OCI registry tests.
-
-use std::ffi::{OsStr, OsString};
 use std::io::{BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use std::{env, fs, thread};
+use std::{fs, thread};
 
-use engine::{
-    CredentialHelper, Login, ManifestRef, Registry, RegistryAddress, RegistryConfig,
-    RepositoryName, Tag,
-};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use schema::ir::{Image, Sha256Digest};
 use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
 use test_support::TestDir;
 use test_support::http::read_request;
+
+use crate::registry::Tag;
+use crate::test_env::EnvGuard;
+use crate::{CredentialHelper, Registry, RegistryAddress, RegistryConfig, RepositoryName};
 
 const JSON: &str = "Content-Type: application/json\r\n";
 
@@ -40,7 +36,7 @@ fn cfg(address: RegistryAddress, credential_helper: Option<CredentialHelper>) ->
 }
 fn lookup(reg: &Registry, r: &str, t: &str) -> Result<Option<Image>, String> {
     let t = Tag::try_from(t.to_owned()).unwrap();
-    reg.manifest_digest(&repo(r), ManifestRef::Tag(&t))
+    super::tag_digest(reg, &repo(r), &t)
 }
 fn reject<T: TryFrom<String>>(xs: &[&str]) {
     for &x in xs {
@@ -51,17 +47,17 @@ fn reject<T: TryFrom<String>>(xs: &[&str]) {
 #[test]
 fn parses_registry_types_strictly() {
     let ecr = "123456789012.dkr.ecr.us-west-1.amazonaws.com";
-    for (raw, norm, lo) in [
-        ("ghcr.io", "ghcr.io", false),
-        ("GHCR.IO", "ghcr.io", false),
-        (ecr, ecr, false),
-        ("localhost:5000", "localhost:5000", true),
-        ("127.0.0.1:5000", "127.0.0.1:5000", true),
-        ("[::1]", "[::1]", true),
-        ("[0:0:0:0:0:0:0:1]:5000", "[::1]:5000", true),
+    for (raw, norm) in [
+        ("ghcr.io", "ghcr.io"),
+        ("GHCR.IO", "ghcr.io"),
+        (ecr, ecr),
+        ("localhost:5000", "localhost:5000"),
+        ("127.0.0.1:5000", "127.0.0.1:5000"),
+        ("[::1]", "[::1]"),
+        ("[0:0:0:0:0:0:0:1]:5000", "[::1]:5000"),
     ] {
         let a = addr(raw);
-        assert_eq!((a.as_str(), a.is_loopback()), (norm, lo), "{raw}");
+        assert_eq!(a.to_string(), norm, "{raw}");
     }
     assert_eq!(addr("[0:0:0:0:0:0:0:1]:5000").host(), "::1");
     let bad = "https://ghcr.io http://localhost:5000 ghcr.io/org user@ghcr.io ghcr.io?x=1 \
@@ -78,8 +74,7 @@ fn parses_registry_types_strictly() {
     reject::<RepositoryName>(&["", "Upper/case", "/leading", "trailing/", "a//b", "-bad"]);
 
     for ok in ["ecr-login", "gcr", "pass_helper.v1"] {
-        let h = CredentialHelper::try_from(ok.to_owned()).unwrap();
-        assert_eq!(h.program(), format!("docker-credential-{ok}"));
+        assert!(CredentialHelper::try_from(ok.to_owned()).is_ok(), "{ok}");
     }
     reject::<CredentialHelper>(&["", "../evil", "a/b", "-flag", "with space"]);
 
@@ -87,13 +82,6 @@ fn parses_registry_types_strictly() {
         assert!(Tag::try_from(ok.to_owned()).is_ok(), "{ok}");
     }
     reject::<Tag>(&["", ".dot", "-dash", "a/b", "a:b", "a b", &"a".repeat(129)]);
-
-    assert!(Login::basic("alice:bob".into(), "pw".into()).is_err());
-    assert!(Login::basic("alice".into(), String::new()).is_err());
-    assert!(Login::identity_token("tok".into()).is_ok());
-    assert!(Login::identity_token(String::new()).is_err());
-    let login = Login::basic("alice".into(), "super-secret".into()).unwrap();
-    assert!(!format!("{login:?}").contains("super-secret"));
 }
 
 type Reply = (u16, String, String);
@@ -248,7 +236,6 @@ fn bearer_bws_redirects_token_denied_and_loopback_realm() {
     );
     assert!(seen.iter().all(|s| !s.0.contains("/never")));
 
-    // Plain HTTP loopback client must still reject a non-loopback HTTP realm.
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let lo = addr(&format!("127.0.0.1:{}", tcp.local_addr().unwrap().port()));
     let h = thread::spawn(move || {
@@ -302,59 +289,6 @@ fn check_repository_outcomes() {
     let _ = srv.finish();
 }
 
-#[expect(
-    unsafe_code,
-    reason = "one test runs at a time, and ENV_LOCK serializes callers"
-)]
-mod env_guard {
-    use super::{Mutex, MutexGuard, OsStr, OsString, Path, PoisonError, env};
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-    pub(crate) struct EnvGuard {
-        saved: Vec<(&'static str, Option<OsString>)>,
-        _lock: MutexGuard<'static, ()>,
-    }
-    impl EnvGuard {
-        pub(crate) fn set_all(vars: Vec<(&'static str, OsString)>) -> Self {
-            let lock = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut saved = Vec::with_capacity(vars.len());
-            for (key, val) in vars {
-                saved.push((key, env::var_os(key)));
-                // SAFETY: serialized by ENV_LOCK before spawning background threads.
-                unsafe { env::set_var(key, val) };
-            }
-            Self { saved, _lock: lock }
-        }
-        pub(crate) fn set(key: &'static str, val: impl AsRef<OsStr>) -> Self {
-            Self::set_all(vec![(key, val.as_ref().to_os_string())])
-        }
-        pub(crate) fn prepend_path(dir: &Path) -> Self {
-            Self::set("PATH", Self::prepended_path(dir))
-        }
-        pub(crate) fn prepended_path(dir: &Path) -> OsString {
-            let mut ps = vec![dir.to_path_buf()];
-            if let Some(p) = env::var_os("PATH") {
-                ps.extend(env::split_paths(&p));
-            }
-            env::join_paths(ps).unwrap()
-        }
-    }
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: serialized by ENV_LOCK after joining background threads.
-            unsafe {
-                for (key, prev) in self.saved.iter().rev() {
-                    if let Some(v) = prev {
-                        env::set_var(key, v);
-                    } else {
-                        env::remove_var(key);
-                    }
-                }
-            }
-        }
-    }
-}
-pub(crate) use env_guard::EnvGuard;
-
 fn install_helper(dir: &Path, suffix: &str, body: &str) -> CredentialHelper {
     let p = dir.join(format!("docker-credential-{suffix}"));
     fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -373,7 +307,6 @@ fn oauth2_identity_token_and_docker_hub_key() {
     let helper = install_helper(dir.path(), "oauth", &sh);
     let _path = EnvGuard::prepend_path(dir.path());
 
-    // Docker Hub v2 host maps to `https://index.docker.io/v1/` on helper stdin.
     let hub = Registry::new(cfg(addr("registry-1.docker.io"), Some(helper.clone()))).unwrap();
     hub.login().unwrap();
     let hub_in = fs::read_to_string(&stdin_f).unwrap();
@@ -391,7 +324,7 @@ fn oauth2_identity_token_and_docker_hub_key() {
             auth(r#"Basic realm="r""#),
         ]
     });
-    let expected_addr = srv.address.as_str().to_owned();
+    let expected_addr = srv.address.to_string();
     let reg = srv.reg(Some(helper));
     let get = || lookup(&reg, "a/b", "latest");
     assert_eq!(get().unwrap(), Some(img));

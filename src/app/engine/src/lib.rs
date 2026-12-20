@@ -8,31 +8,24 @@ use serde::Serialize;
 use stdx::process::Failure;
 
 mod build;
-mod buildkit;
 pub mod prune;
-pub mod registry;
+mod registry;
 
+pub use build::buildkit::{BuildKit, BuildKitConfig, BuildKitHost, PendingBuild, TryStarted};
 pub use build::{
-    BuildContext, Building, Built, Hold, PreparedBuild, Recipe, Started, cancel_all, finish,
-    mounted, sweep_dir, try_finish,
+    BuildContext, Building, Built, Hold, PreparedBuild, Recipe, RegistryTarget, RegistryTargets,
+    cancel_all, mounted, sweep_dir, try_finish,
 };
-pub use buildkit::{
-    BuildKit, BuildKitConfig, BuildKitHost, PendingBuild, RegistryTarget, RegistryTargets,
-    TryStarted, local_image_name, sandboxd_tag,
-};
-pub use registry::{
-    CredentialHelper, Login, ManifestRef, Registry, RegistryAddress, RegistryConfig,
-    RepositoryName, Tag,
-};
+pub use registry::{CredentialHelper, Registry, RegistryAddress, RegistryConfig, RepositoryName};
 
 // Bound on short daemon queries such as `buildctl debug workers`.
-pub(crate) const CALL_TIMEOUT: Duration = Duration::from_mins(2);
+const CALL_TIMEOUT: Duration = Duration::from_mins(2);
 
 // Bound on a blocking image build and export (such as `publish_sandboxd`).
-pub(crate) const PUSH_TIMEOUT: Duration = Duration::from_hours(2);
+const PUSH_TIMEOUT: Duration = Duration::from_hours(2);
 
 /// Accepted single-platform image manifest media types (OCI and Docker schema 2).
-pub const MANIFEST_TYPES: [&str; 2] = [
+const MANIFEST_TYPES: [&str; 2] = [
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json",
 ];
@@ -45,7 +38,7 @@ pub struct Platform {
 }
 
 impl Platform {
-    pub(crate) fn new(os: String, architecture: String) -> Self {
+    fn new(os: String, architecture: String) -> Self {
         Self { os, architecture }
     }
 
@@ -101,13 +94,13 @@ impl Serialize for Platform {
 }
 
 #[derive(Debug)]
-pub(crate) enum Staging {
+enum Staging {
     InEngineDir,
     Separate(PathBuf),
 }
 
 /// Formats an unexpected subprocess failure with advice when killed by its timeout.
-pub fn fix_reported(failure: &Failure) -> String {
+fn fix_reported(failure: &Failure) -> String {
     match failure {
         Failure::Unended { started: true, .. } => format!(
             "{}: check that the daemon runs and isn't overloaded",
@@ -119,3 +112,6 @@ pub fn fix_reported(failure: &Failure) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod test_env;

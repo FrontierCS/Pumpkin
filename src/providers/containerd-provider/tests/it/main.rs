@@ -11,7 +11,7 @@
 
 mod assets;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -25,8 +25,8 @@ use carrier::socket::Sockets;
 use containerd::Client;
 use containerd_provider::Containerd;
 use engine::{
-    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform as ImagePlatform, Recipe,
-    Started as BuildStarted, finish,
+    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform as ImagePlatform, PreparedBuild,
+    Recipe, TryStarted,
 };
 use expect_test::{Expect, expect};
 use gateway::{Arrival, IncomingModelRequest, Op, Process, Put, Session};
@@ -290,21 +290,41 @@ fn image() -> Image {
 }
 
 fn build_image(context: &BuildContext, recipe: String) -> Image {
-    let started = buildkit()
-        .start_to_containerd(
-            context,
-            &Recipe::Text(recipe),
-            &Given::default(),
-            "pumpkin-containerd-tests",
+    let prepared = PreparedBuild::prepare(
+        context,
+        &Recipe::Text(recipe),
+        &Given::default(),
+        "pumpkin-containerd-tests",
+        Some(&ImagePlatform::sandboxd()),
+    )
+    .unwrap();
+    let mut attempt = buildkit()
+        .try_start_prepared_to_containerd(
+            prepared,
+            BTreeMap::new(),
             client().clone(),
-            &ImagePlatform::sandboxd(),
+            &mut (),
+            &|| false,
         )
         .unwrap();
-    let built = match started {
-        BuildStarted::Found(built) => built,
-        BuildStarted::Building(building) => finish(&mut vec![((), building)]).1.unwrap(),
+    let mut running = loop {
+        match attempt {
+            TryStarted::Found(built) => return built.image().clone(),
+            TryStarted::Building(building) => break vec![((), building)],
+            TryStarted::Contended(pending) => {
+                thread::sleep(Duration::from_millis(10));
+                attempt = buildkit()
+                    .try_start_pending(*pending, &mut (), &|| false)
+                    .unwrap();
+            }
+        }
     };
-    built.image().clone()
+    loop {
+        if let Some(((), result)) = engine::try_finish(&mut running) {
+            return result.unwrap().image().clone();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

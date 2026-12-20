@@ -4,7 +4,6 @@ description = "Builds and publishes sandbox images with BuildKit and prunes old 
 edition.workspace = true
 
 [lib]
-test = false
 doctest = false
 
 [dependencies]

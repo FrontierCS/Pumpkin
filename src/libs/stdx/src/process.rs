@@ -13,7 +13,7 @@ mod run;
 mod watch;
 
 pub use children::{
-    kill_group, spawn, spawn_group, terminate_group, terminate_groups, try_wait_any, wait_any,
+    kill_group, spawn, spawn_group, terminate_group, terminate_groups, try_wait_any,
 };
 pub use command::{Environment, command, shown};
 pub use failure::Failure;

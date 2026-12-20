@@ -1,4 +1,4 @@
-//! OCI manifest and image config verification (single-platform manifest + platform check).
+//! Check that a manifest pins a single image for the requested platform.
 
 use http_client::http::{Response, Uri};
 use schema::ir::{Image, Sha256Digest};
@@ -6,8 +6,8 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
 
-use super::oci::{MAX_MANIFEST_BYTES, OPERATION_TIMEOUT, Registry, Scheme, read_bounded};
-use super::{Host, ManifestRef, RegistryAddress, RepositoryName};
+use super::{MAX_MANIFEST_BYTES, OPERATION_TIMEOUT, Registry, Scheme, read_bounded};
+use crate::registry::{Host, RegistryAddress, RepositoryName};
 use crate::{MANIFEST_TYPES, Platform};
 
 const MAX_BLOB_REDIRECTS: usize = 5;
@@ -23,24 +23,23 @@ impl Registry {
         runs: &str,
     ) -> Result<(), String> {
         let by = Deadline::after(OPERATION_TIMEOUT);
-        let qualified = ManifestRef::Digest(image).qualified(repository);
+        let qualified = format!("{repository}@{image}");
         let (config_digest, auth_header) = self.fetch_config_digest(repository, image, by)?;
         let config_bytes =
             self.fetch_blob(repository, &config_digest, auth_header.as_deref(), by)?;
+        let address = &self.config.address;
         let actual_config_digest =
             Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(&config_bytes)));
         if actual_config_digest.as_str() != config_digest.as_str() {
             return Err(format!(
-                "config blob `{}/{repository}@{config_digest}` hashed to {}, not {config_digest}",
-                self.address(),
+                "config blob `{address}/{repository}@{config_digest}` hashed to {}, not {config_digest}",
                 actual_config_digest.as_str()
             ));
         }
         let config: ImageConfig = serde_json::from_slice(&config_bytes).map_err(|error| {
             format!(
-                "config blob `{config_digest}` of `{qualified}` in registry `{}` is not valid \
-                 image config JSON: {error}",
-                self.address()
+                "config blob `{config_digest}` of `{qualified}` in registry `{address}` is not valid \
+                 image config JSON: {error}"
             )
         })?;
         let actual = Platform::new(config.os, config.architecture);
@@ -59,7 +58,7 @@ impl Registry {
         image: &Image,
         by: Deadline,
     ) -> Result<(Image, Option<String>), String> {
-        let qualified = ManifestRef::Digest(image).qualified(repository);
+        let qualified = format!("{repository}@{image}");
         let (response, auth_header) = self.get_manifest(repository, image, None, by)?;
         match response.status().as_u16() {
             200 => {}
@@ -165,7 +164,7 @@ impl Registry {
     ) -> Result<Vec<u8>, String> {
         let initial_url = format!(
             "{}://{}/v2/{repository}/blobs/{digest}",
-            self.scheme().as_str(),
+            self.scheme.as_str(),
             self.address()
         );
         let qualified = format!("{repository}@{digest}");
@@ -197,7 +196,7 @@ impl Registry {
                         )
                     })?;
                 let next_url =
-                    resolve_redirect_url(&current_url, location, self.scheme(), self.address())?;
+                    resolve_redirect_url(&current_url, location, self.scheme, self.address())?;
                 let redirect_target = format!("blob redirect for `{qualified}`");
                 // Never forward registry Authorization headers to redirected blob storage.
                 response = self.get_with_retry(&next_url, accept, None, &redirect_target, by)?;

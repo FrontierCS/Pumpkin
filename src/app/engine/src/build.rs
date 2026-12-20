@@ -1,19 +1,5 @@
-//! Building an image from its context and recipe, tagged by the digest of its inputs.
-//!
-//! Input digest format (SHA-256 of these lines, entries sorted by path bytes without trailing `/`;
-//! modes are four octal digits, digests lowercase hex):
-//!
-//! ```text
-//! pumpkin-build/5 <option>...
-//! file <recipe>
-//! platform <os>/<architecture>
-//! target <stage>
-//! arg <name> <sha256>
-//! context <name> <tag>
-//! ./ <mode>
-//! <path>/ <mode>
-//! <path> <mode> <sha256>
-//! ```
+//! A build tag must change whenever a change to the inputs could change the image.
+//! Hash the same paths, contents and metadata that the builder will see in staging.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, Permissions};
@@ -30,13 +16,13 @@ use sha2::{Digest, Sha256};
 use stdx::Context;
 
 use crate::Platform;
-use crate::buildkit::RegistryTarget;
-use crate::registry::{CredentialHelper, RegistryAddress, Tag};
+use crate::registry::{self, CredentialHelper, Registry, RegistryAddress, RepositoryName, Tag};
 
+pub mod buildkit;
 mod running;
 
-pub(crate) use running::{BuildOutput, ChildGroup, Scratch};
-pub use running::{Building, cancel_all, finish, sweep_dir, try_finish};
+use running::{BuildOutput, Scratch, building};
+pub use running::{Building, cancel_all, sweep_dir, try_finish};
 
 // Normalize modes to Git's 0755/0644 so checkout umask does not change image tags.
 const DIR_MODE: u32 = 0o755;
@@ -50,7 +36,7 @@ const OWNER_EXECUTE: u32 = 0o100;
 // Fixed mtime and `SOURCE_DATE_EPOCH` (1980-01-01T00:00:00Z, 3,652 days after Unix epoch) for
 // reproducible staged layers. Uses 1980 rather than 1970 because ZIP refuses pre-1980 timestamps;
 // Avoids BuildKit's `rewrite-timestamp` because clamping `RUN` outputs invalidates `.pyc` files.
-pub(crate) const BUILD_TIME: Duration = Duration::from_hours(3_652 * 24);
+const BUILD_TIME: Duration = Duration::from_hours(3_652 * 24);
 
 // Bump whenever the input digest format or staging semantics change.
 const FORM: &str = "pumpkin-build/5";
@@ -67,6 +53,67 @@ fn options() -> impl Iterator<Item = String> {
     (OPTIONS.into_iter().map(str::to_owned)).chain([time])
 }
 
+#[derive(Clone, Debug)]
+pub struct RegistryTarget {
+    pub registry: Registry,
+    pub repository: RepositoryName,
+}
+
+#[derive(Clone, Debug)]
+pub struct RegistryTargets {
+    primary: RegistryTarget,
+    extra: Vec<RegistryTarget>,
+}
+
+impl RegistryTargets {
+    pub fn single(primary: RegistryTarget) -> Self {
+        Self {
+            primary,
+            extra: Vec::new(),
+        }
+    }
+
+    pub fn new(primary: RegistryTarget, extra: Vec<RegistryTarget>) -> Result<Self, String> {
+        let plain_http = registry::is_plain_http(&primary.registry);
+        let mut deduped = Vec::with_capacity(extra.len());
+        for target in extra {
+            if registry::is_plain_http(&target.registry) != plain_http {
+                return Err(format!(
+                    "cannot export one image to both plain-HTTP and HTTPS registries (`{}` and \
+                     `{}`)",
+                    primary.registry.address(),
+                    target.registry.address()
+                ));
+            }
+            let duplicate = (target.registry.address() == primary.registry.address()
+                && target.repository == primary.repository)
+                || deduped.iter().any(|existing: &RegistryTarget| {
+                    existing.registry.address() == target.registry.address()
+                        && existing.repository == target.repository
+                });
+            if !duplicate {
+                deduped.push(target);
+            }
+        }
+        Ok(Self {
+            primary,
+            extra: deduped,
+        })
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &RegistryTarget> {
+        std::iter::once(&self.primary).chain(&self.extra)
+    }
+
+    fn len(&self) -> usize {
+        1 + self.extra.len()
+    }
+
+    fn is_plain_http(&self) -> bool {
+        registry::is_plain_http(&self.primary.registry)
+    }
+}
+
 /// An image built or found by [`crate::BuildKit`], usable as a named context by child builds.
 #[derive(Clone, Debug)]
 pub struct Built {
@@ -77,7 +124,7 @@ pub struct Built {
 }
 
 impl Built {
-    pub(crate) fn local(image: Image, tag: String, containerd_name: String) -> Self {
+    fn local(image: Image, tag: String, containerd_name: String) -> Self {
         Self {
             image,
             tag,
@@ -86,7 +133,7 @@ impl Built {
         }
     }
 
-    pub(crate) fn in_registry(image: Image, tag: String, target: &RegistryTarget) -> Self {
+    fn in_registry(image: Image, tag: String, target: &RegistryTarget) -> Self {
         let context_ref = target.registry.reference(&target.repository, &image);
         let registry_auth = target
             .registry
@@ -111,11 +158,11 @@ impl Built {
         &self.tag
     }
 
-    pub(crate) fn context_ref(&self) -> &str {
+    fn context_ref(&self) -> &str {
         &self.context_ref
     }
 
-    pub(crate) fn registry_auth(&self) -> Option<(&RegistryAddress, &CredentialHelper)> {
+    fn registry_auth(&self) -> Option<(&RegistryAddress, &CredentialHelper)> {
         self.registry_auth.as_ref().map(|(a, h)| (a, h))
     }
 }
@@ -167,13 +214,13 @@ impl Hold for () {
 /// Checked build inputs and their deterministic digest.
 #[derive(Debug)]
 pub struct PreparedBuild {
-    pub(crate) inputs: Inputs,
-    pub(crate) recipe: Recipe,
-    pub(crate) given: Given<String>,
-    pub(crate) platform: Option<Platform>,
-    pub(crate) digest: Tag,
-    pub(crate) logical_tag: String,
-    pub(crate) repository: String,
+    inputs: Inputs,
+    recipe: Recipe,
+    given: Given<String>,
+    platform: Option<Platform>,
+    digest: Tag,
+    logical_tag: String,
+    repository: String,
 }
 
 impl PreparedBuild {
@@ -208,7 +255,7 @@ impl PreparedBuild {
         })
     }
 
-    pub fn digest(&self) -> &Tag {
+    fn digest(&self) -> &Tag {
         &self.digest
     }
 
@@ -217,7 +264,7 @@ impl PreparedBuild {
     }
 
     /// Recomputes inputs and digest if any parent context tag changed since [`Self::prepare`].
-    pub(crate) fn refresh_for_contexts<B: std::borrow::Borrow<Built>>(
+    fn refresh_for_contexts<B: std::borrow::Borrow<Built>>(
         &mut self,
         contexts: &BTreeMap<String, B>,
     ) -> Result<(), String> {
@@ -258,12 +305,12 @@ impl PreparedBuild {
         Ok(())
     }
 
-    pub(crate) fn update_digest(&mut self, digest: Tag) {
+    fn update_digest(&mut self, digest: Tag) {
         self.logical_tag = format!("{}:{digest}", self.repository);
         self.digest = digest;
     }
 
-    pub(crate) fn given_built<'b, B: std::borrow::Borrow<Built>>(
+    fn given_built<'b, B: std::borrow::Borrow<Built>>(
         &self,
         contexts: &'b BTreeMap<String, B>,
     ) -> Given<&'b Built> {
@@ -278,7 +325,7 @@ impl PreparedBuild {
     }
 }
 
-pub(crate) fn given_tags<'a>(given: &'a Given<&'a Built>) -> Given<&'a str> {
+fn given_tags<'a>(given: &'a Given<&'a Built>) -> Given<&'a str> {
     Given {
         target: given.target.clone(),
         args: given.args.clone(),
@@ -290,13 +337,13 @@ pub(crate) fn given_tags<'a>(given: &'a Given<&'a Built>) -> Given<&'a str> {
     }
 }
 
-pub(crate) struct StagedInputs {
-    pub(crate) shown: String,
-    pub(crate) digest: Tag,
-    pub(crate) staged: Inputs,
+struct StagedInputs {
+    shown: String,
+    digest: Tag,
+    staged: Inputs,
 }
 
-pub(crate) fn stage_inputs(
+fn stage_inputs(
     scratch: &Scratch,
     inputs: Inputs,
     recipe: &Recipe,
@@ -330,22 +377,15 @@ pub(crate) fn stage_inputs(
     })
 }
 
-/// Outcome of starting a build.
 #[derive(Debug)]
-pub enum Started {
-    Found(Built),
-    Building(Building),
-}
-
-#[derive(Debug)]
-pub(crate) struct Inputs {
+struct Inputs {
     recipe: String,
     given: Vec<String>,
     entries: BTreeMap<String, Entry>,
 }
 
 #[derive(Debug)]
-pub(crate) enum Entry {
+enum Entry {
     Dir,
     File {
         mode: u32,
@@ -382,7 +422,7 @@ impl Inputs {
         Ok(self.entries)
     }
 
-    pub(crate) fn checked(
+    fn checked(
         mut entries: BTreeMap<String, Entry>,
         stage: Option<&Path>,
         recipe: &Recipe,
@@ -430,7 +470,7 @@ impl Inputs {
         })
     }
 
-    pub(crate) fn tag(&self) -> Tag {
+    fn tag(&self) -> Tag {
         let mut hasher = Hasher(Sha256::new());
         write!(hasher, "{self}")
             .unwrap_or_else(|error| unreachable!("a hash takes every byte: {error}"));
@@ -461,7 +501,7 @@ impl fmt::Display for Inputs {
     }
 }
 
-pub(crate) fn read_context(context: &BuildContext) -> Result<BTreeMap<String, Entry>, String> {
+fn read_context(context: &BuildContext) -> Result<BTreeMap<String, Entry>, String> {
     let mut entries = BTreeMap::new();
     if let Some(dir) = &context.dir {
         read_dir(dir, "", &mut entries)?;
@@ -503,7 +543,7 @@ fn make_dir(dir: &Path) -> Result<(), String> {
         .context(dir.display())
 }
 
-pub(crate) fn set_build_time(path: &Path) -> Result<(), String> {
+fn set_build_time(path: &Path) -> Result<(), String> {
     (File::open(path))
         .and_then(|file| file.set_modified(UNIX_EPOCH + BUILD_TIME))
         .context(path.display())
@@ -559,7 +599,7 @@ fn ambiguous(name: &str) -> bool {
     name.contains(|char: char| char.is_whitespace() || char.is_control())
 }
 
-pub(crate) fn file_sha256(path: &Path) -> io::Result<[u8; 32]> {
+fn file_sha256(path: &Path) -> io::Result<[u8; 32]> {
     let mut hasher = Hasher(Sha256::new());
     io::copy(&mut File::open(path)?, &mut hasher)?;
     let Hasher(sha256) = hasher;
@@ -579,6 +619,6 @@ impl io::Write for Hasher {
     }
 }
 
-pub(crate) fn hex(sha256: [u8; 32]) -> String {
+fn hex(sha256: [u8; 32]) -> String {
     Sha256Digest::from(sha256).hex().to_owned()
 }

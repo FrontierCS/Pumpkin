@@ -135,11 +135,13 @@ impl Deadline {
     /// so that a later change of the clock doesn't move it: one already past has passed, and one
     /// past what the clock can hold is never reached.
     pub fn at_unix(since_epoch: Duration) -> Self {
-        let Some(at) = UNIX_EPOCH.checked_add(since_epoch) else {
-            return Self(None);
-        };
-        let remaining = at.duration_since(SystemTime::now());
-        Self::after(remaining.unwrap_or(Duration::ZERO))
+        let remaining = UNIX_EPOCH
+            .checked_add(since_epoch)
+            .map_or(Duration::MAX, |at| {
+                at.duration_since(SystemTime::now())
+                    .unwrap_or(Duration::ZERO)
+            });
+        Self::after(remaining)
     }
 
     /// The earlier of `self` and `other` (where a never-reached deadline is later than any finite

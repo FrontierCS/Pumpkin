@@ -77,6 +77,10 @@ impl Text {
         Self(said)
     }
 
+    fn write_stderr(&self) -> io::Result<()> {
+        io::stderr().lock().write_all(self.0.as_bytes())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -90,11 +94,11 @@ impl fmt::Display for Text {
 
 /// Write a diagnostic to stderr, indenting continuation lines.
 pub fn say(prefix: &str, message: &Text) -> io::Result<()> {
-    show(&Text::said(prefix, message))
+    Text::said(prefix, message).write_stderr()
 }
 
 pub fn show(text: &Text) -> io::Result<()> {
-    io::stderr().lock().write_all(text.0.as_bytes())
+    text.write_stderr()
 }
 
 pub fn print(text: &Text) -> io::Result<()> {
