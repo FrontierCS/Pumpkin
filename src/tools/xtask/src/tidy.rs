@@ -7,21 +7,21 @@ use crate::Result;
 use crate::repo::Repo;
 
 #[path = "tidy/links.rs"]
-pub(crate) mod links;
+pub mod links;
 #[path = "tidy/prose.rs"]
-pub(crate) mod prose;
+pub mod prose;
 #[path = "tidy/retired.rs"]
-pub(crate) mod retired;
+pub mod retired;
 
 /// Files with the given extension that Git tracks or would add.
-pub(crate) fn files(repo: &Repo<'_>, extension: &str) -> Result<Vec<String>> {
+pub fn files(repo: &Repo<'_>, extension: &str) -> Result<Vec<String>> {
     let mut files = listed(repo)?;
     files.retain(|path| Path::new(path).extension() == Some(extension.as_ref()));
     Ok(files)
 }
 
 /// The paths of the files that Git lists, tracked or untracked and not ignored, that exist.
-pub(crate) fn listed(repo: &Repo<'_>) -> Result<Vec<String>> {
+pub fn listed(repo: &Repo<'_>) -> Result<Vec<String>> {
     let files = repo.git([
         "ls-files",
         "-z",
@@ -36,14 +36,14 @@ pub(crate) fn listed(repo: &Repo<'_>) -> Result<Vec<String>> {
         .collect())
 }
 
-pub(crate) fn under_tests(file: &Path) -> bool {
+pub fn under_tests(file: &Path) -> bool {
     (file.parent()).is_some_and(|parent| {
         (parent.components()).any(|component| component.as_os_str() == "tests")
     })
 }
 
 /// The tracked Markdown documents outside test fixtures, each by its path from the root.
-pub(crate) fn document_paths(repo: &Repo<'_>) -> Result<Vec<String>> {
+pub fn document_paths(repo: &Repo<'_>) -> Result<Vec<String>> {
     let tracked = repo.git(["ls-files", "-z", "--cached", "--deduplicate", "--", "*.md"])?;
     let mut documents = Vec::new();
     for path in tracked.split('\0').filter(|path| !path.is_empty()) {
@@ -61,7 +61,7 @@ pub(crate) fn document_paths(repo: &Repo<'_>) -> Result<Vec<String>> {
 
 /// The lowercase words of `identifier`, as written in snake or camel case: `HTTPServer2` gives
 /// `http`, `server` and `2`.
-pub(crate) fn split(identifier: &str) -> Vec<String> {
+pub fn split(identifier: &str) -> Vec<String> {
     let chars: Vec<char> = identifier.chars().collect();
     let mut parts = Vec::new();
     let mut at = 0;
@@ -98,7 +98,7 @@ pub(crate) fn split(identifier: &str) -> Vec<String> {
 }
 
 /// Strips common suffixes so, for example, `listed` and `lists` match `list`.
-pub(crate) fn stem(word: &str) -> &str {
+pub fn stem(word: &str) -> &str {
     for suffix in ["ies", "es", "s", "ed", "ing", "er"] {
         if word.len() > suffix.len() + 2
             && let Some(stem) = word.strip_suffix(suffix)

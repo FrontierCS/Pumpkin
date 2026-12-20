@@ -7,31 +7,31 @@ use stdx::process::{self, Environment};
 
 use crate::{Result, root, tools};
 
-pub(super) const MODULE: &str = "deploy/aws";
+pub const MODULE: &str = "deploy/aws";
 
 // Keep the example under MODULE so recursive formatting covers it.
-pub(super) const EXAMPLE: &str = "deploy/aws/examples/team";
+pub const EXAMPLE: &str = "deploy/aws/examples/team";
 
-pub(super) struct Terraform {
+pub struct Terraform {
     binary: PathBuf,
     plugins: PathBuf,
 }
 
 impl Terraform {
-    pub(super) fn prepare() -> Result<Self> {
+    pub fn prepare() -> Result<Self> {
         Ok(Self {
             binary: tools::fetched(tools::TERRAFORM)?,
             plugins: tools::terraform_plugins()?,
         })
     }
 
-    pub(super) fn fmt(&self) -> Command {
+    pub fn fmt(&self) -> Command {
         let mut fmt = command(&self.binary);
         fmt.args(["fmt", "-check", "-diff", "-recursive", MODULE]);
         fmt
     }
 
-    pub(super) fn format_error(&self) -> String {
+    pub fn format_error(&self) -> String {
         format!(
             "{MODULE} isn't formatted, as the diff above shows: run `{} fmt -recursive \
                  {MODULE}`, then run `cargo xtask ci --full` again",
@@ -39,7 +39,7 @@ impl Terraform {
         )
     }
 
-    pub(super) fn init(&self, directory: &str) -> Command {
+    pub fn init(&self, directory: &str) -> Command {
         let mut init = command(&self.binary);
         init.arg(format!("-chdir={directory}"))
             .args(["init", "-backend=false", "-input=false"])
@@ -49,7 +49,7 @@ impl Terraform {
         init
     }
 
-    pub(super) fn validate(&self, directory: &str) -> Command {
+    pub fn validate(&self, directory: &str) -> Command {
         let mut validate = command(&self.binary);
         validate.arg(format!("-chdir={directory}")).arg("validate");
         validate

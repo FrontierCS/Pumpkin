@@ -62,7 +62,13 @@ Put a decision where it can be tested on plain values, and leave reading and wri
 
 When a caller already knows which case it is in, let it branch, rather than passing a flag down for the callee to test. Push loops the other way, into a function that takes the whole batch.
 
-When one function visible outside its module, `pub` or `pub(crate)`, would call another such function of the same module, move what they share into a private helper that both call. A public function shapes its parameters for its callers, so reusing it inside the module tends to grow options that only the module sets. A public shortcut made only of other public calls is the exception.
+Start with private items. Use `pub` for what callers need. These are the only two visibilities. Sibling modules can share a private item in their common parent. A private module can share its `pub` items within the crate and let the parent re-export selected items.
+
+A public method on an exported type is visible to other crates even if its `impl` sits in a private module. Put the method where its callers can use it privately, or make it a function in a private module.
+
+Design each public operation for its callers. When two public operations of the same API share part of their implementation, put that part in a private helper. Otherwise one operation tends to grow options that only the other needs. Separate APIs can use each other even when they live in one module.
+
+If callers could write the same shortcut with the public API alone, implement it that way. For example, `placed.startup(role)` is short for `placed.placement(role).startup`.
 
 Start with the nearest implementation and its tests. Extend an existing helper when it fits. Move a test helper into `src/tools/test-support` when a second crate needs it.
 

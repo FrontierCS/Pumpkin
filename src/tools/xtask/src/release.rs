@@ -34,7 +34,7 @@ impl Release<'_> {
     }
 }
 
-pub(super) fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
+pub fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
     if publish && reproduce {
         return Err("choose either --publish or --reproduce".into());
     }

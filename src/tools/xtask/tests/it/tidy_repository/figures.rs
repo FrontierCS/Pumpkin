@@ -23,11 +23,7 @@ const NOT_IN_FIGURES: [&str; 3] = ["<image", "<script", "@font-face"];
 /// in [`FIGURES`]: one that isn't an SVG, or that no document embeds; a figure without a
 /// `<title>` or a `<desc>`, or that holds what [`NOT_IN_FIGURES`] lists; and a word that a figure
 /// sets in its class `code`, split at `::`, that isn't among `names`.
-pub(super) fn check(
-    repo: &Repo<'_>,
-    files: &[String],
-    names: &BTreeSet<String>,
-) -> Result<Vec<String>> {
+pub fn check(repo: &Repo<'_>, files: &[String], names: &BTreeSet<String>) -> Result<Vec<String>> {
     let mut problems = Vec::new();
     let embedded = embeds(repo, files, &mut problems)?;
     for (path, figures) in files
@@ -200,7 +196,7 @@ fn coded(line: &str) -> Vec<&str> {
 }
 
 /// The names of the packages and binaries that `files`' `Cargo.toml` manifests declare.
-pub(super) fn packages(repo: &Repo<'_>, files: &[String]) -> Result<BTreeSet<String>> {
+pub fn packages(repo: &Repo<'_>, files: &[String]) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     for path in files
         .iter()
@@ -227,7 +223,7 @@ pub(super) fn packages(repo: &Repo<'_>, files: &[String]) -> Result<BTreeSet<Str
 /// Adds to `names` each name that `tokens`, and the groups in them, declare: of an item, a
 /// module, an enum's variant, and a variant's as a command line spells it, `install-tools` for
 /// `InstallTools`.
-pub(super) fn defined(tokens: TokenStream, names: &mut BTreeSet<String>) {
+pub fn defined(tokens: TokenStream, names: &mut BTreeSet<String>) {
     const ITEMS: [&str; 9] = [
         "fn", "struct", "enum", "trait", "type", "mod", "const", "static", "union",
     ];

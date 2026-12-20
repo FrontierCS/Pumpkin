@@ -60,7 +60,7 @@ struct Dependency<'a> {
     dev: bool,
 }
 
-pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
+pub fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
     let mut problems = BTreeSet::new();
     let mut manifests = Vec::new();
     for path in files.iter().filter(|path| manifest_dir(path).is_some()) {

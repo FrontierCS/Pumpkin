@@ -247,6 +247,25 @@ fn unreachable() {
 }
 
 #[test]
+fn restricted_visibility() {
+    use Standing::Tracked;
+    let code = "pub(crate) fn a() {}\npub(super) struct B;\nstruct C {\n    pub(self) c: u8,\n}\n\
+                pub(in crate::d) const D: u8 = 0;\npub fn e() {}\npub(crate) use f::F;\n\
+                const G: &str = \"pub(crate)\";\n"
+        .to_owned();
+    check(
+        &[("vis.rs", code, Tracked)],
+        tidy,
+        &expect![[r#"
+            vis.rs:1:1: `pub(crate)` restricts visibility: use a private item in a common parent or `pub` in a private module
+            vis.rs:2:1: `pub(super)` restricts visibility: use a private item in a common parent or `pub` in a private module
+            vis.rs:4:5: `pub(self)` restricts visibility: use a private item in a common parent or `pub` in a private module
+            vis.rs:6:1: `pub(in …)` restricts visibility: use a private item in a common parent or `pub` in a private module
+            vis.rs:8:1: `pub(crate)` restricts visibility: use a private item in a common parent or `pub` in a private module"#]],
+    );
+}
+
+#[test]
 fn test_docs() {
     use Standing::Tracked;
     let tests = "/// A doc.\n#[test]\nfn before() {}\n\
@@ -351,7 +370,7 @@ fn restated() {
                 /// ```\n/// A lease.\n/// ```\nstruct Lease;\n\
                 /// A [lease](https://example.com/lease-id).\n#[derive(Debug)]\n\
                 pub const fn lease_id() {}\n\
-                struct S {\n    /// When it was opened.\n    pub(crate) opened: u64,\n    \
+                struct S {\n    /// When it was opened.\n    pub opened: u64,\n    \
                 /// When it closes, which no lease outlives.\n    closes: u64,\n}\n\
                 enum E {\n    /// At this deadline.\n    Until(Deadline),\n}\n\
                 #[doc = \"A lease.\"]\nstruct LeaseRow;\n"

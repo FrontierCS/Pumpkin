@@ -3,7 +3,7 @@ use crate::{Repo, write};
 mod examples {
     include!("../../src/doc_examples.rs");
 
-    pub(super) fn checkout(root: &Path) -> Repo<'_> {
+    pub fn checkout(root: &Path) -> Repo<'_> {
         let repo = Repo { root };
         repo.git(["init", "--quiet"]).unwrap();
         crate::write(root, super::OUTPUT, "null\n");

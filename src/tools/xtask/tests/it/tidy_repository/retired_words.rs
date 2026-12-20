@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use crate::tidy::retired::{RULES_PATH, Retired, found};
+use crate::tidy::retired::{RULES_PATH, Retired, in_repository, in_texts};
 
 /// A retired word outside its exceptions, or an exception for a word that's gone.
-pub(super) fn check(retired: &[Retired], files: &[(String, String)]) -> Vec<String> {
+pub fn check(retired: &[Retired], files: &[(String, String)]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     for rule in retired {
         if rule.word.is_empty() || !rule.word.bytes().all(|b| b.is_ascii_lowercase()) {
@@ -19,7 +19,7 @@ pub(super) fn check(retired: &[Retired], files: &[(String, String)]) -> Vec<Stri
             )];
         }
     }
-    let (words, used) = found(retired, files, true);
+    let (words, used) = in_repository(retired, files);
     let mut problems: Vec<String> = (words.into_iter())
         .map(|problem| {
             format!(
@@ -86,7 +86,7 @@ fn a_stem_in_an_identifier_keeps_its_original_name_and_column() {
         "doc.md".into(),
         "é LISTParser https://example.org/list countsLists".into(),
     )];
-    let (problems, _) = found(&[rule], &files, false);
+    let problems = in_texts(&[rule], &files);
     assert_eq!(
         problems,
         [

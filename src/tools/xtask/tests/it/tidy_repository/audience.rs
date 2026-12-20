@@ -4,7 +4,7 @@ use crate::markdown::{Link, SHIPPED, UNSHIPPED, external, links, resolved};
 
 const DEPLOY: &str = "deploy";
 
-pub(super) fn check(documents: &[(String, String)]) -> Vec<String> {
+pub fn check(documents: &[(String, String)]) -> Vec<String> {
     let users = documents.iter().filter(|(path, _)| {
         path == "README.md"
             || path.starts_with("docs/examples/")

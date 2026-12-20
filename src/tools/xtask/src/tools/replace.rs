@@ -4,7 +4,7 @@ use std::{fs, io, process};
 use crate::Result;
 
 /// Stages the replacement next to `at` so readers see a complete file during the rename.
-pub(crate) fn replace(at: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> Result<()> {
+pub fn replace(at: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> Result<()> {
     let mut made = at.as_os_str().to_owned();
     made.push(format!(".{}", process::id()));
     let made = PathBuf::from(made);

@@ -34,7 +34,7 @@ const CALLED: [&str; 4] = [
 
 const READ: [&str; 4] = ["title", "aria-label", "placeholder", "alt"];
 
-pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
+pub fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
     let script = |path: &&String| Path::new(path.as_str()).extension() == Some("js".as_ref());
     let exempt = |path: &&String| [SETTER, CLASSIC].contains(&path.as_str());
     let scripts =

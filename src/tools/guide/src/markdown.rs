@@ -3,26 +3,26 @@
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Include,
     Snapshot,
 }
 
-pub(crate) struct Block<'a> {
-    pub(crate) kind: Kind,
-    pub(crate) name: &'a str,
-    pub(crate) region: Region,
+pub struct Block<'a> {
+    pub kind: Kind,
+    pub name: &'a str,
+    pub region: Region,
 }
 
 const IGNORE: &str = "<!-- prettier-ignore -->\n";
 
-pub(crate) struct Region {
-    pub(crate) body: Range<usize>,
-    pub(crate) missing_ignore: Option<usize>,
+pub struct Region {
+    pub body: Range<usize>,
+    pub missing_ignore: Option<usize>,
 }
 
 impl Region {
-    pub(crate) fn replace(self, text: &mut String, body: &str) {
+    pub fn replace(self, text: &mut String, body: &str) {
         text.replace_range(self.body, body);
         if let Some(at) = self.missing_ignore {
             text.insert_str(at, IGNORE);
@@ -30,7 +30,7 @@ impl Region {
     }
 }
 
-pub(crate) fn blocks(text: &str) -> Result<Vec<Block<'_>>, String> {
+pub fn blocks(text: &str) -> Result<Vec<Block<'_>>, String> {
     let mut blocks = Vec::new();
     let mut offset = 0;
     let mut fence: Option<&str> = None;

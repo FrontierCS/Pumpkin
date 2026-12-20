@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use crate::Result;
 
-pub(crate) const URL: &str = "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/regions-certs.md";
+pub const URL: &str = "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/regions-certs.md";
 
 // Select the certificate for the instance identity document's `signature` field.
 const KIND: &str = "RSA";
@@ -22,7 +22,7 @@ const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
 const END: &str = "-----END CERTIFICATE-----";
 
 /// Returns the Rust source and the number of covered regions.
-pub(crate) fn generate(page: &str) -> Result<(String, usize)> {
+pub fn generate(page: &str) -> Result<(String, usize)> {
     let certificates = parse(page)?;
     Ok((render(&certificates), certificates.len()))
 }
@@ -137,7 +137,7 @@ fn render(certificates: &BTreeMap<String, String>) -> String {
 /// AWS's certificate of the key that signs the `signature` of the identity documents of each
 /// region's instances, as PEM, by region, sorted by the region's name: one for each region on
 /// AWS's page of them.
-pub(crate) const IDENTITY_CERTIFICATES: [(&str, &str); {count}] = [\n"
+pub const IDENTITY_CERTIFICATES: [(&str, &str); {count}] = [\n"
     );
     for (region, pem) in certificates {
         let _ = write!(

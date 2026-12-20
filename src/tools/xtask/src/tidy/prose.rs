@@ -9,7 +9,7 @@ use super::{links, retired};
 use crate::Result;
 
 /// Reports each problem with the path as supplied.
-pub(crate) fn check(paths: &[PathBuf]) -> Result<()> {
+pub fn check(paths: &[PathBuf]) -> Result<()> {
     if paths.is_empty() {
         return Err("no file to check was given: name one or more".into());
     }
@@ -22,7 +22,7 @@ pub(crate) fn check(paths: &[PathBuf]) -> Result<()> {
     let mut problems: Vec<String> = (texts.iter())
         .flat_map(|(path, text)| links::in_text(path, text))
         .collect();
-    problems.extend(retired::in_texts(&texts));
+    problems.extend(retired::in_texts(retired::RULES, &texts));
     if problems.is_empty() {
         Ok(())
     } else {

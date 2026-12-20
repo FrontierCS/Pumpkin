@@ -15,7 +15,7 @@ use crate::tidy::links::in_text;
 /// The problems of the links in `files`, the repository's but for the vendored suites, to code on
 /// GitHub at a revision that moves, a branch, a tag or a short SHA, where a citation must show the
 /// code that was read. A link to a Markdown document may follow its branch.
-pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
+pub fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
     let mut problems = Vec::new();
     for path in files {
         let extension = Path::new(path)
@@ -33,7 +33,7 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
 /// The problems of the relative links of `documents`, each a path and its text, as GitHub
 /// resolves them: a target that isn't below the repository's root, one that Git doesn't track,
 /// and an anchor that no heading of the Markdown document it names has.
-pub(super) fn relative(repo: &Repo<'_>, documents: &[(String, String)]) -> Result<Vec<String>> {
+pub fn relative(repo: &Repo<'_>, documents: &[(String, String)]) -> Result<Vec<String>> {
     let tracked = repo.git(["ls-files", "-z", "--cached"])?;
     let files: BTreeSet<&str> = (tracked.split('\0'))
         .filter(|path| !path.is_empty() && repo.has(path))
@@ -102,7 +102,7 @@ pub(super) fn relative(repo: &Repo<'_>, documents: &[(String, String)]) -> Resul
 /// The problems of the pages of `docs/` that the code names in `literals`, as `page.md` or
 /// `page.md#anchor`, which a command's help and refusals show: a page that isn't one, and an anchor
 /// that none of its headings has.
-pub(super) fn named(documents: &[(String, String)], literals: &BTreeSet<String>) -> Vec<String> {
+pub fn named(documents: &[(String, String)], literals: &BTreeSet<String>) -> Vec<String> {
     let named = literals.iter().filter(|literal| {
         let (page, anchor) = literal.split_once('#').unwrap_or((literal, ""));
         let stem = page.strip_suffix(".md").unwrap_or_default();

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run, Stream};
 
-pub(crate) use self::controller::controller;
+pub use self::controller::controller;
 use crate::repo::{Repo, STEP_TIMEOUT};
 use crate::{BUILD_TIMEOUT, Result, embedded, root, step, subcommand, target_dir, tools, wait};
 
@@ -16,7 +16,7 @@ const PUMPKIN_TIMEOUT: Duration = Duration::from_hours(1);
 
 const CHECKS_PER_SANDBOX: usize = 6;
 
-pub(crate) fn containerd() -> Result<()> {
+pub fn containerd() -> Result<()> {
     let mut test = containerd_tests()?;
     test.env_remove("UPDATE_EXPECT");
     let how = step(BUILD_TIMEOUT).named("cargo nextest run");

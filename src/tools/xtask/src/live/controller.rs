@@ -49,7 +49,7 @@ const BOOT_POLL: Duration = Duration::from_secs(1);
 
 /// Checks placement, smoke and member isolation on a fresh controller, or manual reaping with
 /// `lost`. Cleans up the Compose project before starting and after either check.
-pub(crate) fn controller(lost: bool) -> Result<()> {
+pub fn controller(lost: bool) -> Result<()> {
     let again = if lost {
         "cargo xtask live controller --lost"
     } else {

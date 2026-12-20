@@ -15,7 +15,7 @@ const PATH: &str = "src/providers/ec2/src/identity/certificates.rs";
 const FETCH_SECONDS: u64 = 60;
 const FETCH_MAX_BYTES: u64 = 4 << 20;
 
-pub(crate) fn write() -> Result<()> {
+pub fn write() -> Result<()> {
     let (source, regions_count) = table::generate(&fetch()?)?;
     fs::write(root().join(PATH), source).context(format_args!("writing {PATH} failed"))?;
     println!("xtask: wrote the certificates of {regions_count} regions to {PATH}");

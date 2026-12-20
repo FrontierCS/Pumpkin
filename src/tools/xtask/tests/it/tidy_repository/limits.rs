@@ -15,7 +15,7 @@ const TABLE: &str = "src/tools/xtask/tests/it/tidy_repository/ceilings.rs";
 // https://github.com/tigerbeetle/tigerbeetle/blob/24d92bff033453dcc757adfcd9aa14655d1b1734/src/tidy.zig#L731-L753
 // https://github.com/tigerbeetle/tigerbeetle/blob/24d92bff033453dcc757adfcd9aa14655d1b1734/src/tidy.zig#L1496-L1508
 /// Each file allowed past [`CAP`], with the most lines it may hold.
-pub(crate) type Ceilings<'a> = &'a [(&'a str, usize)];
+pub type Ceilings<'a> = &'a [(&'a str, usize)];
 
 // A file past the limit holds several things, each better read and changed in a module of its own.
 const CAP: usize = 1_000;
@@ -23,11 +23,7 @@ const CAP: usize = 1_000;
 const FIX: &str = "put what is new in a module of its own, or split the file into modules that each \
                    hold one thing, in a pull request that only moves code";
 
-pub(super) fn check(
-    repo: &Repo<'_>,
-    ceilings: Ceilings<'_>,
-    paths: &[String],
-) -> Result<Vec<String>> {
+pub fn check(repo: &Repo<'_>, ceilings: Ceilings<'_>, paths: &[String]) -> Result<Vec<String>> {
     Ok(capped(ceilings, line_counts(repo, paths)?))
 }
 

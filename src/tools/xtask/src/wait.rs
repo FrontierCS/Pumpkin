@@ -4,7 +4,7 @@
 /// `progress::milestones` says it: `<grant> lease <n> of agent <m> ready`, then ` with <GPUs>` for
 /// a lease of GPUs. A lease that a call's target holds says `of job <j>` instead and is not
 /// counted, so a caller counts only the leases of its run's agents.
-pub(crate) fn lease_ready(line: &str) -> bool {
+pub fn lease_ready(line: &str) -> bool {
     let Some((_, after)) = line.split_once(" lease ") else {
         return false;
     };
