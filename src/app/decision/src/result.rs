@@ -1,12 +1,9 @@
-use alloc::borrow::ToOwned;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::num::NonZeroU64;
 
 use schema::ir::Name;
-use schema::sandbox::op::JobState;
 use schema::workflow::body::check_return;
 use serde_json::Value;
 
@@ -36,17 +33,6 @@ impl CallResult {
     /// Each name with its value, in the order the body returned them.
     pub fn values(&self) -> &[(Name, Value)] {
         &self.values
-    }
-
-    pub(super) fn job_state(&self, model_requests_over_budget: Option<NonZeroU64>) -> JobState {
-        let fields = self
-            .values
-            .iter()
-            .map(|(name, value)| (name.as_str().to_owned(), value.clone()));
-        JobState::Completed {
-            returned: fields.collect(),
-            model_requests_over_budget,
-        }
     }
 }
 

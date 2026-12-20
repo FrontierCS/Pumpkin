@@ -2,13 +2,70 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use schema::ir::Name;
-use schema::workflow::{ByRole, RoleId, Workflow};
+use schema::workflow::{ByRole, ParseErrors, RoleId, Workflow};
+
+use super::{Candidate, Offer, select};
+
+/// Chooses the eligible class with the least memory, then the least CPU.
+/// Provider and class names break ties.
+///
+/// Returns the used providers or reports all unplaced roles in declaration order.
+pub fn place<P>(
+    workflow: Workflow,
+    offered: BTreeMap<Name, P>,
+    offer: impl Fn(&P) -> Offer<'_>,
+) -> Result<(Placed, ByProvider<P>), ParseErrors> {
+    let mut policies = Vec::new();
+    let mut candidates = Vec::new();
+    for (provider, offering) in &offered {
+        let Offer { classes, policy } = offer(offering);
+        policies.push((provider, policy));
+        for (class, declared) in classes {
+            candidates.push((
+                Candidate {
+                    provider,
+                    class,
+                    policy,
+                },
+                declared,
+            ));
+        }
+    }
+    candidates.sort_by_key(|(c, declared)| {
+        (
+            declared.offers.memory_bytes,
+            declared.offers.cpu_millis,
+            c.provider,
+            c.class,
+        )
+    });
+    let placements = workflow.check_roles(|(role, sandbox)| {
+        let (c, declared) = select(sandbox, workflow.companions(role), &candidates, &policies)?;
+        Ok(Placement {
+            provider: c.provider.clone(),
+            class: c.class.clone(),
+            startup: Duration::from_secs(declared.startup_seconds.get()),
+        })
+    })?;
+    let used: BTreeSet<_> = placements.values().map(|p| &p.provider).collect();
+    let providers = offered
+        .into_iter()
+        .filter(|(name, _)| used.contains(name))
+        .collect();
+    Ok((
+        Placed {
+            workflow,
+            placements,
+        },
+        ByProvider(providers),
+    ))
+}
 
 /// A workflow with a provider and class assigned to every role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
-    pub(crate) workflow: Workflow,
-    pub(crate) placements: ByRole<Placement>,
+    workflow: Workflow,
+    placements: ByRole<Placement>,
 }
 
 impl Placed {
@@ -74,7 +131,7 @@ pub struct Placement {
 
 /// One value per provider used by a [`Placed`] workflow.
 #[derive(Debug)]
-pub struct ByProvider<T>(pub(crate) BTreeMap<Name, T>);
+pub struct ByProvider<T>(BTreeMap<Name, T>);
 
 impl<T> ByProvider<T> {
     /// Panics if the workflow has no role on this provider.

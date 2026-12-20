@@ -5,6 +5,7 @@
     reason = "a test helper fails the test that calls it"
 )]
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -15,9 +16,10 @@ use std::{fs, io};
 
 use carrier::{Carried, Pending, Sockets, Wait};
 use gateway::{Arrival, Session};
+use placement::{Classes, Offer, Policy};
 use schema::ir::Name;
 use schema::sandbox::{SOCKET_NAME, command_stdout, log_dir};
-use schema::workflow::OpPayloadLimit;
+use schema::workflow::{Class, OpPayloadLimit};
 use serde::Serialize;
 use serde_json::Value;
 use stdx::process::Environment;
@@ -38,6 +40,19 @@ pub fn encoded(message: &impl Serialize, body: &[u8]) -> io::Result<Vec<u8>> {
     let mut frame = Vec::new();
     schema::frame::write(&mut frame, message, body)?;
     Ok(frame)
+}
+
+/// A provider that can declare any class and imposes no additional limits.
+pub fn declared(classes: &BTreeMap<Name, Class>) -> Offer<'_> {
+    Offer {
+        classes,
+        policy: Policy {
+            classes: Classes::Configurable(|_, _| true),
+            resources: None,
+            companions: None,
+            asset_path: None,
+        },
+    }
 }
 
 pub fn workflow() -> Value {

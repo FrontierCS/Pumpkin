@@ -11,6 +11,7 @@ doctest = false
 carrier.workspace = true
 expect-test.workspace = true
 gateway.workspace = true
+placement.workspace = true
 provider.workspace = true
 rustls.workspace = true
 schema.workspace = true

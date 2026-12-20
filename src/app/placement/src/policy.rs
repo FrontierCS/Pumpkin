@@ -20,13 +20,6 @@ pub struct CompanionLimit {
     pub explain: fn(Resources, usize) -> String,
 }
 
-impl CompanionLimit {
-    pub(crate) fn exceeded(self, resources: Resources, declared: usize) -> Option<usize> {
-        let held = (self.capacity)(resources);
-        (declared > held).then_some(held)
-    }
-}
-
 type AssetCheck = fn(&AssetPath) -> Result<(), String>;
 type ResourceCheck = fn(Resources, Option<&Gpu>) -> Result<(), &'static str>;
 
@@ -39,21 +32,6 @@ pub struct Policy {
     pub resources: Option<ResourceCheck>,
     pub companions: Option<CompanionLimit>,
     pub asset_path: Option<AssetCheck>,
-}
-
-impl Policy {
-    pub(crate) fn supports(
-        self,
-        resources: Resources,
-        gpu: Option<&Gpu>,
-        companions: usize,
-    ) -> bool {
-        self.resources
-            .is_none_or(|check| check(resources, gpu).is_ok())
-            && self
-                .companions
-                .is_none_or(|limit| limit.exceeded(resources, companions).is_none())
-    }
 }
 
 /// The host properties known before the provider measures its capacity. A host offers no GPU and

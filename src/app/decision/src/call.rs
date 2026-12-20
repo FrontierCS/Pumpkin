@@ -12,10 +12,10 @@ use schema::ir::{Name, OutputCall};
 use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
 
 use crate::ops::{Held, Working};
-use crate::{Action, Core, PayloadRef, WorkEnd};
+use crate::{Action, PayloadRef, Run, WorkEnd};
 
-impl Core<'_> {
-    pub(super) fn call(
+impl Run<'_> {
+    pub fn call(
         &mut self,
         working: &Working,
         function: &Name,

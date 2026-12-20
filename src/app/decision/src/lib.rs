@@ -1,16 +1,6 @@
-//! The driver's decision core: what a run does next, decided from what has happened.
-//!
-//! [`Core`] holds a run's state, does no I/O and reads no clock, so the same [`Event`]s give the
-//! same [`Action`]s; [`Core`] says how a runtime drives it.
-//!
-//! The core runs a workflow's two phases ([`schema::ir::Workflow`]). [`Action::Finish`] carries
-//! the run's [`Outcome`], or [`Action::Abandon`] ends it without one.
+//! The driver supplies events and elapsed time. The same sequence always produces the same
+//! actions, so a run's decisions can be replayed without a clock or I/O.
 
-// Without `std`, the core can name none of its files, network, processes, environment, threads
-// or clock; `alloc` gives it what else it uses, such as `Vec` and `String`. It still reaches the
-// I/O items that `schema` holds (`tree::Writer`, `frame` over `std::io`, `PathBuf` paths). No
-// clock from `core::arch` is reachable either, as `_rdtsc` takes `unsafe`, which the workspace
-// denies.
 #![no_std]
 
 extern crate alloc;
@@ -25,8 +15,10 @@ use core::time::Duration;
 use placement::Placed;
 use schema::ir::{AbsolutePath, ArgumentValue, Argv, Name, Sha256Digest};
 use schema::sandbox::ExitStatus;
-use schema::sandbox::op::{CommandEnd, OpReply, SessionOp, TransferEnd};
-use schema::workflow::{AgentId, ContainerId, JobFunctionId, SessionId, TargetId, Workflow};
+use schema::sandbox::op::{
+    CommandEnd, LeaseStatusReply, OpReply, Remaining, SessionOp, TransferEnd,
+};
+use schema::workflow::{AgentId, ContainerId, JobFunctionId, JobOf, SessionId, TargetId, Workflow};
 
 mod call;
 mod jobs;
@@ -372,17 +364,121 @@ fn deadlines(placed: &Placed) -> Deadlines {
     }
 }
 
-/// A run's decision core.
+/// Feed each event to [`Core::handle`] and perform the returned actions in order.
 ///
-/// A runtime drives it: [`Core::start`] begins the run, at time 0, and returns the first
-/// actions; the runtime then feeds each [`Event`] it observes to [`Core::handle`], with the time
-/// since the run started, and performs the actions it returns, in order; every op gets exactly
-/// one reply ([`Action::Reply`]). Time passes only as events say, so a runtime with nothing else
-/// to report sends [`Event::Tick`] when [`Core::tick_due`] says. An event that doesn't apply to
-/// the run's state changes nothing, and one older than an earlier event doesn't move the clock
-/// back.
+/// All times are relative to the start of the run. When there is no other event, send
+/// [`Event::Tick`] at [`Core::tick_due`] so deadlines still take effect.
 #[derive(Debug)]
-pub struct Core<'w> {
+pub struct Core<'w>(Run<'w>);
+
+impl<'w> Core<'w> {
+    /// Starts the run at time 0 and returns its first actions. Its hard end is [`Core::hard_end`].
+    pub fn start(placed: &'w Placed) -> (Self, Vec<Action>) {
+        let workflow = placed.workflow();
+        let deadlines = deadlines(placed);
+        let run = Run {
+            workflow,
+            now: Duration::ZERO,
+            teardown_due: deadlines.teardown_due,
+            final_start_due: deadlines.final_start_due,
+            hard_end: deadlines.hard_end,
+            phase: Phase::Work {
+                deadline: deadlines.work,
+            },
+            agents: workflow
+                .agents()
+                .map(|agent| (agent.id, AgentWork::default()))
+                .collect(),
+            shared: workflow
+                .work_targets()
+                .map(|id| (id, Availability::Available))
+                .collect(),
+            jobs: jobs::Jobs::default(),
+            leases: leases::Leases::default(),
+        };
+        (Self(run), vec![Action::StartAgents])
+    }
+
+    /// Deadlines take effect before the event at the same instant. A late report
+    /// retains its observation time but cannot move the clock back.
+    pub fn handle(&mut self, at: Duration, event: Event) -> Vec<Action> {
+        let run = &mut self.0;
+        run.now = run.now.max(at);
+        let mut actions = Vec::new();
+        if run.now >= run.hard_end {
+            run.abandon(&mut actions);
+        }
+        run.end_due_work(&mut actions);
+        run.expire_leases(&mut actions);
+        run.apply(at, event, &mut actions);
+        run.advance(&mut actions);
+        actions
+    }
+
+    /// Latest end of work sandbox collection, measured from the start of the run.
+    pub fn teardown_due(&self) -> Duration {
+        self.0.teardown_due
+    }
+
+    /// Latest start of the final body, measured from the start of the run.
+    pub fn final_start_due(&self) -> Duration {
+        self.0.final_start_due
+    }
+
+    /// The deadline for abandoning an unfinished run, including its final call.
+    pub fn hard_end(&self) -> Duration {
+        self.0.hard_end
+    }
+
+    pub fn tick_due(&self) -> Duration {
+        let phase = self
+            .0
+            .agents
+            .keys()
+            .map(|id| self.0.agent_due(*id))
+            .min()
+            .unwrap_or(self.0.hard_end);
+        self.0.leases_due().map_or(phase, |lease| phase.min(lease))
+    }
+
+    /// Whether `agent` has locked its output, even if it saved none, and even once it is torn down.
+    pub fn output_locked(&self, agent: AgentId) -> bool {
+        self.0
+            .agents
+            .get(&agent)
+            .is_some_and(|work| work.grace_end.is_some())
+    }
+
+    /// The common work deadline, or the hard end after the work phase.
+    pub fn phase_due(&self) -> Duration {
+        self.0.phase_due()
+    }
+
+    /// The earlier of this agent's grace and the common work deadline, or the hard end
+    /// once its work has ended.
+    pub fn agent_due(&self, agent: AgentId) -> Duration {
+        self.0.agent_due(agent)
+    }
+
+    /// Agents may still use their model during the grace period after finalizing.
+    /// A job may use it only while its body can issue operations.
+    pub fn model_requests_allowed(&self, caller: Caller, at: Duration) -> bool {
+        match caller {
+            // A harness asks its model after each command, the finalize's too, and fails its turn
+            // if refused; the locked output keeps any answer off the result.
+            Caller::Agent(agent) => self.0.work_due(agent).is_some_and(|(end, _)| at < end),
+            Caller::Job(job) => self.0.job_working_at(job, at),
+        }
+    }
+
+    /// The recorded state of an admitted lease, available only to its holder.
+    pub fn held_lease(&self, holder: Caller, lease: LeaseId) -> Option<LeaseStatusReply> {
+        self.0.held_lease(holder, lease)
+    }
+}
+
+#[derive(Debug)]
+struct Run<'w> {
     workflow: &'w Workflow,
     /// The latest time an event was observed, since the run started.
     now: Duration,
@@ -411,53 +507,7 @@ enum Phase {
     Abandoned,
 }
 
-impl<'w> Core<'w> {
-    /// Starts the run at time 0 and returns its first actions. Its hard end is [`Core::hard_end`].
-    pub fn start(placed: &'w Placed) -> (Self, Vec<Action>) {
-        let workflow = placed.workflow();
-        let deadlines = deadlines(placed);
-        let core = Self {
-            workflow,
-            now: Duration::ZERO,
-            teardown_due: deadlines.teardown_due,
-            final_start_due: deadlines.final_start_due,
-            hard_end: deadlines.hard_end,
-            phase: Phase::Work {
-                deadline: deadlines.work,
-            },
-            agents: workflow
-                .agents()
-                .map(|agent| (agent.id, AgentWork::default()))
-                .collect(),
-            shared: workflow
-                .work_targets()
-                .map(|id| (id, Availability::Available))
-                .collect(),
-            jobs: jobs::Jobs::default(),
-            leases: leases::Leases::default(),
-        };
-        (core, vec![Action::StartAgents])
-    }
-
-    /// Takes in `event`, observed `at` after the run started, and returns the actions it calls
-    /// for, in the order to perform them.
-    ///
-    /// The time acts before the event: an `at` that reaches the hard end, an agent's work end,
-    /// or a lease's end abandons the run, ends that agent's work or closes the lease first.
-    /// A report that a job's body has ended, or that the job has, closes the leases it holds.
-    pub fn handle(&mut self, at: Duration, event: Event) -> Vec<Action> {
-        self.now = self.now.max(at);
-        let mut actions = Vec::new();
-        if self.now >= self.hard_end {
-            self.abandon(&mut actions);
-        }
-        self.end_due_work(&mut actions);
-        self.expire_leases(&mut actions);
-        self.apply(at, event, &mut actions);
-        self.advance(&mut actions);
-        actions
-    }
-
+impl Run<'_> {
     fn apply(&mut self, at: Duration, event: Event, actions: &mut Vec<Action>) {
         match event {
             Event::Tick => {}
@@ -535,69 +585,24 @@ impl<'w> Core<'w> {
         }
     }
 
-    /// Latest end of work sandbox collection, measured from the start of the run.
-    pub fn teardown_due(&self) -> Duration {
-        self.teardown_due
-    }
-
-    /// Latest start of the final body, measured from the start of the run.
-    pub fn final_start_due(&self) -> Duration {
-        self.final_start_due
-    }
-
-    /// When to abandon the run, measured from its start: the longest startup of an agent or a
-    /// work target, the work duration, the longest finalize grace and one more such startup for
-    /// collecting, plus the final target's startup and timeout.
-    pub fn hard_end(&self) -> Duration {
-        self.hard_end
-    }
-
-    /// When the core next acts without another event, as a time since the run started: at the
-    /// end of a lease ([`Core::handle`]) or an agent's work ([`Core::agent_due`]), whichever comes
-    /// first. The runtime sends [`Event::Tick`] once that time has come.
-    pub fn tick_due(&self) -> Duration {
-        let phase = self
-            .agents
-            .keys()
-            .map(|id| self.agent_due(*id))
-            .min()
-            .unwrap_or(self.hard_end);
-        self.leases_due().map_or(phase, |lease| phase.min(lease))
-    }
-
-    /// Whether `agent` has locked its output, even if it saved none, and even once it is torn down.
-    pub fn output_locked(&self, agent: AgentId) -> bool {
-        self.agents
-            .get(&agent)
-            .is_some_and(|work| work.grace_end.is_some())
-    }
-
-    /// The common work deadline, or the hard end after the work phase.
-    pub fn phase_due(&self) -> Duration {
+    fn phase_due(&self) -> Duration {
         match self.phase {
             Phase::Work { deadline } => deadline,
             Phase::Final { .. } | Phase::Finished | Phase::Abandoned => self.hard_end,
         }
     }
 
-    /// The earlier of this agent's grace and the common work deadline, or the hard end
-    /// once its work has ended.
-    pub fn agent_due(&self, agent: AgentId) -> Duration {
+    fn agent_due(&self, agent: AgentId) -> Duration {
         self.work_due(agent).map_or(self.hard_end, |(end, _)| end)
     }
 
-    /// Whether `caller`'s model requests are allowed at `at`, a time since the run started: the
-    /// agent's until that agent's work ends, the grace after a finalize included
-    /// ([`finalize_grace_seconds`](schema::ir::AgentRuntime::finalize_grace_seconds)); a call's
-    /// from its body's start until it ends, is stopped, or its timeout passes, in whichever phase.
-    /// Once they aren't, the runtime refuses each that it takes, and ends those in flight.
-    pub fn model_requests_allowed(&self, caller: Caller, at: Duration) -> bool {
-        match caller {
-            // A harness asks its model after each command, the finalize's too, and fails its turn
-            // if refused; the locked output keeps any answer off the result.
-            Caller::Agent(agent) => self.work_due(agent).is_some_and(|(end, _)| at < end),
-            // A call's route is open while it may make ops, which its timeout bounds.
-            Caller::Job(_) => self.working(caller).is_ok_and(|working| at < working.end()),
+    fn remaining(&self, id: JobFunctionId) -> Remaining {
+        let function = self.workflow.job_function(id);
+        let usage = self.jobs.usage(JobOf::Function(id));
+        Remaining {
+            calls: (function.calls).map(|calls| calls.get().saturating_sub(usage.calls)),
+            seconds: (function.cumulative())
+                .map(|total| total.saturating_sub(usage.used).as_secs()),
         }
     }
 

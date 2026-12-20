@@ -63,7 +63,7 @@ fn placed(edit: impl FnOnce(&mut Value)) -> placement::Placed {
     let (placed, _) = placement::place(
         Workflow::parse(&ir).unwrap(),
         offered,
-        placement::Offer::declared,
+        test_support::declared,
     )
     .unwrap();
     placed

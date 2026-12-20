@@ -1,25 +1,5 @@
-//! Authorizing ops, and the replies to them.
-//!
-//! The core authorizes every op from the raw request ([`Request`]), and refuses it, with a
-//! reason that says what to do instead, if it fails any of these:
-//!
-//! - Agents can issue ops until they lock their outputs or their work ends. A job
-//!   can issue ops only while its body drives its target.
-//! - The caller holds the grant. Its arguments match the grant and the payload fits the job
-//!   or final call. Finishing without changing the output takes no payload.
-//! - A job function has calls left, none of its calls queued, running or not yet torn down, and
-//!   call time left. A refused call is not charged.
-//! - A session has fewer leases open than its `instances`, and time left, for its caller, and a
-//!   lease asks to last at most its `instance_seconds`; a lease runs a command or a transfer once
-//!   ready, one at a time, while its session has commands left, a command with a timeout, if
-//!   given, of at most what the lease, and its holder's work, have left.
-//! - A command or a transfer names a container that the lease's runner holds.
-//! - A status names one of the caller's jobs, and a session's function one of the caller's leases
-//!   of that session.
-//!
-//! A refused op changes nothing. An op that passes changes the core's state, and the [`Action`]s
-//! it calls for follow its reply. Each reply gives the time left: the agent's until its deadline,
-//! a call's until its timeout or, for a job function's, its holder's work end, if that is sooner.
+//! Check the entire request before changing the run. A refusal must leave the caller's
+//! budget, output and grants intact. The reply precedes any actions the request triggers.
 
 use alloc::borrow::ToOwned;
 use alloc::format;
@@ -30,18 +10,21 @@ use core::time::Duration;
 
 use schema::ir::{Argv, Container, Name, OutputMode};
 use schema::sandbox::op::{
-    CommandStatus, JobState, Last, LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply,
-    OpReply, OpsReply, REASON_BYTES, SessionOp, StatusReply, TransferEnd, TransferStatus,
+    self, CommandStatus, FailureCode, JobState, Last, LeaseRemaining, LeaseReply, LeaseState,
+    LeaseStatusReply, OpReply, OpsReply, REASON_BYTES, SessionOp, StatusReply, TransferEnd,
+    TransferStatus,
 };
 use schema::workflow::{AgentId, ContainerId, JobFunctionId, JobOf, RoleId, SessionId};
 
 use super::jobs::{Job, State};
 use super::leases::{self, Work};
-use super::{Action, Caller, Core, Direction, JobId, LeaseId, OpId, Phase, Request};
+use super::{
+    Action, CallResult, Caller, Direction, Failure, JobId, LeaseId, OpId, Phase, Request, Run,
+};
 
 /// A caller whose ops the run takes now, with the role whose grants it holds, and when its work
 /// ends, unless it ends it first, as a time since the run started.
-pub(super) enum Working {
+pub enum Working {
     /// The agent during its work, before the finalize grace.
     Agent { id: AgentId, deadline: Duration },
     /// A call, while its body runs, until `end`: its timeout, or, for a job function's call, its
@@ -68,7 +51,7 @@ impl Working {
         }
     }
 
-    pub(super) fn end(&self) -> Duration {
+    pub fn end(&self) -> Duration {
         match self {
             Self::Agent { deadline, .. } => *deadline,
             Self::Job { end, .. } => *end,
@@ -76,7 +59,7 @@ impl Working {
     }
 }
 
-pub(super) enum Held {
+pub enum Held {
     Job(JobFunctionId),
     Session(SessionId),
     Output(AgentId, OutputMode),
@@ -90,14 +73,38 @@ struct Idle {
     end: Duration,
 }
 
-impl Core<'_> {
-    pub(super) fn op(
-        &mut self,
-        op: OpId,
-        caller: Caller,
-        request: Request,
-        actions: &mut Vec<Action>,
-    ) {
+impl Failure {
+    // Keep the detailed failure in the run record. The caller only learns its category.
+    fn reply(&self) -> op::Failure {
+        let (code, message) = match self {
+            Self::Timeout => (FailureCode::CallTimeout, "the call ran past its timeout"),
+            Self::Error(_) => (
+                FailureCode::CallError,
+                "the call's body failed: the run's record says why",
+            ),
+        };
+        op::Failure {
+            code,
+            message: message.to_owned(),
+        }
+    }
+}
+
+impl CallResult {
+    fn job_state(&self, model_requests_over_budget: Option<NonZeroU64>) -> JobState {
+        let fields = self
+            .values()
+            .iter()
+            .map(|(name, value)| (name.as_str().to_owned(), value.clone()));
+        JobState::Completed {
+            returned: fields.collect(),
+            model_requests_over_budget,
+        }
+    }
+}
+
+impl Run<'_> {
+    pub fn op(&mut self, op: OpId, caller: Caller, request: Request, actions: &mut Vec<Action>) {
         let mut then = Vec::new();
         let reply =
             (self.working(caller)).and_then(|working| self.take(&working, request, &mut then));
@@ -106,9 +113,14 @@ impl Core<'_> {
         actions.append(&mut then);
     }
 
+    pub fn job_working_at(&self, job: JobId, at: Duration) -> bool {
+        self.working(Caller::Job(job))
+            .is_ok_and(|working| at < working.end())
+    }
+
     /// `caller`, if it works: the agent in the work phase, a call while it runs. Else
     /// why the run takes no more ops of `caller`'s.
-    pub(super) fn working(&self, caller: Caller) -> Result<Working, String> {
+    fn working(&self, caller: Caller) -> Result<Working, String> {
         match (&self.phase, caller) {
             (Phase::Abandoned, _) => {
                 Err("the run has passed its hard end: make no more ops".to_owned())
@@ -278,11 +290,11 @@ impl Core<'_> {
 
     /// The time from now until `end`, as a reply gives the time left: in whole seconds rounded
     /// down, and 0 once it has passed.
-    pub(super) fn seconds_left(&self, end: Duration) -> u64 {
+    pub fn seconds_left(&self, end: Duration) -> u64 {
         end.saturating_sub(self.now).as_secs()
     }
 
-    pub(super) fn held(&self, working: &Working, name: &Name) -> Result<Held, String> {
+    pub fn held(&self, working: &Working, name: &Name) -> Result<Held, String> {
         let role = working.role();
         let job = (self.workflow.job_functions_of(role))
             .find(|(_, function)| function.name == *name)
@@ -556,7 +568,6 @@ impl Core<'_> {
         }
     }
 
-    /// The recorded state of an admitted lease, available only to its holder.
     pub fn held_lease(&self, holder: Caller, lease: LeaseId) -> Option<LeaseStatusReply> {
         let id = self.leases.find(lease.0)?;
         (self.leases[id].holder == holder).then(|| self.lease_status(id))
@@ -641,7 +652,7 @@ impl Core<'_> {
 }
 
 impl Held {
-    pub(super) fn misnamed(&self, name: &Name, kind: &str) -> String {
+    pub fn misnamed(&self, name: &Name, kind: &str) -> String {
         let (is, instead) = match self {
             Self::Job(..) => ("a job function", "call it".to_owned()),
             Self::Output(..) => ("an output grant", "call it".to_owned()),

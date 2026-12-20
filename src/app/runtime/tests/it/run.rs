@@ -124,7 +124,7 @@ pub(crate) fn placed(ir: &ir::Workflow, ready: &Ready) -> Result<Placed, String>
     let offered = BTreeMap::from([(Name::try_from(PROVIDER.to_owned()).unwrap(), ready)]);
     let workflow = Workflow::parse(ir).map_err(|errors| errors.to_string())?;
     let placed = placement::place(workflow, offered, |ready| {
-        placement::Offer::declared(&ready.classes)
+        test_support::declared(&ready.classes)
     });
     let (placed, _) = placed.map_err(|errors| errors.to_string())?;
     Ok(placed)

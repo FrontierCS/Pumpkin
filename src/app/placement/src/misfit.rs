@@ -10,7 +10,7 @@ use schema::workflow::{MemoryBytes, Needs, Resources, Sandbox};
 use crate::{Classes, Facts, Policy, Rejected};
 
 /// What a class offers in place of what the role needs.
-pub(super) enum Need<'a> {
+pub enum Need<'a> {
     Cpu(NonZeroU64),
     Memory(NonZeroU64),
     Limits(&'static str),
@@ -19,7 +19,7 @@ pub(super) enum Need<'a> {
     CpuModel(Option<&'a CpuModel>),
 }
 
-pub(super) fn unmet<'a>(needs: &Needs, facts: Facts<'a>, policy: Policy) -> Vec<Need<'a>> {
+pub fn unmet<'a>(needs: &Needs, facts: Facts<'a>, policy: Policy) -> Vec<Need<'a>> {
     let (measured, gpu, cpu_model) = match facts {
         Facts::Declared(offers) => (Some(offers), offers.gpu.as_ref(), offers.cpu_model.as_ref()),
         Facts::Unmeasured(_) => (None, None, None),
@@ -53,7 +53,7 @@ pub(super) fn unmet<'a>(needs: &Needs, facts: Facts<'a>, policy: Policy) -> Vec<
 }
 
 impl Need<'_> {
-    pub(super) fn offered(&self, needs: &Needs) -> String {
+    pub fn offered(&self, needs: &Needs) -> String {
         match self {
             Self::Cpu(cpu) => cpus(*cpu),
             Self::Memory(bytes) => words::exact_size(bytes.get()),
@@ -75,11 +75,7 @@ impl Need<'_> {
     }
 }
 
-pub(super) fn changes(
-    sandbox: &Sandbox,
-    companions: usize,
-    rejected: &[Rejected<'_>],
-) -> Vec<String> {
+pub fn changes(sandbox: &Sandbox, companions: usize, rejected: &[Rejected<'_>]) -> Vec<String> {
     let mut changes = Vec::new();
     // For each set of fields to lower, keep the most CPU, then the most memory.
     let mut reductions = BTreeMap::new();
@@ -176,7 +172,7 @@ fn reduction(
     Some((adjusted, fields.join(" and ")))
 }
 
-pub(super) fn stated(needs: &Needs) -> String {
+pub fn stated(needs: &Needs) -> String {
     let Needs {
         cpu_millis,
         memory_bytes,
@@ -193,7 +189,7 @@ pub(super) fn stated(needs: &Needs) -> String {
     stated.join(", ")
 }
 
-pub(super) fn wanted(needs: &Needs) -> String {
+pub fn wanted(needs: &Needs) -> String {
     let Needs {
         cpu_millis,
         memory_bytes,
