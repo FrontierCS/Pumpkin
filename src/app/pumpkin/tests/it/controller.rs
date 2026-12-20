@@ -853,7 +853,7 @@ fn target_refusals() {
             pumpkin: ../both.toml: it names `[controllers]` beside `[providers]`: a machine's runs go either to its controllers or to its own providers, so keep `[controllers]`, beside `[upstreams]`, or remove it
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../misnamed.toml
             exit status: Some(1)
-            pumpkin: ../misnamed.toml: no table of a configuration takes `controllers.alice.modal.classes.a100.usd_per_hr`: remove it, as `pumpkin help config` says what each table takes
+            pumpkin: ../misnamed.toml: no table of a configuration takes `controllers.alice.modal.classes.a100.usd_per_hr`: remove it, as docs/configuration.md says what each table takes
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../single.toml
             exit status: Some(1)
             pumpkin: ../single.toml: a configuration names each controller in `[controllers.<name>]`, not `[controller]`: rename `[controller]` to `[controllers.alice]`, `[controller.modal]` to `[controllers.alice.modal]` and so on, and remove `name`

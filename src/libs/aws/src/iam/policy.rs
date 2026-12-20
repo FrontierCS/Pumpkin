@@ -10,12 +10,10 @@ use super::{
     ACCOUNT, Allow, Condition, Key, List, PARTITION, Part, Placeholder, REGION, Resource, Values,
 };
 
-/// A placeholder of a policy, as [`placeholders`] gives it. It says what it stands for, and
-/// whether for a list.
+/// A placeholder of a policy, as [`placeholders`] gives it: whether it stands for a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fill {
-    pub about: &'static str,
-    pub list: bool,
+struct Fill {
+    list: bool,
 }
 
 /// The policy that allows each statement of `allows`, as IAM's JSON, with each placeholder as
@@ -76,11 +74,11 @@ pub fn policy(allows: &[&'static Allow]) -> String {
 ///
 /// # Panics
 ///
-/// If two placeholders of the same name differ, in what they stand for or in whether for a list.
-pub fn placeholders(allows: &[&Allow]) -> BTreeMap<&'static str, Fill> {
+/// If two placeholders of the same name differ in whether they stand for a list.
+fn placeholders(allows: &[&Allow]) -> BTreeMap<&'static str, Fill> {
     let mut found = BTreeMap::new();
-    let mut fill = |name: &'static str, about: &'static str, list: bool| {
-        let fill = Fill { about, list };
+    let mut fill = |name: &'static str, list: bool| {
+        let fill = Fill { list };
         let held = *found.entry(name).or_insert(fill);
         assert!(
             held == fill,
@@ -92,14 +90,14 @@ pub fn placeholders(allows: &[&Allow]) -> BTreeMap<&'static str, Fill> {
             match resource {
                 Resource::Any => {}
                 Resource::Arn(placeholder) => {
-                    fill(placeholder.name, placeholder.about, false);
+                    fill(placeholder.name, false);
                 }
                 Resource::In(_, path) => {
                     for placeholder in [&PARTITION, &REGION, &ACCOUNT]
                         .into_iter()
                         .chain(filled(path))
                     {
-                        fill(placeholder.name, placeholder.about, false);
+                        fill(placeholder.name, false);
                     }
                 }
             }
@@ -108,11 +106,11 @@ pub fn placeholders(allows: &[&Allow]) -> BTreeMap<&'static str, Fill> {
             match &condition.values {
                 Values::Are(values) => {
                     for placeholder in filled(values) {
-                        fill(placeholder.name, placeholder.about, false);
+                        fill(placeholder.name, false);
                     }
                 }
                 Values::Listed(List(placeholder)) => {
-                    fill(placeholder.name, placeholder.about, true);
+                    fill(placeholder.name, true);
                 }
             }
         }

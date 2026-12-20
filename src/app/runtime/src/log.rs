@@ -2,20 +2,7 @@
 //! leaves a command's output, an op's payload, a model exchange's bodies and the outcome to the
 //! record's other files.
 //!
-//! The log is one JSON object a line, appended as the run goes and never changed; a line counts
-//! once its newline is there. A line has `seq`, its number from 0, and `at_ns`, when it was
-//! written, which never decreases; and then either `note`, a sentence for the operator, or `event`,
-//! an object whose `kind` names it, with `observed_ns`, when it happened, and `actions`, what the
-//! runtime did about it, in order. A thread that observed an event hands it over to be written, so
-//! its `observed_ns` may be before an earlier line's `at_ns`. An event that the runtime tells and
-//! the core never decided, such as a sandbox's create or delete, has no actions. It has an
-//! `observed_ns` only if the runtime timed it. The first line is `run_started`, observed at 0.
-//!
-//! Every `..._ns` is a string of decimal digits, a count of nanoseconds. Most are times since the
-//! run started. Durations are `timeout_ns`, and a phase's or an `asset_published`'s `took_ns`. The
-//! `unix_ns` of `run_started` is a time since the Unix epoch, by the driving machine's clock.
-//! `u64::MAX` stands for anything longer. Grants appear by name, jobs, ops and leases by number,
-//! payloads by size and digest, and a `caller` or `holder` as `agent-<role index>` or `job-<n>`.
+//! docs/record.md gives its format.
 //!
 //! The runtime writes a line before acting on it, including delivering a runner receipt to a body.
 //! It doesn't sync the log, which a reap doesn't read: a crash of the machine may cut a lost run's
@@ -518,11 +505,11 @@ pub(super) enum Entry {
     /// name in the run, and each GPU's model as `nvidia-smi` names it. A sandbox whose `sandboxd`
     /// saw none, or couldn't tell, has none.
     Gpus(Name, Vec<GpuModel>),
-    /// A sandbox's delete, which ended it, as `sandbox_deleted`: its name in the run, `agent`,
-    /// `job-<n>` or `lease-<n>`, or null for one that no start of the run recorded, which the run's
-    /// end found left; and its provider and id. Every sandbox's end is one, on every path, a stop
-    /// short of the core's end included, after which the log keeps the notes and deletes of the
-    /// run's children, but no event of theirs.
+    /// A sandbox's delete, which ended it, as `sandbox_deleted`: its name in the run, `agent-<n>`,
+    /// `shared-<n>`, `job-<n>` or `lease-<n>`, or null for one that no start of the run recorded,
+    /// which the run's end found left; and its provider and id. Every sandbox's end is one, on
+    /// every path, a stop short of the core's end included, after which the log keeps the notes and
+    /// deletes of the run's children, but no event of theirs.
     Deleted(Deleted),
     /// What a job function's body asked of its call's target, job `job`'s, at a time.
     Target(JobId, Targeted, Duration),

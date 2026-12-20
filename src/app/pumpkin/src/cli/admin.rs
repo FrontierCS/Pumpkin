@@ -16,14 +16,20 @@ use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Arg, CommandFactory as _, FromArgMatches as _, Parser};
 use controller_host::host::{Kind, Target};
 
-use super::notes::ADMIN;
-use super::{Command, Program, Refusal, first_word, flagged, noted, printed};
+use super::{Command, Program, Refusal, docs, duration, first_word, flagged, help_of, printed};
+
+const ADMIN_PAGE: &str = "controller.md";
+
+const OWN_PAGE: &str = "controller.md#the-controllers-own-commands";
+
+fn idle_about() -> String {
+    let idle = duration(aws_host::IDLE);
+    format!("Stop the controller once it has been idle for {idle}")
+}
 
 pub(crate) const NAME: &str = install::File::PumpkinAdmin.name();
 
 /// Administer a Pumpkin controller.
-///
-/// Host commands run as root on the controller; deployment checks and policy output run anywhere.
 #[derive(Parser)]
 #[command(
     name = NAME,
@@ -31,34 +37,23 @@ pub(crate) const NAME: &str = install::File::PumpkinAdmin.name();
     disable_help_subcommand = true,
     disable_version_flag = true,
     subcommand_value_name = "command",
-    subcommand_help_heading = "Commands"
+    subcommand_help_heading = "Commands",
+    after_help = docs(ADMIN_PAGE)
 )]
 enum Parsed {
     /// Install the controller host's software, as root.
-    ///
-    /// `install` converges the `pumpkin` user, this `pumpkin-admin`, /etc/pumpkin/controller.toml,
-    /// the controller's systemd units, and sshd's member-only configuration.
-    ///
-    /// It copies the members' keys first, and changes nothing else if the copy fails. On `ec2`, it
-    /// needs AWS CLI v2 to read SSM. It writes a file only where it differs, reloads only what
-    /// changed, and says each change, so a second run says nothing.
+    #[command(after_help = docs("controller.md#installing"))]
     Install {
-        /// What the controller runs on.
+        /// What the controller runs on, `ec2` with AWS CLI v2.
         #[arg(value_name = "target")]
-        #[arg(value_parser = Named::new(Kind::ALL, Kind::name, Kind::about))]
+        #[arg(value_parser = Named::new(Kind::ALL, Kind::name))]
         target: Kind,
-        /// Where the controller's settings are: on `ec2`, the ARN of their SSM parameter; on
-        /// `containerd`, the absolute path of their file. The host file names it.
+        /// The settings' SSM parameter ARN, or absolute file path on `containerd`.
         #[arg(long, value_name = "settings")]
         settings: String,
     },
     /// Check the controller's deployment, with read-only calls on AWS.
-    ///
-    /// `check` reads the settings that the ARN names, what they name, and the controller's
-    /// instance. It asks IAM's policy simulator about the policy of each role that `pumpkin-admin
-    /// policy` prints. It runs every check, and says each problem on a line of its own: the
-    /// resource, what is wrong, and what to fix. It says nothing if there is none. It starts
-    /// nothing, so it leaves unchecked what only a running controller shows, and says so.
+    #[command(after_help = docs("controller.md#checking-a-deployment"))]
     Check {
         /// The ARN of the SSM parameter of the controller's settings.
         #[arg(long, value_name = "arn")]
@@ -66,43 +61,42 @@ enum Parsed {
         settings: ParameterArn,
     },
     /// Print the IAM policy of a principal of the controller's deployment.
-    ///
-    /// `policy` prints the policy as IAM's JSON. It holds each statement that this build's calls
-    /// on AWS need as that principal, and nothing else. A value that only the deployment knows,
-    /// such as its account, is a placeholder that Terraform's `templatefile` fills.
-    #[command(after_help = iam::placeholders())]
+    #[command(after_help = docs("controller.md#policies"))]
     Policy {
         /// The principal whose policy to print.
         #[arg(value_name = "principal")]
-        #[arg(value_parser = Named::new(Principal::ALL, Principal::name, Principal::about))]
+        #[arg(value_parser = Named::new(Principal::ALL, Principal::name))]
         principal: Principal,
     },
-    /// Stop the controller once it has been idle for 30 minutes.
+    #[command(about = idle_about(), after_help = docs(OWN_PAGE))]
     Idle,
-    /// Copy the members' keys, which sshd admits, from SSM.
+    /// Copy the members' keys, which sshd admits, from the settings' list.
+    #[command(after_help = docs(OWN_PAGE))]
     Members,
-    /// Sync the controller's release from the pin in its settings.
+    /// Sync the controller's release from the pin in its settings, as root.
+    #[command(after_help = docs(OWN_PAGE))]
     Release,
-    /// List active jobs on the controller, or wait until none remain.
-    ///
-    /// `active` reads the controller user's active job units and runtime directories, printing
-    /// each job's id, member, state, release and envelope. It prints nothing and exits 0 when no
-    /// jobs are active. With `--wait`, it polls until all active jobs end.
+    /// List active jobs, printing nothing when none, or wait until none remain, as root.
+    #[command(after_help = docs(OWN_PAGE))]
     Active {
-        /// Poll until no active jobs remain. Ctrl-C detaches without stopping any job.
+        /// Wait until no active jobs remain; Ctrl-C stops the wait, not the jobs.
         #[arg(long)]
         wait: bool,
     },
-    /// Check a directory of the members' keys, as a team's repository keeps them.
-    ///
-    /// `check-members` reads each `<member>.pub` file in the directory. Each of its lines is one
-    /// of the member's keys, as the member's ~/.config/pumpkin/ssh/key.pub holds it. Blank lines
-    /// are skipped. It refuses a name or a key that the controller refuses, and says where it is.
-    #[command(name = "check-members")]
+    /// Check a directory of the members' keys, as a team's repository keeps them, saying where each
+    /// refused name or key is.
+    #[command(name = "check-members", after_help = docs("controller.md#installing"))]
     CheckMembers {
-        /// The directory of the members' files.
+        /// A directory of `<member>.pub` files, a key a line, as key.pub holds it, blanks skipped.
         #[arg(value_name = "dir")]
         dir: PathBuf,
+    },
+    /// Print the help of a command.
+    #[command(after_help = docs(ADMIN_PAGE))]
+    Help {
+        /// The command whose help to print.
+        #[arg(value_name = "command")]
+        command: Option<String>,
     },
 }
 
@@ -114,8 +108,8 @@ struct Named<T: 'static> {
 }
 
 impl<T: Copy> Named<T> {
-    fn new(all: &'static [T], name: fn(T) -> &'static str, about: fn(T) -> &'static str) -> Self {
-        let named = (all.iter()).map(|value| PossibleValue::new(name(*value)).help(about(*value)));
+    fn new(all: &'static [T], name: fn(T) -> &'static str) -> Self {
+        let named = (all.iter()).map(|value| PossibleValue::new(name(*value)));
         Self {
             all,
             name,
@@ -150,7 +144,7 @@ impl<T: Copy + Send + Sync + 'static> TypedValueParser for Named<T> {
 }
 
 pub(super) fn command() -> clap::Command {
-    noted(flagged(Parsed::command()), ADMIN)
+    flagged(Parsed::command())
 }
 
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusal> {
@@ -187,5 +181,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         Parsed::Release => Command::Release,
         Parsed::Active { wait } => Command::Active { wait },
         Parsed::CheckMembers { dir } => Command::CheckMembers(dir),
+        Parsed::Help { command } => {
+            return help_of(&mut cli, Program::Admin, command.as_deref()).map_err(refusal);
+        }
     })
 }

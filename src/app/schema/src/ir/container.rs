@@ -10,9 +10,9 @@ use super::values::checked_string;
 checked_string!(
     /// The name of a runner's companion, and its host name within the sandbox.
     ///
-    /// It is a DNS label of 1 to 63 characters from a-z, 0-9 and `-`. It starts with a letter and
-    /// ends with a letter or a digit. It is neither `main`, the name of the runner's own
-    /// container, nor `localhost`.
+    /// It is a DNS label of at most [`MAX_LABEL_BYTES`] characters of a-z, 0-9 and `-`, which
+    /// starts with a letter and ends with a letter or a digit. It is neither `main`, the name of
+    /// the runner's own container, nor `localhost`.
     CompanionName,
     check_companion_name
 );
@@ -21,7 +21,7 @@ const MAIN: &str = "main";
 
 /// The most bytes of a DNS label
 /// ([RFC 1035](https://www.rfc-editor.org/rfc/rfc1035.html#section-2.3.4)).
-pub(crate) const MAX_LABEL_BYTES: usize = 63;
+pub const MAX_LABEL_BYTES: usize = 63;
 
 /// One of a sandbox's containers: `main`, or one of a runner's companions.
 ///

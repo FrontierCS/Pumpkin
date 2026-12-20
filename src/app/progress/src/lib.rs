@@ -40,8 +40,8 @@ use clip::Clip;
 pub use clip::clipped;
 pub use cost::Summary as CostSummary;
 use cost::usd;
+pub use lines::{ENDED_SHOWN, bound, time};
 use lines::{Layout, Scope, json, lines};
-pub use lines::{bound, time};
 pub use model::median;
 use model::model;
 use row::Spent;
@@ -49,7 +49,7 @@ pub use row::{Returned, Row, Step, Tokens};
 
 /// How long after a run ended `ls` lists it without a prefix that names it: what is live, and
 /// how the runs of the last day ended, are what a person asks it for.
-const LISTED_FOR: Duration = Duration::from_hours(24);
+pub const LISTED_FOR: Duration = Duration::from_hours(24);
 
 /// The machine's clock now, or the epoch if it reads before that: the time of the rows that `ls`
 /// and the view list. The runtime and the providers take time from their own clocks.

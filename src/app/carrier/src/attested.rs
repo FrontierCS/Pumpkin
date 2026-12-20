@@ -32,13 +32,11 @@ const MAX_PRESENTATIONS: usize = 100;
 // registrations that await one: checks that refuse alike give one reason, so a few show why.
 const MAX_REASONS: usize = 4;
 
-/// The TCP address of a run's [`Listener`], which it binds and its sandboxes dial.
+/// An IP address and a port, `ip:port`, which a run's gateway binds and its sandboxes dial.
 ///
-/// It is any address but an unspecified one, such as `0.0.0.0`, or `[::ffff:0.0.0.0]`, its
-/// IPv4-mapped form, which a listener binds but no sandbox can dial. The port is the one that the
-/// network admits sandboxes on, or 0, for one that the kernel picks as the listener binds, which
-/// the listener's dials then name: 0 suits the loopback, or a network that admits the kernel's
-/// ephemeral range.
+/// It is any address but an unspecified one, such as `0.0.0.0`, or its IPv4-mapped form, which a
+/// listener binds but no sandbox can dial. Port 0 has the kernel pick one as the gateway binds,
+/// which suits the loopback, or a network that admits the kernel's ephemeral range.
 #[derive(Clone, Copy, Debug)]
 pub struct GatewayAddress(SocketAddr);
 

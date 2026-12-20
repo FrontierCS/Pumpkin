@@ -45,8 +45,8 @@ impl Host {
     }
 }
 
-/// An OCI registry authority (`host` or `host:port`), with no scheme or path. Hostnames are
-/// lowercase and IPv6 literals are canonicalized.
+/// An OCI registry's `host` or `host:port`, with no scheme or path, such as `ghcr.io` or an ECR
+/// endpoint. Hostnames are lowercase and IPv6 literals are canonicalized.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RegistryAddress {
@@ -203,7 +203,7 @@ fn valid_dns_host(host: &str) -> bool {
     })
 }
 
-/// An OCI repository name, such as `pumpkin/roles`.
+/// An OCI repository name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RepositoryName(String);
@@ -249,8 +249,8 @@ impl TryFrom<String> for RepositoryName {
     }
 }
 
-/// The suffix of a Docker credential helper (`docker-credential-<name>`), such as `ecr-login` or
-/// `gcr`.
+/// The suffix of a Docker credential helper, `docker-credential-<name>` on `PATH`, such as
+/// `ecr-login` or `gcr`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct CredentialHelper(String);
@@ -386,13 +386,14 @@ impl fmt::Display for ManifestRef<'_> {
     }
 }
 
-/// Configuration of a named OCI registry (`[registries.<name>]`).
 // Without `deny_unknown_fields`, so a controller's settings may add keys in a later minor envelope.
 #[derive(Clone, Debug, Deserialize)]
 pub struct RegistryConfig {
+    /// Where its images are pushed and pulled.
     pub address: RegistryAddress,
+    /// The credential helper that gives its logins.
     pub credential_helper: Option<CredentialHelper>,
-    /// Optional repository for shared build-context images under `[buildkit]`.
+    /// A repository for shared build-context images.
     pub cache: Option<RepositoryName>,
 }
 

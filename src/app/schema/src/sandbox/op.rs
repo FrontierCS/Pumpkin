@@ -1,28 +1,4 @@
 //! Ops: the calls a caller in a sandbox makes to the session's owner, and the owner's replies.
-//!
-//! A caller makes an op with `sandboxctl`, which prints the reply's JSON form on one line, which
-//! this module is the reference for; `sandboxctl --help` gives the commands' arguments.
-//!
-//! | Command | Call | Reply |
-//! | --- | --- | --- |
-//! | `sandboxctl ops [--text]` | [`OpCall::Ops`] | [`OpsReply`] |
-//! | `sandboxctl call <function> <file>` | [`OpCall::Call`] | [`CallReply`] |
-//! | `sandboxctl call <function> <file> --wait <seconds>` | [`OpCall::Call`], [`OpCall::Status`] | [`OutputReply`] or [`StatusReply`] |
-//! | `sandboxctl status <job>` | [`OpCall::Status`] | [`StatusReply`] |
-//! | `sandboxctl call <session>.open [--seconds <n>]` | [`SessionOp::Open`] | [`LeaseReply`] |
-//! | `sandboxctl call <session>.run <lease> [--container <name>] [--timeout <s>] -- <argv>…` | [`SessionOp::Run`] | [`LeaseReply`] |
-//! | `sandboxctl call <session>.put <lease> <tree> <to> [--container <name>] [--replace]` | [`SessionOp::Put`] | [`LeaseReply`] |
-//! | `sandboxctl call <session>.get <lease> <from> <to> [--container <name>]` | [`SessionOp::Get`] | [`LeaseReply`] |
-//! | `sandboxctl call <session>.status <lease>` | [`SessionOp::Status`] | [`LeaseStatusReply`] |
-//! | `sandboxctl call <session>.close <lease>` | [`SessionOp::Close`] | [`LeaseReply`] |
-//!
-//! An omitted payload file sends zero bytes. A supplied file is read when its caller's turn
-//! comes, so leave the file be until the call returns.
-//!
-//! A reply is an object whose `kind` is its [`OpReply`]'s variant, `refused` answering any op. Its
-//! fields are its type's, under the same names; a limit or a quota that doesn't exist is `null`. A
-//! status has `returned` once its job has given a result, and `failure` only if it gave none; once
-//! its job has ended, it has `model_requests_over_budget` only if that is 1 or more.
 
 mod guide;
 
@@ -165,13 +141,19 @@ impl OpCall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpReply {
+    /// The reply to `sandboxctl ops`.
     Ops(OpsReply),
+    /// The reply to a call of a job function or an output grant.
     Call(CallReply),
+    /// The reply to `sandboxctl status`.
     Status(StatusReply),
+    /// The reply to a session's `open`, `run`, `put`, `get` and `close`.
     Lease(LeaseReply),
+    /// The reply to a session's `status`.
     LeaseStatus(LeaseStatusReply),
     /// The owner refused the op, and did nothing, for the reason given.
     Refused {
+        /// The reason.
         message: String,
         /// True if the caller can retry this uncharged call once the current call ends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -191,15 +173,15 @@ impl OpReply {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// The reply to [`OpCall::Ops`]: the time left to work, the caller's resources and the grants it
-/// holds.
 pub struct OpsReply {
+    /// The caller's role.
     pub role: Name,
     /// The time left to work, in whole seconds rounded down: from when the op reached its owner, or
     /// later, until its caller's work ends.
     pub remaining_seconds: u64,
     /// The caller's CPU and memory limits: its role's.
     pub resources: Resources,
+    /// The grants that the caller holds, each with its limits.
     pub grants: Vec<Grant>,
 }
 
@@ -207,13 +189,13 @@ pub struct OpsReply {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CallReply {
-    /// A job function's: the job that runs the call, which `status` follows, and what the
-    /// function has left of its quotas.
+    /// A job function's: the job that runs the call, queued, which `status` follows, and what the
+    /// function has left now that the call counts against it.
     Job(JobReply),
+    /// An output grant's: what the call did with the caller's output.
     Output(OutputReply),
 }
 
-/// What an output grant's call did with its caller's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Receipt {
@@ -225,7 +207,6 @@ pub enum Receipt {
     Accepted,
 }
 
-/// An output grant's reply to [`OpCall::Call`], once the output is saved or locked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputReply {
@@ -238,27 +219,32 @@ pub struct OutputReply {
     pub remaining_seconds: u64,
 }
 
-/// A grant that a caller holds, and its limits. Its `kind` says which call takes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Grant {
+    /// A job function, with the limits that the workflow gives it.
     Job(JobFunction),
+    /// A session, with the limits that the workflow gives it.
     Session(SessionGrant),
+    /// An output grant, which saves or locks the caller's output.
     Output(OutputGrant),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A job function, which [`OpCall::Call`] calls; see [`ir::JobFunction`]
-/// for its limits.
 pub struct JobFunction {
     /// The public description of the call, its payload and its result, shown to its caller.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub help: String,
+    /// The name that the caller calls it by.
     pub name: Name,
+    /// As the workflow gives it.
     pub payload_max_bytes: NonZeroU64,
+    /// As the workflow gives it, or `null` for no limit.
     pub calls: Option<NonZeroU64>,
+    /// As the workflow gives it, or `null` for no limit.
     pub cumulative_seconds: Option<NonZeroU64>,
+    /// As the workflow gives it.
     pub call_timeout_seconds: NonZeroU64,
     /// The parameters that the caller gives, by name, each as `--arg <name>=<value>`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -267,20 +253,24 @@ pub struct JobFunction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A session, whose functions [`OpCall::Session`] calls; see [`ir::Session`]
-/// for its limits.
 pub struct SessionGrant {
     /// The public description of the call, its payload and its result, shown to its caller.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub help: String,
+    /// The name that the caller calls it by.
     pub name: Name,
+    /// As the workflow gives it.
     pub instances: NonZeroU32,
+    /// As the workflow gives it.
     pub instance_seconds: NonZeroU64,
+    /// As the workflow gives it, or `null` for no limit.
     pub cumulative_seconds: Option<NonZeroU64>,
+    /// As the workflow gives it, or `null` for no limit.
     pub commands: Option<NonZeroU64>,
+    /// As the workflow gives it.
     pub transfer_bytes: NonZeroU64,
     /// The companions that each lease's runner holds beside `main`, which a command or a copy
-    /// names as its `container` ([`SessionOp::Run`]). Absent, none.
+    /// names as its `container`. Absent, none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub companions: Vec<CompanionName>,
     /// What it has left, as a lease opened now would have its own time whole.
@@ -289,14 +279,13 @@ pub struct SessionGrant {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// An output grant, which [`OpCall::Call`] calls to save or lock the caller's output.
 pub struct OutputGrant {
     /// The public description of the call and its payload, shown to its caller.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub help: String,
+    /// The name that the caller calls it by.
     pub name: Name,
-    /// What a call does ([`ir::OutputMode`]). Only `submit` takes an argument: `--arg
-    /// finalize=true` locks the output in the same call.
+    /// What a call does, as the workflow gives it.
     pub mode: ir::OutputMode,
     /// The most bytes a payload may hold: the final call's limit, since the final call receives the
     /// output. It is 0 for `finish`, which takes no payload.
@@ -305,27 +294,25 @@ pub struct OutputGrant {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A job function's reply to [`OpCall::Call`]: the job that runs the call, queued, and what the
-/// function has left now that the call counts against it.
 pub struct JobReply {
+    /// The job's number, which `sandboxctl status` takes.
     pub job: u64,
+    /// What the function has left now that the call counts against it.
     pub remaining: Remaining,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// What a job function has left of its quotas.
 pub struct Remaining {
-    /// The calls left, or `None` if the function doesn't limit them.
+    /// The calls left, or `null` if the function doesn't limit them.
     pub calls: Option<u64>,
-    /// The call time left, in whole seconds rounded down, or `None` if the function doesn't limit
+    /// The call time left, in whole seconds rounded down, or `null` if the function doesn't limit
     /// it.
     pub seconds: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StatusJson", into = "StatusJson")]
-/// The reply to [`OpCall::Status`]: how a job is doing, and what its function has left.
 pub struct StatusReply {
     pub job: u64,
     pub state: JobState,
@@ -335,21 +322,13 @@ pub struct StatusReply {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Where a job is, with what came of it once it has ended. Its JSON form is the status's `state`,
 /// with the fields of its variant beside it.
-///
-/// An ended job's `model_requests_over_budget` is how many of its target's model requests the
-/// route had barred, by the time the call ended, for a spent
-/// [`ModelBudget`](crate::ir::ModelBudget): a request barred after the end is not counted.
 pub enum JobState {
-    /// Accepted; its body hasn't started.
     Queued,
-    /// Its body is running, or has ended and its target is being cleaned up.
     Running,
-    /// The body returned.
     Completed {
         returned: Returned,
         model_requests_over_budget: Option<NonZeroU64>,
     },
-    /// The body didn't return.
     Errored {
         failure: Failure,
         model_requests_over_budget: Option<NonZeroU64>,
@@ -369,8 +348,8 @@ impl FromIterator<(String, Value)> for Returned {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// Why a job gave no result.
 pub struct Failure {
+    /// What went wrong.
     pub code: FailureCode,
     /// What happened, in a sentence.
     pub message: String,
@@ -387,37 +366,36 @@ pub enum FailureCode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// The reply to [`SessionOp::Open`], [`SessionOp::Run`], [`SessionOp::Put`], [`SessionOp::Get`]
-/// and [`SessionOp::Close`]: the lease, and what it and its session have left now that the op
-/// counts against them.
 pub struct LeaseReply {
+    /// The lease's number, which the session's other functions take.
     pub lease: u64,
+    /// What the lease and its session have left now that the op counts against them.
     pub remaining: LeaseRemaining,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// What a lease and its session have left of their limits, each time in whole seconds rounded down,
-/// and `None` for a limit the session doesn't set.
+/// Each time is in whole seconds, rounded down.
 pub struct LeaseRemaining {
     /// How many more of the session's leases may be open now.
     pub instances: u32,
     /// The lease's own time left: all of it until its runner is ready, none once it has ended.
     pub instance_seconds: u64,
-    /// The session's time left, which each of its leases open at once spends.
+    /// The session's time left, which each of its leases open at once spends, or `null` if the
+    /// session doesn't limit it.
     pub cumulative_seconds: Option<u64>,
-    /// The session's commands left, a transfer counting as one.
+    /// The session's commands left, a transfer counting as one, or `null` if the session doesn't
+    /// limit them.
     pub commands: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// The reply to [`SessionOp::Status`]: how a lease is doing, its last command or transfer, and
-/// what it and its session have left.
-///
-/// It carries the ends of its commands' output, so it goes to the lease's holder alone.
+/// It goes to the lease's holder alone, since it carries the ends of its commands' output.
 pub struct LeaseStatusReply {
+    /// The lease's number.
     pub lease: u64,
+    /// How it is doing.
     pub state: LeaseState,
     /// The time since it was opened, in whole seconds rounded down, its runner's start included.
     pub elapsed_seconds: u64,
@@ -426,25 +404,26 @@ pub struct LeaseStatusReply {
     pub busy_seconds: u64,
     /// The rest of the time it has been charged for, likewise.
     pub idle_seconds: u64,
-    /// Why its runner failed, once it has, as the run and its provider said it, of at most
-    /// [`REASON_BYTES`].
+    /// Why its runner failed, as the run and its provider said it, of at most [`REASON_BYTES`]
+    /// bytes; `null` unless it has.
     pub failure: Option<String>,
-    /// The last command or transfer it ran, once it has run one.
+    /// The last command or transfer it ran; `null` until it has run one.
     pub last: Option<Last>,
+    /// What the lease and its session have left.
     pub remaining: LeaseRemaining,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-/// What a lease ran last: a command or a transfer, whose `kind` says which.
 pub enum Last {
+    /// A program that it ran.
     Command(CommandStatus),
+    /// A tree that it copied to or from its runner.
     Transfer(TransferStatus),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-/// How a lease is doing.
 pub enum LeaseState {
     /// Its runner is starting.
     Starting,
@@ -467,14 +446,13 @@ pub enum LeaseState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A command that a lease ran, and how it ended.
 pub struct CommandStatus {
     /// Its number among the lease's commands and transfers, from 0.
     pub command: u64,
-    /// How it ended; `None` while it runs, and for one that ran when its lease ended.
+    /// How it ended; `null` while it runs, and for one that ran when its lease ended.
     pub end: Option<CommandEnd>,
-    /// The end of what it wrote to its standard output, as [`output_tail`] gives it; empty until it
-    /// has ended.
+    /// The end of what it wrote to its standard output, at most [`OUTPUT_TAIL_BYTES`] bytes as
+    /// JSON writes it; empty until it has ended.
     pub stdout: String,
     /// The same of its standard error.
     pub stderr: String,
@@ -482,29 +460,31 @@ pub struct CommandStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A transfer of a tree to or from a lease's runner, and how it ended.
 pub struct TransferStatus {
     /// Its number among the lease's commands and transfers, from 0.
     pub transfer: u64,
-    /// How it ended; `None` while it runs, and for one that ran when its lease ended.
+    /// How it ended; `null` while it runs, and for one that ran when its lease ended.
     pub end: Option<TransferEnd>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-/// Whether a transfer moved its whole tree, or why it didn't.
 pub enum TransferEnd {
-    /// The whole tree arrived at its destination: this many entries, directories included, and
-    /// bytes of files.
-    Moved { entries: u64, bytes: u64 },
-    /// It failed, or was cut short by its lease's end, for this reason, of at most [`REASON_BYTES`]
-    /// in a status: what of the tree arrived before then stays at its destination.
+    /// The whole tree arrived at its destination.
+    Moved {
+        /// How many entries arrived, directories included.
+        entries: u64,
+        /// How many bytes of files arrived.
+        bytes: u64,
+    },
+    /// It failed, or was cut short by its lease's end, for this reason, of at most
+    /// [`REASON_BYTES`] bytes in a status: what of the tree arrived before then stays at its
+    /// destination.
     Failed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-/// How a command ran to its end: it exited, ran out of time, or never started.
 pub enum CommandEnd {
     /// It exited, or a signal killed it.
     Exited(ExitStatus),
@@ -526,23 +506,34 @@ pub struct RunnerOutput {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StatusJson {
+    /// The job's number.
     job: u64,
+    /// Where the job is.
     state: StateName,
+    /// Once the body has returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     returned: Option<Returned>,
+    /// Why the job gave no result, once it has ended without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure: Option<Failure>,
+    /// Once the job has ended, how many of its target's model requests the route had barred for a
+    /// spent budget by then, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_requests_over_budget: Option<NonZeroU64>,
+    /// What its function has left.
     remaining: Remaining,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StateName {
+    /// Accepted; its body hasn't started.
     Queued,
+    /// Its body is running, or has ended and its target is being cleaned up.
     Running,
+    /// The body returned.
     Completed,
+    /// The body didn't return.
     Errored,
 }
 

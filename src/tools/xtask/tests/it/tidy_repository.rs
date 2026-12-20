@@ -69,6 +69,7 @@ pub(crate) fn check(
     let mut problems = Vec::new();
     let mut names = BTreeSet::new();
     let mut literals = BTreeSet::new();
+    let mut shown = BTreeSet::new();
     for path in files(repo, "rs")? {
         let text = repo.read(&path)?;
         let tokens: TokenStream = match text.parse() {
@@ -86,6 +87,9 @@ pub(crate) fn check(
         };
         figures::defined(tokens.clone(), &mut names);
         snapshots::literals(tokens.clone(), &mut literals);
+        if !path.contains("/tests/") {
+            snapshots::literals(tokens.clone(), &mut shown);
+        }
         let comments = comments(&text, tokens.clone());
         problems.extend(rust_problems(&path, &text, tokens, &comments));
     }
@@ -97,6 +101,7 @@ pub(crate) fn check(
     problems.extend(architecture(&documents));
     problems.extend(snapshots::unclaimed(&documents, &literals));
     problems.extend(links::relative(repo, &documents)?);
+    problems.extend(links::named(&documents, &shown));
     problems.extend(audience::check(&documents));
     problems.extend(limits::check(repo, ceilings, &listed)?);
     problems.extend(links::check(repo, &listed)?);

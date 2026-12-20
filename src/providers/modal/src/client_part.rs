@@ -18,7 +18,10 @@ use crate::{Images, SandboxClass};
                  Modal providers"
 )]
 pub struct ClientPart {
+    /// The profile in Modal's configuration file, ~/.modal.toml, whose section each run is sent
+    /// if the file has it. Its workspace is one that deploy/aws's `modal_workspaces` lists.
     profile: Profile,
+    /// As a Modal provider's `classes`.
     classes: BTreeMap<Name, SandboxClass>,
 }
 

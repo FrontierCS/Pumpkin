@@ -1,4 +1,4 @@
-<svg width="860px" height="938px" xmlns="http://www.w3.org/2000/svg">
+<svg width="860px" height="416px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -20,107 +20,49 @@
   <rect width="100%" height="100%" y="0" rx="4.5" class="bg" />
 
   <text xml:space="preserve" class="container fg">
-    <tspan x="10px" y="28px"><tspan>Build a task and start a run of it.</tspan>
+    <tspan x="10px" y="28px"><tspan>Build a task and start a run of it</tspan>
 </tspan>
     <tspan x="10px" y="46px">
 </tspan>
-    <tspan x="10px" y="64px"><tspan>For a local run, the driver places the roles before building the images. By default, `run` prints</tspan>
+    <tspan x="10px" y="64px"><tspan class="fg-bright-green bold">Usage:</tspan><tspan> </tspan><tspan class="fg-bright-cyan bold">pumpkin run</tspan><tspan> </tspan><tspan class="fg-cyan">[OPTIONS]</tspan><tspan> </tspan><tspan class="fg-cyan">&lt;entry&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="82px"><tspan>the run ID after startup and exits. The driver continues in the background.</tspan>
+    <tspan x="10px" y="82px">
 </tspan>
-    <tspan x="10px" y="100px">
+    <tspan x="10px" y="100px"><tspan class="fg-bright-green bold">Arguments:</tspan>
 </tspan>
-    <tspan x="10px" y="118px"><tspan>With a controller, `run` prints the ID as soon as the job is submitted. Use `pumpkin wait` to follow</tspan>
+    <tspan x="10px" y="118px"><tspan>  </tspan><tspan class="fg-cyan">&lt;entry&gt;</tspan><tspan>  A task's entry file</tspan>
 </tspan>
-    <tspan x="10px" y="136px"><tspan>the build and the run. Controller runs refuse `--runs`.</tspan>
+    <tspan x="10px" y="136px">
 </tspan>
-    <tspan x="10px" y="154px">
+    <tspan x="10px" y="154px"><tspan class="fg-bright-green bold">Options:</tspan>
 </tspan>
-    <tspan x="10px" y="172px"><tspan class="fg-bright-green bold">Usage:</tspan><tspan> </tspan><tspan class="fg-bright-cyan bold">pumpkin run</tspan><tspan> </tspan><tspan class="fg-cyan">[OPTIONS]</tspan><tspan> </tspan><tspan class="fg-cyan">&lt;entry&gt;</tspan>
+    <tspan x="10px" y="172px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--arg</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;=&lt;value&gt;</tspan><tspan>  Set the arg that an `arg()` call declares as &lt;name&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="190px">
+    <tspan x="10px" y="190px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--runs</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;dir&gt;</tspan><tspan>          Where to record the run, refused whenever a controller is configured</tspan>
 </tspan>
-    <tspan x="10px" y="208px"><tspan class="fg-bright-green bold">Arguments:</tspan>
+    <tspan x="10px" y="208px"><tspan>                            (default: `runs` in `$PUMPKIN_WORKSPACE`, or in the .pumpkin directory</tspan>
 </tspan>
-    <tspan x="10px" y="226px"><tspan>  </tspan><tspan class="fg-cyan">&lt;entry&gt;</tspan>
+    <tspan x="10px" y="226px"><tspan>                            above this executable)</tspan>
 </tspan>
-    <tspan x="10px" y="244px"><tspan>          A task's entry file, below the nearest directory that holds PUMPKIN.star</tspan>
+    <tspan x="10px" y="244px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--config</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;file&gt;</tspan><tspan>       The configuration to read instead of the machine's</tspan>
 </tspan>
-    <tspan x="10px" y="262px">
+    <tspan x="10px" y="262px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--controller</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;</tspan><tspan>   The configured controller to reach (default: the only one)</tspan>
 </tspan>
-    <tspan x="10px" y="280px"><tspan class="fg-bright-green bold">Options:</tspan>
+    <tspan x="10px" y="280px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--wait</tspan><tspan>                Follow the run to its end and exit as `pumpkin wait` does</tspan>
 </tspan>
-    <tspan x="10px" y="298px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--arg</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;=&lt;value&gt;</tspan>
+    <tspan x="10px" y="298px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--outcome</tspan><tspan>             Print the run's outcome.json on standard output once it ends, even if it</tspan>
 </tspan>
-    <tspan x="10px" y="316px"><tspan>          Set the arg that an `arg()` call declares as &lt;name&gt;</tspan>
+    <tspan x="10px" y="316px"><tspan>                            never started</tspan>
 </tspan>
-    <tspan x="10px" y="334px">
+    <tspan x="10px" y="334px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan><tspan>                Print help</tspan>
 </tspan>
-    <tspan x="10px" y="352px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--runs</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;dir&gt;</tspan>
+    <tspan x="10px" y="352px">
 </tspan>
-    <tspan x="10px" y="370px"><tspan>          The directory to record runs in, each in `&lt;dir&gt;/&lt;id&gt;` (default: `runs` in the repository's</tspan>
+    <tspan x="10px" y="370px"><tspan class="fg-bright-green bold">Docs:</tspan>
 </tspan>
-    <tspan x="10px" y="388px"><tspan>          `.pumpkin`)</tspan>
+    <tspan x="10px" y="388px"><tspan>  docs/running.md (#running)</tspan>
 </tspan>
     <tspan x="10px" y="406px">
-</tspan>
-    <tspan x="10px" y="424px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--config</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;file&gt;</tspan>
-</tspan>
-    <tspan x="10px" y="442px"><tspan>          The machine's configuration, which `pumpkin help config` describes (default:</tspan>
-</tspan>
-    <tspan x="10px" y="460px"><tspan>          `$HOME/.config/pumpkin/pumpkin.toml`)</tspan>
-</tspan>
-    <tspan x="10px" y="478px">
-</tspan>
-    <tspan x="10px" y="496px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--controller</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;</tspan>
-</tspan>
-    <tspan x="10px" y="514px"><tspan>          The controller of the configuration's `[controllers.&lt;name&gt;]` to reach (default: its one</tspan>
-</tspan>
-    <tspan x="10px" y="532px"><tspan>          controller)</tspan>
-</tspan>
-    <tspan x="10px" y="550px">
-</tspan>
-    <tspan x="10px" y="568px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--wait</tspan>
-</tspan>
-    <tspan x="10px" y="586px"><tspan>          Follow the run to its end and exit as `pumpkin wait` does</tspan>
-</tspan>
-    <tspan x="10px" y="604px">
-</tspan>
-    <tspan x="10px" y="622px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--outcome</tspan>
-</tspan>
-    <tspan x="10px" y="640px"><tspan>          Print the run's outcome.json on the standard output once it ends, even if it failed to</tspan>
-</tspan>
-    <tspan x="10px" y="658px"><tspan>          start</tspan>
-</tspan>
-    <tspan x="10px" y="676px">
-</tspan>
-    <tspan x="10px" y="694px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan>
-</tspan>
-    <tspan x="10px" y="712px"><tspan>          Print help</tspan>
-</tspan>
-    <tspan x="10px" y="730px">
-</tspan>
-    <tspan x="10px" y="748px"><tspan class="fg-bright-green bold">Examples:</tspan>
-</tspan>
-    <tspan x="10px" y="766px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin run tasks/greet/task.star --arg model=model-a</tspan>
-</tspan>
-    <tspan x="10px" y="784px"><tspan>          Start a run of a task, and print its id</tspan>
-</tspan>
-    <tspan x="10px" y="802px">
-</tspan>
-    <tspan x="10px" y="820px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin run tasks/greet/task.star --arg model=model-a --wait --outcome</tspan><tspan> \</tspan>
-</tspan>
-    <tspan x="10px" y="838px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">&gt; outcome.json</tspan>
-</tspan>
-    <tspan x="10px" y="856px"><tspan>          Start a run, follow it to its end, and save its outcome.json</tspan>
-</tspan>
-    <tspan x="10px" y="874px">
-</tspan>
-    <tspan x="10px" y="892px"><tspan>How a run is placed and how it outlives a logout:</tspan>
-</tspan>
-    <tspan x="10px" y="910px"><tspan>https://github.com/FrontierCS/Pumpkin/blob/&lt;commit&gt;/docs/running.md#running</tspan>
-</tspan>
-    <tspan x="10px" y="928px">
 </tspan>
   </text>
 

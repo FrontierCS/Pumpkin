@@ -26,19 +26,19 @@ List the route's entries under the role's `egress.model`. The [Codex harness](ex
 
 <!-- endinclude -->
 
-Choose an `api` from the schema's [`Api` values](../src/app/schema/src/ir.rs). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
+Choose an `api` from its [values](workflows.md#keys). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
 
 The route refuses requests that use provider-side state, run provider-side tools, or ask the model provider to fetch external URLs.
 
 Each API passes its own headers. Use `request_headers` to forward additional headers upstream and `response_headers` to pass others back to the code in the sandbox. `pumpkin check` refuses names that it knows carry a credential, select an account, or sign a request, such as `authorization`. It cannot know every such header, so keep any it misses off the lists.
 
-Inside the sandbox, a harness sends requests without a key to `MODEL_URL`, the endpoint that `sandboxd` serves.
+Inside the sandbox, a harness sends requests to `MODEL_URL`, the endpoint that `sandboxd` serves, with no key or a stand-in that the route drops.
 
 ## A budget
 
 Set `budget.microusd` in millionths of a US dollar. For example, `15 * USD` gives the role $15 to spend across all models in that entry. Omit `budget` to leave the entry unbounded.
 
-Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. A run needs prices for every token kind of every budgeted model. With a configuration, at `--config` or `~/.config/pumpkin/pumpkin.toml`, `pumpkin check` also needs those prices, and an upstream with a readable key file for each route entry's models. Without one, it skips these checks.
+Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. A run needs prices for every token kind of every budgeted model. With a configuration, `pumpkin check` also needs those prices, and an upstream with a readable key file for each route entry's models. Without one, it skips these checks.
 
 Once recorded spend reaches the budget, later requests through that entry get HTTP 400 with the entry's model names. Other entries remain available. Requests already in flight are still answered, so spend can pass the budget. A response that reports no usage adds nothing, so a budget never caps an upstream that doesn't report usage.
 
@@ -46,7 +46,7 @@ In the `pumpkin wait` summary, each `budget <role> (<models>)` line compares spe
 
 ## Upstreams and prices
 
-For each upstream, add an `[upstreams.<name>]` table to the machine's configuration. Run `pumpkin help config` for the keys and an example.
+For each upstream, add an `[upstreams.<name>]` table to the machine's configuration, with the keys that [Configuration](configuration.md#keys) gives.
 
 If a model goes quiet while producing a response, you can allow longer gaps by setting `idle_read_timeout_seconds = 600` in its upstream table. For a controller run, set it on the machine that submits the run.
 

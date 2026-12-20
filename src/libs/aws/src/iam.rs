@@ -10,26 +10,25 @@
 //! [`Placeholder`], or a [`List`] of values. A policy leaves them for Terraform's `templatefile` to
 //! fill. A deployment's check fills them to simulate the policy ([`Simulation`]).
 
-pub use self::policy::{Fill, placeholders, policy};
+pub use self::policy::policy;
 pub use self::simulate::{Filling, Simulation, Unallowed, simulate};
 
 mod policy;
 mod simulate;
 
-pub(crate) const PARTITION: Placeholder =
-    Placeholder::new("partition", "the AWS partition, such as `aws`");
+/// The AWS partition, such as `aws`.
+pub(crate) const PARTITION: Placeholder = Placeholder::new("partition");
 
-pub(crate) const REGION: Placeholder =
-    Placeholder::new("region", "the AWS region of the deployment");
+/// The AWS region of the deployment.
+pub(crate) const REGION: Placeholder = Placeholder::new("region");
 
-pub(crate) const ACCOUNT: Placeholder =
-    Placeholder::new("account", "the ID of the deployment's account");
+/// The ID of the deployment's account.
+pub(crate) const ACCOUNT: Placeholder = Placeholder::new("account");
 
-/// A string that a deployment fills in, named `name`, which `about` describes.
+/// A string that a deployment fills in, named `name`.
 #[derive(Debug)]
 pub struct Placeholder {
     name: &'static str,
-    about: &'static str,
 }
 
 impl Placeholder {
@@ -37,7 +36,7 @@ impl Placeholder {
     ///
     /// If `name` is empty, or holds a byte other than an ASCII lowercase letter or `_`. A
     /// Terraform variable's name may hold those. A placeholder in a `const` then fails to compile.
-    pub const fn new(name: &'static str, about: &'static str) -> Self {
+    pub const fn new(name: &'static str) -> Self {
         let bytes = name.as_bytes();
         assert!(!bytes.is_empty(), "a placeholder's name is empty");
         let mut index = 0;
@@ -49,11 +48,11 @@ impl Placeholder {
             );
             index += 1;
         }
-        Self { name, about }
+        Self { name }
     }
 }
 
-/// A list of strings that a deployment fills in, as a [`Placeholder`] names and describes it.
+/// A list of strings that a deployment fills in, as a [`Placeholder`] names it.
 /// Only a condition's values take one ([`Values::Listed`]).
 #[derive(Debug)]
 pub struct List(Placeholder);
@@ -62,8 +61,8 @@ impl List {
     /// # Panics
     ///
     /// As [`Placeholder::new`] does.
-    pub const fn new(name: &'static str, about: &'static str) -> Self {
-        Self(Placeholder::new(name, about))
+    pub const fn new(name: &'static str) -> Self {
+        Self(Placeholder::new(name))
     }
 }
 

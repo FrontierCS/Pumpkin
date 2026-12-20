@@ -9,11 +9,14 @@ use serde::{Deserialize, Serialize};
 
 /// A controller's name, as a client's `[controllers.<name>]` names it.
 ///
-/// It is the `name` of its settings' `[deployment]`, as `deploy/aws` was applied with it. It starts
-/// with a letter, so it is never a run's id, which starts with a digit.
+/// It is the `name` of its settings' `[deployment]`: at most [`MAX_CONTROLLER_NAME_BYTES`]
+/// characters of a-z, 0-9 and `-`, starting with a letter, so that it is never a run's id, and
+/// ending with no `-`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Name(String);
+
+pub const MAX_CONTROLLER_NAME_BYTES: usize = 16;
 
 impl TryFrom<String> for Name {
     type Error = String;
@@ -22,14 +25,15 @@ impl TryFrom<String> for Name {
         let bytes = name.as_bytes();
         let allowed =
             |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
-        let fits = (1..=16).contains(&bytes.len())
+        let fits = (1..=MAX_CONTROLLER_NAME_BYTES).contains(&bytes.len())
             && bytes.first().is_some_and(u8::is_ascii_lowercase)
             && bytes.last() != Some(&b'-')
             && bytes.iter().all(allowed);
         if !fits {
             return Err(format!(
                 "`{}` is not a controller's name: give the `name` of its settings' `[deployment]`, \
-                 1 to 16 of a-z, 0-9 and `-`, starting with a letter and ending with no `-`",
+                 1 to {MAX_CONTROLLER_NAME_BYTES} of a-z, 0-9 and `-`, starting with a letter and ending with \
+                 no `-`",
                 name.escape_debug()
             ));
         }
@@ -61,8 +65,7 @@ impl fmt::Display for Name {
     }
 }
 
-/// Where a controller's `sshd` listens, as `[controllers.<name>] address` names it: a host, by its
-/// name or its IP address, and a port.
+/// A host, by its name or its IP address, and a port: `host:port`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Address {

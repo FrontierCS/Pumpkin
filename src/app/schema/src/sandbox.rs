@@ -728,6 +728,8 @@ pub fn tree_mode(st_mode: u32) -> Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExitStatus {
+    /// It exited with this status.
     Code(i32),
+    /// This signal killed it.
     Signal(i32),
 }

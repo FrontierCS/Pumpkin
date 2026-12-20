@@ -6,6 +6,10 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+pub(crate) const SHIPPED: [&str; 2] = ["README.md", "docs"];
+
+pub(crate) const UNSHIPPED: [&str; 1] = ["docs/dev"];
+
 /// A link's target as the document writes it.
 pub(crate) struct Link<'a> {
     pub(crate) line: usize,

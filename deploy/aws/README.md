@@ -4,11 +4,11 @@ This Terraform module deploys one team's Pumpkin [controller](../../docs/glossar
 
 ## Trust
 
-Admit only members who trust one another. Every member's jobs run as the controller's one Unix user, `pumpkin`, which has access to the controller's root BuildKit daemon. So any member can read or change other members' jobs and records, and the upstream keys of running jobs. The members list and `cancel`'s default prevent accidents, not a hostile member. A sandbox escape reaches the sandbox's own EC2 instance and that instance's role, which can pull every image in the team's repositories.
+Admit only members who trust one another. Every member's jobs run as the controller's one Unix user, `pumpkin`, which has access to the controller's root BuildKit daemon. So any member can read or change other members' jobs and records, and the upstream keys of running jobs. The members list prevents accidents, not a hostile member. A sandbox escape reaches the sandbox's own EC2 instance and that instance's role, which can pull every image in the team's repositories.
 
 ## Cost
 
-- The controller, an `m7i.4xlarge` by default, is billed while it runs. It stops after about 30 minutes with no jobs or SSH sessions.
+- The controller, an `m7i.4xlarge` by default, is billed while it runs. It stops itself once it has had no jobs or SSH sessions for the time that `pumpkin-admin idle --help` gives.
 - Its volumes are billed whether or not it runs.
 - A class without `usd_per_hour` is left out of the costs in `ls` and run summaries. To count a class's sandboxes, give it its price.
 - Not included: sandbox instances (each ended by its run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last)), ECR storage, AMI snapshots, and Modal.
@@ -69,7 +69,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 ### What the outputs feed
 
-- `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's `~/.config/pumpkin/pumpkin.toml`. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.modal]`, as `./pumpkin help config` explains.
+- `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's configuration. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.modal]`, as [Configuration](../../docs/configuration.md) explains.
 - `terraform output -raw client_policy_arn` names the IAM policy a member's machine needs. Attach it through the team's root, or set `role` to the machine's IAM role name and run `aws iam attach-role-policy --role-name "$role" --policy-arn "$(terraform output -raw client_policy_arn)"`. For an IAM user, use `attach-user-policy` with `--user-name`. See [the client policy](policies/client.json.tftpl).
 - `terraform output -raw modal_secret_command` prints the `modal secret create` command each Modal workspace runs once so Modal can pull role images from ECR.
 
@@ -77,7 +77,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 **Enroll a machine.**
 
-1. The member configures the client with the [team outputs](#what-the-outputs-feed). They run `./pumpkin ls` from a task repository pinned to the release, adding `--controller` and the team's name if they have several controllers. The first connection generates a key, is refused as expected, and prints `~/.config/pumpkin/ssh/key.pub`. They send that line to the administrator.
+1. The member configures the client with the [team outputs](#what-the-outputs-feed). They run `./pumpkin ls` from a task repository pinned to the release. The first connection generates a key, is refused as expected, and prints `~/.config/pumpkin/ssh/key.pub`. They send that line to the administrator.
 2. The administrator adds it under the member's name in `members` and applies. Names start with a lowercase letter and contain 1–32 lowercase letters, digits, or hyphens. Each machine needs its own `ssh-ed25519` key.
 3. Within a minute the controller loads the list. If it is invalid, the controller keeps its last valid list. On the controller, `sudo journalctl --unit=pumpkin-members.service` gives the reason.
 4. The member retries `./pumpkin ls`.

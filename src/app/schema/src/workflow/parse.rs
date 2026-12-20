@@ -677,8 +677,9 @@ impl<'ir> Parser<'ir> {
                 at,
                 format!(
                     "the deadline, the longest finalize grace and the final call's timeout add up \
-                     to {total} s, over the {MAX_RUN_SECONDS} s, 30 days, that a run may last \
-                     besides its sandboxes' startups: shorten this one"
+                     to {total} s, over the {MAX_RUN_SECONDS} s, {} days, that a run may last \
+                     besides its sandboxes' startups: shorten this one",
+                    MAX_RUN_SECONDS / (24 * 60 * 60)
                 ),
             );
         }

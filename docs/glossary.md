@@ -264,7 +264,7 @@ The part of an [outcome](#outcome) that records the [final call](#final-call): t
 
 ### Work
 
-The first of a run's two phases, in which [agents](#agent) run and may save their outputs, until each finishes or the [work deadline](#work-deadline) passes.
+The phase of a run in which [agents](#agent) run and may save their outputs, until each finishes or the [work deadline](#work-deadline) passes.
 
 ### Work deadline
 

@@ -63,21 +63,22 @@ mod flags {
 
             /// Calls a function that this sandbox's role holds: `<function> [<file>]`, with the
             /// payload in <file> (empty when omitted), or `<session>.<op>`. A session’s ops answer
-            /// at once and drive its runners one command or copy at a time: `open`
-            /// opens a lease, whose runner lasts as the session lets it; `run <lease> [--timeout
-            /// <seconds>] -- <program> [<arg>...]` runs a command in its runner, until the timeout
-            /// or the lease's end; `put <lease> <tree> <to>` copies the directory <tree> here to
-            /// <to> in the runner, and `get <lease> <from> <to>` the runner's <from> to <to> here;
-            /// `status <lease>` shows the lease, how its last command or copy ended, and what is
-            /// left; `close <lease>` ends it. A lease is named by the number `open` returned.
+            /// at once and drive its runners one command or copy at a time: `open` opens a lease,
+            /// whose runner lasts as the session lets it; `run <lease> [--timeout <seconds>] --
+            /// <program> [<arg>...]` runs a command in its runner, until the timeout or the lease's
+            /// end; `put <lease> <tree> <to>` copies the directory <tree> here to <to> in the
+            /// runner, and `get <lease> <from> <to>` the runner's <from> to <to> here; `status
+            /// <lease>` shows the lease, how its last command or copy ended, and what is left;
+            /// `close <lease>` ends it. A lease is named by the number `open` returned.
             cmd call {
                 /// The function's name, as `ops` lists it, or a session's, a dot, and the op.
                 required function: OsString
-                /// The file that holds the payload, or a symbolic link to it; for a session's op,
-                /// its arguments. A copied tree's root becomes <to>, which must not exist unless a
-                /// put replaces it, a path in the runner given whole, from `/`; a copy keeps the
-                /// permission bits of each file and directory, and gives a directory's owner all
-                /// three; a copy counts as a command.
+                /// The file that holds the payload, or a symbolic link to it, read when the call's
+                /// turn comes, so leave it until the call returns; for a session's op, its
+                /// arguments. A copied tree's root becomes
+                /// <to>, which must not exist unless a put replaces it, a path in the runner given
+                /// whole, from `/`; a copy keeps the permission bits of each file and directory,
+                /// and gives a directory's owner all three; a copy counts as a command.
                 repeated args: OsString
                 /// With `run`, the most seconds the command may run, at most what the lease has
                 /// left.

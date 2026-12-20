@@ -26,25 +26,29 @@ mod identity;
 mod launch;
 mod user_data;
 
-const STARTUP_SECONDS: StartupSeconds =
-    StartupSeconds::new(600 + 300 + 300 + 240 + 180 + 120).unwrap();
-
 const MILLIS_PER_CPU: NonZeroU64 = NonZeroU64::new(ir::MILLIS_PER_CPU).unwrap();
 
 const MIB: NonZeroU64 = NonZeroU64::new(1 << 20).unwrap();
 
 #[derive(Debug, Deserialize)]
 pub struct Settings {
+    /// The envelope's AWS region, which every call names.
     region: Region,
+    /// The classes of sandbox that the provider offers roles, by name.
     classes: BTreeMap<Name, InstanceClass>,
+    /// Where the envelope's images are.
     images: Images,
+    /// The sandboxes' timer, which terminates each instance at its run's hard end.
     timer: Timer,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Images {
+    /// The `[registries.<name>]` that holds them.
     pub registry: Name,
+    /// The repository of role images, such as `pumpkin/roles`.
     pub roles: RepositoryName,
+    /// The repository of `sandboxd` images, such as `pumpkin/sandboxd`.
     pub sandboxd: RepositoryName,
 }
 
@@ -76,7 +80,7 @@ impl Settings {
             };
             let class = Class {
                 offers,
-                startup_seconds: class.startup_seconds.unwrap_or(STARTUP_SECONDS),
+                startup_seconds: class.startup_seconds,
                 usd_per_hour: class.usd_per_hour,
             };
             (name.clone(), class)
@@ -87,7 +91,9 @@ impl Settings {
 
 #[derive(Clone, Debug, Deserialize)]
 struct Timer {
+    /// The `EventBridge` Scheduler group that holds its schedules.
     group: GroupName,
+    /// The ARN of the role that its schedules terminate instances with.
     role_arn: RoleArn,
 }
 
@@ -111,18 +117,36 @@ impl TryFrom<String> for GroupName {
     }
 }
 
+const STARTUP_SECONDS: StartupSeconds =
+    StartupSeconds::new(600 + 300 + 300 + 240 + 180 + 120).unwrap();
+
+pub fn default_startup_seconds() -> StartupSeconds {
+    STARTUP_SECONDS
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct InstanceClass {
+    /// The launch template of the class's instances.
     template: TemplateId,
+    /// The launch template's version.
     version: NonZeroU64,
+    /// The instance's CPU count, all of which the class offers.
     vcpus: NonZeroU64,
+    /// The instance's memory in MiB, of which the class keeps some for the instance.
     memory_mib: MemoryMib,
+    /// Its CPU's flags. Without it, the class states no flag.
     #[serde(default)]
     cpu_features: BTreeSet<CpuFlag>,
+    /// Its CPU's model. A class that states a model is offered only to roles that need it.
+    /// Without it, the class states no model.
     cpu_model: Option<CpuModel>,
+    /// What an instance costs. With it, `ls` and a run's summary price the class's sandboxes.
     #[serde(skip_serializing_if = "Option::is_none")]
     usd_per_hour: Option<UsdPerHour>,
-    startup_seconds: Option<StartupSeconds>,
+    /// How long an instance's start may take, its images' pulls included. A leased runner has as
+    /// long again to be frozen and collected once its lease ends.
+    #[serde(default = "default_startup_seconds")]
+    startup_seconds: StartupSeconds,
 }
 
 impl InstanceClass {

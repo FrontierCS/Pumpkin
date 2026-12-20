@@ -9,13 +9,9 @@ use std::process::Command;
 use stdx::Context as _;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 
-use crate::markdown::{self, Link};
+use crate::markdown::{self, Link, SHIPPED, UNSHIPPED};
 use crate::repo::{Repo, STEP_TIMEOUT};
 use crate::{Result, build, embedded, ran, read, root, step, tools};
-
-const SHIPPED: [&str; 2] = ["README.md", "docs"];
-
-const UNSHIPPED: [&str; 1] = ["docs/dev"];
 
 const LAUNCHER: &str = "src/tools/xtask/src/release/pumpkin";
 

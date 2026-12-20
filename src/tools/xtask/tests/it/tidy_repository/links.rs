@@ -98,3 +98,34 @@ pub(super) fn relative(repo: &Repo<'_>, documents: &[(String, String)]) -> Resul
     }
     Ok(problems)
 }
+
+/// The problems of the pages of `docs/` that the code names in `literals`, as `page.md` or
+/// `page.md#anchor`, which a command's help and refusals show: a page that isn't one, and an anchor
+/// that none of its headings has.
+pub(super) fn named(documents: &[(String, String)], literals: &BTreeSet<String>) -> Vec<String> {
+    let named = literals.iter().filter(|literal| {
+        let (page, anchor) = literal.split_once('#').unwrap_or((literal, ""));
+        let stem = page.strip_suffix(".md").unwrap_or_default();
+        let word = |text: &str| text.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+        stem.starts_with(|c: char| c.is_ascii_lowercase()) && word(stem) && word(anchor)
+    });
+    let mut problems = Vec::new();
+    for literal in named {
+        let (page, anchor) = literal.split_once('#').unwrap_or((literal, ""));
+        let path = format!("docs/{page}");
+        let found = documents.iter().find(|(document, _)| *document == path);
+        match found {
+            None => problems.push(format!(
+                "the code names the page `{literal}`, but `{path}` isn't a page: name one"
+            )),
+            Some((_, text)) if !anchor.is_empty() && !anchors(text).may_name(anchor) => {
+                problems.push(format!(
+                    "the code names `{literal}`, but no heading of `{path}` has the anchor \
+                     `{anchor}`: name a heading's"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    problems
+}
