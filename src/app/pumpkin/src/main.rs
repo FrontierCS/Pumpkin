@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use std::{env, fmt, io};
+use std::{env, fmt};
 
-use clap::builder::StyledStr;
 use controller_host::{host, job, serve};
 use engine::{BuildKit, BuildKitConfig};
 use runtime::Record;
@@ -12,7 +11,7 @@ use schema::words::counted;
 use stdx::Context;
 use stdx::terminal::Text;
 use view::Remote as _;
-use voice::{Exit, advise, next, print_painted, say, show};
+use voice::{Exit, advise, next, print, say, show};
 use workspace::Workspace;
 
 mod cli;
@@ -69,28 +68,24 @@ fn main() -> Exit {
         Ok(cli::Command::CheckMembers(dir)) => keydir::check(&dir),
         Ok(cli::Command::Idle) => aws_host::idle(),
         Ok(cli::Command::Serve(member)) => serve::serve(&member),
-        Ok(cli::Command::Help(help)) => printed(&help.render()),
         Ok(cli::Command::Print(text)) => printed(&text),
+        Ok(cli::Command::Usage(usage)) => {
+            show(&Text::escaped(&usage));
+            return Exit::Usage;
+        }
         Err(refusal) => return usage_error(refusal),
     };
     finish(done)
 }
 
-fn printed(text: &StyledStr) -> Result<Exit, String> {
-    // Styled where clap would style its own help, which it decides through anstream:
-    // https://github.com/clap-rs/clap/blob/13f2db5072d600c11d8d6298e4e9ba53ffc6c1ab/clap_builder/src/output/fmt.rs#L36-L57
-    let text = if voice::paint::styled(&io::stdout()) {
-        text.ansi().to_string()
-    } else {
-        text.to_string()
-    };
-    print_painted(&text).context("printing to the standard output failed")?;
+fn printed(text: &str) -> Result<Exit, String> {
+    print(text.as_bytes()).context("printing to the standard output failed")?;
     Ok(Exit::Success)
 }
 
 fn usage_error(refusal: cli::Refusal) -> Exit {
-    let cli::Refusal { error, help } = refusal;
-    show(&Text::escaped(&error.render().to_string()));
+    let cli::Refusal { message, help } = refusal;
+    say(message);
     say(format_args!("to read how to use it: {help}"));
     Exit::Usage
 }
@@ -112,17 +107,13 @@ pub(crate) enum Reader {
 }
 
 impl Reader {
+    pub(crate) const ALL: [Self; 2] = [Self::Operator, Self::Follower];
+
     pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Operator => "operator",
             Self::Follower => "follower",
         }
-    }
-
-    fn from_word(word: &str) -> Option<Self> {
-        [Self::Operator, Self::Follower]
-            .into_iter()
-            .find(|reader| reader.word() == word)
     }
 }
 
@@ -137,13 +128,11 @@ fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
 
 fn client_of<'r>(
     run: &'r cli::RunName,
-    runs: Option<&String>,
-    config: Option<&str>,
-    controller: Option<config::controller::Name>,
+    reach: &cli::Reach,
 ) -> Result<Option<(config::Client, &'r str)>, String> {
-    if runs.is_some() {
+    let cli::Reach::Configured { config, controller } = reach else {
         return Ok(None);
-    }
+    };
     match (run, config, controller) {
         (cli::RunName::Record(path), _, Some(name)) => Err(format!(
             "`{path}` is a record's path, and `--controller` names controller `{name}`, where a \
@@ -155,8 +144,17 @@ fn client_of<'r>(
         )),
         (cli::RunName::Record(_), None, None) => Ok(None),
         (cli::RunName::Prefix(prefix), config, name) => {
-            let client = client_of_runs(config, name.as_ref())?;
+            let client = client_of_runs(config.as_deref(), name.as_ref())?;
             Ok(client.map(|client| (client, prefix.as_str())))
+        }
+    }
+}
+
+fn reaching(reach: &cli::Reach) -> Result<Option<config::Client>, String> {
+    match reach {
+        cli::Reach::Runs(_) => Ok(None),
+        cli::Reach::Configured { config, controller } => {
+            client_of_runs(config.as_deref(), controller.as_ref())
         }
     }
 }
@@ -175,16 +173,20 @@ fn client_of_runs(
 }
 
 fn run(flags: cli::Run) -> Result<Exit, String> {
-    if let Some(client) = config::client(flags.config.as_deref(), flags.controller.as_ref())? {
+    let controller = match &flags.recording {
+        cli::Recording::On(controller) => Some(controller),
+        cli::Recording::Here(_) => None,
+    };
+    if let Some(client) = config::client(flags.config.as_deref(), controller)? {
         let cli::Run {
             entry,
             args: cli::TaskArgs(args),
-            runs,
+            recording,
             config: _,
-            controller: _,
             wait: cli::Waiting(wait),
         } = flags;
-        unsendable(&client, &[("`--runs`", runs.is_some())])?;
+        let runs = matches!(recording, cli::Recording::Here(Some(_)));
+        unsendable(&client, &[("`--runs`", runs)])?;
         return controller::run(&client, &entry, &args, wait);
     }
     start(
@@ -214,12 +216,10 @@ fn unsendable(client: &config::Client, flags: &[(&str, bool)]) -> Result<(), Str
 fn wait(flags: cli::Wait) -> Result<Exit, String> {
     let cli::Wait {
         run,
-        runs,
-        config,
-        controller,
+        reach,
         printed: cli::Outcome(printed),
     } = flags;
-    if let Some((client, prefix)) = client_of(&run, runs.as_ref(), config.as_deref(), controller)? {
+    if let Some((client, prefix)) = client_of(&run, &reach)? {
         let name = &client.controller.name;
         if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
             && let Some(ending) = record.ending()?
@@ -229,22 +229,20 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
         }
         return controller::wait(&client, prefix, printed);
     }
-    let (record, runs) = found(run, runs)?;
+    let (record, runs) = found(run, reach.runs())?;
     follow(&record, "wait", &next::At::Runs(runs), printed)
 }
 
 fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
     let cli::Cancel {
         run,
-        runs,
-        config,
-        controller,
+        reach,
         any_member,
     } = flags;
-    if let Some((client, prefix)) = client_of(&run, runs.as_ref(), config.as_deref(), controller)? {
+    if let Some((client, prefix)) = client_of(&run, &reach)? {
         return controller::cancel(&client, prefix, any_member);
     }
-    let (record, runs) = found(run, runs)?;
+    let (record, runs) = found(run, reach.runs())?;
     let named = &next::At::Runs(runs);
     if signalled(&record)? {
         say(format_args!(
@@ -266,17 +264,11 @@ fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-fn reap(flags: cli::Reap) -> Result<Exit, String> {
-    let cli::Reap {
-        runs,
-        config,
-        controller,
-    } = flags;
-    if runs.is_none()
-        && let Some(client) = client_of_runs(config.as_deref(), controller.as_ref())?
-    {
+fn reap(reach: cli::Reach) -> Result<Exit, String> {
+    if let Some(client) = reaching(&reach)? {
         return controller::reap(&client);
     }
+    let runs = reach.runs();
     let given = runs.is_some();
     let (runs, absolute) = runs_dir(runs)?;
     let runs = Path::new(&runs);
@@ -290,18 +282,15 @@ fn reap(flags: cli::Reap) -> Result<Exit, String> {
 
 fn ls(flags: cli::Ls) -> Result<Exit, String> {
     let cli::Ls {
-        runs,
-        config,
-        controller,
+        reach,
         all,
         json,
         prefixes,
     } = flags;
-    if runs.is_none()
-        && let Some(client) = client_of_runs(config.as_deref(), controller.as_ref())?
-    {
+    if let Some(client) = reaching(&reach)? {
         return controller::ls(&client, &prefixes, all, json);
     }
+    let runs = reach.runs();
     let given = runs.is_some();
     let (runs, absolute) = runs_dir(runs)?;
     let at = next::At::Runs(absolute);
@@ -321,9 +310,8 @@ fn job(flags: cli::Job) -> Result<Exit, String> {
     let cli::Job { id, tree, run } = flags;
     let job::Prepared { config, controller } = job::prepare(&id, &tree)?;
     let run = cli::Run {
-        runs: None,
+        recording: cli::Recording::On(controller),
         config: Some(config),
-        controller: Some(controller),
         wait: cli::Waiting(None),
         ..run
     };
@@ -337,19 +325,13 @@ fn job(flags: cli::Job) -> Result<Exit, String> {
 }
 
 fn view(flags: cli::View) -> Result<Exit, String> {
-    let cli::View {
-        runs,
-        config,
-        controller,
-        port,
-    } = flags;
-    let (runs, serving) = if runs.is_none()
-        && let Some(client) = client_of_runs(config.as_deref(), controller.as_ref())?
-    {
+    let cli::View { reach, port } = flags;
+    let (runs, serving) = if let Some(client) = reaching(&reach)? {
         let viewing = controller::Viewing::reach(&client)?;
         let serving = format!("controller `{}`'s runs", viewing.name());
         (view::Runs::controller(Box::new(viewing)), serving)
     } else {
+        let runs = reach.runs();
         let given = runs.is_some();
         let (runs, absolute) = runs_dir(runs)?;
         let serving = format!("the runs in {runs}");

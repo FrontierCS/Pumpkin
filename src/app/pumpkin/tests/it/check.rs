@@ -290,13 +290,14 @@ fn tasks() {
     not_utf8.arg(OsStr::from_bytes(b"tasks/\xff/task.star"));
     not_utf8.arg("--arg").arg(OsStr::from_bytes(b"model=\xff"));
     // One problem more than a check shows.
-    let unused: Vec<String> = ('a'..='u').map(|name| format!("--arg={name}=1")).collect();
+    let unused: Vec<String> = ('a'..='u').map(|name| format!("{name}=1")).collect();
     let mut many = vec!["--arg", "model=model-a"];
-    many.extend(unused.iter().map(String::as_str));
+    many.extend(unused.iter().flat_map(|arg| ["--arg", arg.as_str()]));
     let steps = [
         alone,
         bench(&[
-            "--arg=model=model-a",
+            "--arg",
+            "model=model-a",
             "--arg",
             "effort=low",
             "--arg",
@@ -349,7 +350,7 @@ fn tasks() {
             $ env --unset=HOME PATH=<scratch>/bin pumpkin check tasks/bench/task.star --arg model=model-a
             exit status: Some(0)
             buildctl was run: false
-            $ pumpkin check tasks/bench/task.star --arg=model=model-a --arg effort=low --arg deadline=3600
+            $ pumpkin check tasks/bench/task.star --arg model=model-a --arg effort=low --arg deadline=3600
             exit status: Some(0)
             $ pumpkin check tasks/broken/task.star --arg model=model-a
             exit status: Some(1)
@@ -417,7 +418,7 @@ fn tasks() {
             tasks/bench/task.star: `--arg mdoel` is declared by no `arg()` call: give one of `deadline`, `effort`, `model`, `train_timeout`
             pumpkin: tasks/bench/task.star: the task has 2 problems
             pumpkin: to check it again: pumpkin check --arg effrot=low --arg mdoel=x --arg model=model-a <scratch>/tasks/bench/task.star
-            $ pumpkin check tasks/bench/task.star --arg model=model-a --arg=a=1 --arg=b=1 --arg=c=1 --arg=d=1 --arg=e=1 --arg=f=1 --arg=g=1 --arg=h=1 --arg=i=1 --arg=j=1 --arg=k=1 --arg=l=1 --arg=m=1 --arg=n=1 --arg=o=1 --arg=p=1 --arg=q=1 --arg=r=1 --arg=s=1 --arg=t=1 --arg=u=1
+            $ pumpkin check tasks/bench/task.star --arg model=model-a --arg a=1 --arg b=1 --arg c=1 --arg d=1 --arg e=1 --arg f=1 --arg g=1 --arg h=1 --arg i=1 --arg j=1 --arg k=1 --arg l=1 --arg m=1 --arg n=1 --arg o=1 --arg p=1 --arg q=1 --arg r=1 --arg s=1 --arg t=1 --arg u=1
             exit status: Some(1)
             tasks/bench/task.star: `--arg a` is declared by no `arg()` call: give one of `deadline`, `effort`, `model`, `train_timeout`
             tasks/bench/task.star: `--arg b` is declared by no `arg()` call: give one of `deadline`, `effort`, `model`, `train_timeout`
@@ -444,18 +445,15 @@ fn tasks() {
             pumpkin: to check it again: pumpkin check --arg a=1 --arg b=1 --arg c=1 --arg d=1 --arg e=1 --arg f=1 --arg g=1 --arg h=1 --arg i=1 --arg j=1 --arg k=1 --arg l=1 --arg m=1 --arg model=model-a --arg n=1 --arg o=1 --arg p=1 --arg q=1 --arg r=1 --arg s=1 --arg t=1 --arg u=1 <scratch>/tasks/bench/task.star
             $ pumpkin check
             exit status: Some(2)
-            error: the following required arguments were not provided:
-              <entry>...
-
-            Usage: pumpkin check <entry>...
+            pumpkin: <entry>: name a task's entry file
             pumpkin: to read how to use it: pumpkin help check
             $ pumpkin check task.json notes.md --arg model --arg =x --arg a=1 --arg a=2 --arg
             exit status: Some(2)
-            error: invalid value 'task.json' for '<entry>...': `task.json` names no `.star` file: name a task's entry file, whose name ends in `.star`
+            pumpkin: expected a value for `--arg`
             pumpkin: to read how to use it: pumpkin help check
             $ pumpkin check tasks/�/task.star --arg model=�
             exit status: Some(2)
-            error: invalid value 'tasks/�/task.star' for '<entry>...': it isn't UTF-8, as the commands that `pumpkin` says to run next name it: name one that is
+            pumpkin: <entry>: it isn't UTF-8, as the commands that `pumpkin` says to run next name it: name one that is
             pumpkin: to read how to use it: pumpkin help check"#]],
     );
 }
@@ -682,7 +680,7 @@ fn roots() {
     for (target, at) in links {
         symlink(target, scratch.0.join(at)).unwrap();
     }
-    let pumpkin = |entry: &str| Step::from(scratch.pumpkin(&["check", entry, "--arg=model=m"]));
+    let pumpkin = |entry: &str| Step::from(scratch.pumpkin(&["check", entry, "--arg", "model=m"]));
     let steps = [
         pumpkin("repo/tasks/bench/task.star"),
         pumpkin("repo/tasks/loads/task.star"),
@@ -704,16 +702,16 @@ fn roots() {
         false,
         &[],
         &expect![[r#"
-            $ pumpkin check repo/tasks/bench/task.star --arg=model=m
+            $ pumpkin check repo/tasks/bench/task.star --arg model=m
             exit status: Some(0)
-            $ pumpkin check repo/tasks/loads/task.star --arg=model=m
+            $ pumpkin check repo/tasks/loads/task.star --arg model=m
             exit status: Some(1)
             tasks/loads/task.star:3:6: loading `//escape/bench.star`: `escape` is a symbolic link, which could lead out of the root: put what it links to there instead
                 3 | load("//escape/bench.star", "bench_task")
                   |      ^^^^^^^^^^^^^^^^^^^^^
             pumpkin: repo/tasks/loads/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/repo/tasks/loads/task.star
-            $ pumpkin check repo/tasks/linked/task.star --arg=model=m
+            $ pumpkin check repo/tasks/linked/task.star --arg model=m
             exit status: Some(1)
             lib/bench.star:52:19: `tasks/linked/agent` is a symbolic link, which could lead out of the root: put what it links to there instead
                 52 |     agent_image = image("agent/Dockerfile", context = ".", mount = SHARED)
@@ -726,7 +724,7 @@ fn roots() {
                 in `bench_task()`, called at tasks/linked/task.star:5:1
             pumpkin: repo/tasks/linked/task.star: the task has 2 problems
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/repo/tasks/linked/task.star
-            $ pumpkin check repo/tasks/mounted/task.star --arg=model=m
+            $ pumpkin check repo/tasks/mounted/task.star --arg model=m
             exit status: Some(1)
             lib/bench.star:111:18: shared/judge.Dockerfile:1: `busybox` isn't pinned by digest: name it as `<image>@sha256:<64 hexadecimal digits>`, `scratch`, an earlier stage or a named context the build is given
                 111 |         "image": image(recipe, mount = SHARED),
@@ -735,7 +733,7 @@ fn roots() {
                 in `bench_task()`, called at tasks/mounted/task.star:5:1
             pumpkin: repo/tasks/mounted/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/repo/tasks/mounted/task.star
-            $ pumpkin check unshared/tasks/mounted/task.star --arg=model=m
+            $ pumpkin check unshared/tasks/mounted/task.star --arg model=m
             exit status: Some(1)
             lib/bench.star:52:19: `shared` is a symbolic link, which could lead out of the root: put what it links to there instead
                 52 |     agent_image = image("agent/Dockerfile", context = ".", mount = SHARED)
@@ -748,31 +746,31 @@ fn roots() {
                 in `bench_task()`, called at tasks/mounted/task.star:5:1
             pumpkin: unshared/tasks/mounted/task.star: the task has 2 problems
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/unshared/tasks/mounted/task.star
-            $ pumpkin check repo/tasks/none.star --arg=model=m
+            $ pumpkin check repo/tasks/none.star --arg model=m
             exit status: Some(1)
             tasks/none.star: `tasks/none.star` doesn't exist: name a regular file below the root that does
             pumpkin: repo/tasks/none.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/repo/tasks/none.star
-            $ pumpkin check repo/tasks/marked/task.star --arg=model=m
+            $ pumpkin check repo/tasks/marked/task.star --arg model=m
             exit status: Some(1)
             tasks/marked/task.star:1:6: loading `//lib/dir.star`: `lib/dir.star` is no regular file: name a regular file below the root
                 1 | load("//lib/dir.star", "x")
                   |      ^^^^^^^^^^^^^^^^
             pumpkin: repo/tasks/marked/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/repo/tasks/marked/task.star
-            $ pumpkin check repo/tasks/my task/task.star --arg=model=m
+            $ pumpkin check repo/tasks/my task/task.star --arg model=m
             exit status: Some(1)
             pumpkin: repo/tasks/my task/task.star: the entry, below the root <scratch>/repo: `//tasks/my task/task.star` is no label: after `//`, write `/`-separated components of ASCII letters, digits, `.`, `_` and `-`, none of them empty, `.` or `..`
             pumpkin: to check it again: pumpkin check --arg model=m '<scratch>/repo/tasks/my task/task.star'
-            $ pumpkin check outside/task.star --arg=model=m
+            $ pumpkin check outside/task.star --arg model=m
             exit status: Some(1)
             pumpkin: outside/task.star: no directory at or above <scratch>/outside holds `PUMPKIN.star`: put one at the root of the task's repository, where its `//` labels start
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/outside/task.star
-            $ pumpkin check newer/task.star --arg=model=m
+            $ pumpkin check newer/task.star --arg model=m
             exit status: Some(1)
             pumpkin: newer/task.star: <scratch>/newer/PUMPKIN.star:3:3: this pumpkin reads only comments in `PUMPKIN.star`: the repository may need a newer pumpkin
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/newer/task.star
-            $ pumpkin check nested/tasks/bench/task.star --arg=model=m
+            $ pumpkin check nested/tasks/bench/task.star --arg model=m
             exit status: Some(1)
             lib/bench.star:111:18: sub/Dockerfile:1: `busybox` isn't pinned by digest: name it as `<image>@sha256:<64 hexadecimal digits>`, `scratch`, an earlier stage or a named context the build is given
                 111 |         "image": image(recipe, mount = SHARED),
@@ -781,14 +779,14 @@ fn roots() {
                 in `bench_task()`, called at tasks/bench/task.star:5:1
             pumpkin: nested/tasks/bench/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/nested/tasks/bench/task.star
-            $ pumpkin check outer/inner/task.star --arg=model=m
+            $ pumpkin check outer/inner/task.star --arg model=m
             exit status: Some(1)
             task.star:3:6: loading `//lib/bench.star`: `lib/bench.star` doesn't exist: name a regular file below the root that does
                 3 | load("//lib/bench.star", "bench_task")
                   |      ^^^^^^^^^^^^^^^^^^
             pumpkin: outer/inner/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/outer/inner/task.star
-            $ pumpkin check linkmark/task.star --arg=model=m
+            $ pumpkin check linkmark/task.star --arg model=m
             exit status: Some(1)
             pumpkin: linkmark/task.star: <scratch>/linkmark/PUMPKIN.star: `PUMPKIN.star` is a symbolic link, which could lead out of the root: put what it links to there instead
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/linkmark/task.star"#]],
@@ -813,7 +811,7 @@ fn library_labels_never_read_task_files() {
     scratch.write("images/harness/two/README", "");
     let loads = "load(\"@pumpkin//harness/codex/codex.star\", \"codex\")\n";
     scratch.write("tasks/loads/task.star", loads);
-    let pumpkin = |entry: &str| Step::from(scratch.pumpkin(&["check", entry, "--arg=model=m"]));
+    let pumpkin = |entry: &str| Step::from(scratch.pumpkin(&["check", entry, "--arg", "model=m"]));
     let steps = [
         pumpkin("tasks/loads/task.star"),
         pumpkin("images/tasks/bench/task.star"),
@@ -824,14 +822,14 @@ fn library_labels_never_read_task_files() {
         false,
         &[],
         &expect![[r#"
-            $ pumpkin check tasks/loads/task.star --arg=model=m
+            $ pumpkin check tasks/loads/task.star --arg model=m
             exit status: Some(1)
             tasks/loads/task.star:1:6: loading `@pumpkin//harness/codex/codex.star`: `@pumpkin//harness/codex/codex.star` names no regular file of the standard library: use a `//` label for a regular file in the task
                 1 | load("@pumpkin//harness/codex/codex.star", "codex")
                   |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
             pumpkin: tasks/loads/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/tasks/loads/task.star
-            $ pumpkin check images/tasks/bench/task.star --arg=model=m
+            $ pumpkin check images/tasks/bench/task.star --arg model=m
             exit status: Some(1)
             lib/bench.star:52:19: `@pumpkin//harness/one` names no directory of the standard library: use a `//` label for a directory in the task
                 52 |     agent_image = image(

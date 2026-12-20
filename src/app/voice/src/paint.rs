@@ -16,7 +16,7 @@ pub const GOOD: Style = AnsiColor::Green.on_default();
 pub const WARN: Style = AnsiColor::Yellow.on_default();
 pub const BAD: Style = AnsiColor::Red.on_default().bold();
 
-/// Whether what goes to `stream` is styled, as anstream decides it for clap's help.
+/// Whether what goes to `stream` is styled, as anstream decides it.
 pub fn styled(stream: &impl RawStream) -> bool {
     match AutoStream::choice(stream) {
         ColorChoice::Never => false,

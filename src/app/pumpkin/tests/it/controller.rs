@@ -2599,11 +2599,11 @@ fn serve_refuses_member() {
             $ pumpkin ls
             exit status: Some(1)
             pumpkin: the link to controller `alice` wrote to its standard error:
-                error: invalid value 'Bad!' for '--member <member>': `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
+                pumpkin: --member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
                 pumpkin: to read how to use it: pumpkin controller serve --help
             pumpkin: controller `alice` didn't answer: ended before its hello: opening it again now, attempt 2 of 8
             pumpkin: the link to controller `alice` wrote to its standard error:
-                error: invalid value 'Bad!' for '--member <member>': `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
+                pumpkin: --member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
                 pumpkin: to read how to use it: pumpkin controller serve --help
             pumpkin: controller `alice` didn't answer: ended before its hello"#]],
     );

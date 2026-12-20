@@ -32,24 +32,31 @@ use crate::driver::{Driver, Handoff};
 use crate::{Reader, cli, closing_problems, config_path, driver, runs_dir};
 
 pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, String> {
-    let (_, runs) = runs_dir(flags.runs.clone())?;
+    let given = match &flags.recording {
+        cli::Recording::Here(given) => given.clone(),
+        cli::Recording::On(_) => None,
+    };
+    let (_, runs) = runs_dir(given)?;
     let cli::Waiting(wait) = flags.wait;
     let flags = cli::Run {
-        runs: flags.runs.as_ref().map(|_| runs.clone()),
+        recording: match flags.recording {
+            cli::Recording::Here(given) => cli::Recording::Here(given.map(|_| runs.clone())),
+            on @ cli::Recording::On(_) => on,
+        },
         ..flags
     };
-    let named = &match &flags.controller {
-        Some(controller) => next::At::Controller {
+    let named = &match &flags.recording {
+        cli::Recording::On(controller) => next::At::Controller {
             config: None,
             name: controller.to_string(),
         },
-        None => next::At::Runs(runs.clone()),
+        cli::Recording::Here(_) => next::At::Runs(runs.clone()),
     };
     let mut args: Vec<OsString> = vec!["run".into()];
     for (flag, value) in flags.given() {
         args.extend([flag.into(), value.into()]);
     }
-    if let Some(controller) = &flags.controller {
+    if let cli::Recording::On(controller) = &flags.recording {
         args.extend(["--controller".into(), controller.to_string().into()]);
     }
     args.extend(arg_flags(&flags.args.0).map(OsString::from));
@@ -119,7 +126,11 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let (id, reader, run) = driver_started(driver)?;
     let words = recorded_args(&run)?;
     let again = (reader == Reader::Operator).then(|| next::run_again(&words));
-    let (runs, _) = runs_dir(run.runs.clone())?;
+    let given = match &run.recording {
+        cli::Recording::Here(runs) => runs.clone(),
+        cli::Recording::On(_) => None,
+    };
+    let (runs, _) = runs_dir(given)?;
     let config = config_path(run.config.clone())?;
     let sandboxd = embedded::path(Embedded::Sandboxd).map_err(|error| {
         format!("a run's sandboxes run the `sandboxd` that `pumpkin` embeds: {error}")
@@ -240,8 +251,8 @@ fn build_local<'e>(
     buildkit: &'e mut Option<BuildKit>,
     reader: Reader,
 ) -> Result<Prepared<'e>, String> {
-    let offered = match (reader, run.controller.as_ref()) {
-        (Reader::Follower, Some(name)) => Offered::Controller { name },
+    let offered = match (reader, &run.recording) {
+        (Reader::Follower, cli::Recording::On(name)) => Offered::Controller { name },
         _ => Offered::Here {
             entry: Path::new(run.entry.path()),
             config,

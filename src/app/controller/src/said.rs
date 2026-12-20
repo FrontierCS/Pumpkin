@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use stdx::unpoisoned;
 
-// The most of a link's standard error that is kept: enough for a clap usage error or a panic's
+// The most of a link's standard error that is kept: enough for a usage error or a panic's
 // message. Kubernetes bounds a response's warnings at 4 Ki runes:
 // https://github.com/kubernetes/kubernetes/blob/ab69524f795c42094a6630298ff53f3c3ebab7f4/staging/src/k8s.io/apiserver/pkg/endpoints/filters/warning.go#L39-L42
 const SAID_TAIL_BYTES: usize = 4096;

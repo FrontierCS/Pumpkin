@@ -99,7 +99,7 @@ The model route stays closed, so a request reaches only the models its workflow 
 
 A provider's sweep touches only sandboxes with the run's tag, so runs sharing a provider never reach each other's sandboxes. A provider call depends only on its arguments and what the platform holds, never on an earlier call, so a new process can reap a run from its record. No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. The runtime depends on no provider's crate, even in tests, so it is written once against `Provider`. Every run deadline is a time on the host's clock, so a host that simulates time can decide every time-dependent outcome.
 
-The crates that `pumpkin` calls take values rather than flags, so none depends on `clap` or on `pumpkin`. No host's crate depends on `controller-host`, so what both use is in `host`. `install`, `members` and `retention` do no I/O, so their tests pin each rule on values. `view` and `ls` read records only through the runtime's readers, so they agree on a run, and `ls`, `wait`, and `view` share `progress`, so they describe a run alike. Only tests depend on `test-support`.
+The crates that `pumpkin` calls take values rather than flags, so none depends on `xflags` or on `pumpkin`. No host's crate depends on `controller-host`, so what both use is in `host`. `install`, `members` and `retention` do no I/O, so their tests pin each rule on values. `view` and `ls` read records only through the runtime's readers, so they agree on a run, and `ls`, `wait`, and `view` share `progress`, so they describe a run alike. Only tests depend on `test-support`.
 
 ### Security model
 

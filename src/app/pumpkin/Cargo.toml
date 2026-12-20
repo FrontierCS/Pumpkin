@@ -11,7 +11,6 @@ test = false
 aws.workspace = true
 aws-host.workspace = true
 carrier.workspace = true
-clap.workspace = true
 config.workspace = true
 containerd.workspace = true
 containerd-provider.workspace = true
@@ -39,6 +38,7 @@ view.workspace = true
 voice.workspace = true
 webpki-roots.workspace = true
 workspace.workspace = true
+xflags.workspace = true
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { workspace = true, features = ["no_thp"] }
