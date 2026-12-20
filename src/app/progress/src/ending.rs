@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 use std::{fmt, fs};
 
 use runtime::{BUILD, Ending, Record};
-use schema::ir::Name;
-use serde_json::Value;
 use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 
@@ -172,16 +170,15 @@ pub fn end(
     args: &[String],
 ) -> Result<Exit, String> {
     let id = record.id();
-    let (exit, how) = match ending {
-        Ending::Returned { values } => (Exit::Success, returned(values)),
-        Ending::NoResult(why) => (Exit::Partial, why.clone()),
-        Ending::Stopped(stopped) => (Exit::Failure, stopped.to_string()),
+    let how = how_ended(ending);
+    let exit = match ending {
+        Ending::Returned { .. } => Exit::Success,
+        Ending::NoResult(_) => Exit::Partial,
+        Ending::Stopped(_) => Exit::Failure,
         // It has no `outcome.json` to print.
         Ending::Lost => {
-            let how = "is lost: its driver ended without writing outcome.json, so nothing says \
-                       how it ended";
             summarize(record);
-            say(closing(id, how, record.dir()));
+            say(closing(id, &how, record.dir()));
             again(record, args);
             advise("remove what it left", &next::of_run("cancel", at, id));
             advise("remove what every run that has ended left", &next::reap(at));
@@ -260,12 +257,17 @@ pub fn here(
     Ok(words)
 }
 
-pub fn returned(values: &[(Name, Value)]) -> String {
-    if values.is_empty() {
-        "finished with a result".to_owned()
-    } else {
-        let shown = crate::shown_values(values);
-        format!("finished with a result ({shown})")
+pub fn how_ended(ending: &Ending) -> String {
+    match ending {
+        Ending::Returned { values } if values.is_empty() => "finished with a result".to_owned(),
+        Ending::Returned { values } => {
+            format!("finished with a result ({})", crate::shown_values(values))
+        }
+        Ending::NoResult(why) => why.clone(),
+        Ending::Stopped(stopped) => stopped.to_string(),
+        Ending::Lost => "is lost: its driver ended without writing outcome.json, so nothing says \
+                         how it ended"
+            .to_owned(),
     }
 }
 

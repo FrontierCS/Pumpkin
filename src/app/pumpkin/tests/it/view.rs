@@ -1466,8 +1466,10 @@ fn states_failures() {
         Some(returned(1.0)),
         &lease_places(Prices::Both),
     );
+    let lost = "20261110-193000-00000017";
+    write_record(&scratch, lost, true, None);
     let served = Served::start(&scratch);
-    let steps = [routed, unjudged, went_on].map(|id| {
+    let steps = [routed, unjudged, went_on, lost].map(|id| {
         let run = served.get(&format!("/api/runs/{id}"));
         let failures = fields(&json!({ "failures": run["failures"] }), &["failures"]);
         Step::Ran(format!(
@@ -1496,6 +1498,10 @@ fn states_failures() {
         failures:
           {"at":2.0,"evidence":[],"mark":{"at":2.0,"between":["solver","trainer"],"lane":"job 0","record":480,"role":"trainer"},"reason":"the job's sandbox didn't start","state":"failed","subject":{"job":0,"kind":"call"}}
           {"at":3.0,"evidence":[],"mark":{"at":3.0,"between":["solver","gpu"],"lane":"lease 0","record":605,"role":"gpu"},"reason":"the runner's sandbox didn't start","state":"failed","subject":{"kind":"lease","lease":0}}
+
+        "lost": "Run 20261110-193000-00000017 is lost: its driver ended without writing outcome.json, so nothing says how it ended"
+        failure: null
+        failures:
     "#]],
     );
 }

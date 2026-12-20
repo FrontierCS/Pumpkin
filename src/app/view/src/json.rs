@@ -109,15 +109,6 @@ fn result_json(ending: Option<&Ending>) -> Value {
     json!({ "values": values })
 }
 
-fn how(ending: &Ending) -> String {
-    match ending {
-        Ending::Returned { values } => progress::ending::returned(values),
-        Ending::NoResult(why) => why.clone(),
-        Ending::Stopped(stopped) => stopped.to_string(),
-        Ending::Lost => "is lost: its driver ended without writing outcome.json".to_owned(),
-    }
-}
-
 struct Status {
     state: &'static str,
     verdict: String,
@@ -133,7 +124,7 @@ fn status(held: &Held, row: &Row) -> Status {
         .filter(|_| held.ending.is_none())
         .map(|phase| (phase, progress::time(phase), progress::bound(phase)));
     let verdict = match (&held.ending, &phase) {
-        (Some(ending), _) => format!("Run {id} {}", how(ending)),
+        (Some(ending), _) => format!("Run {id} {}", progress::ending::how_ended(ending)),
         (None, Some((phase, time, bound))) if !publishing => {
             let (first, others) = phase.name.split_at(1);
             let first = first.to_uppercase();
