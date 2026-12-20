@@ -6,7 +6,7 @@ This page is for task authors whose roles use models, and for operators who conf
 
 ## Harnesses
 
-The task repository owns its harness adapters and version pins. Copy the adapters you use from `docs/examples/harness/` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory, and `harness/node/` for an adapter that loads it. Loads and image contexts then start with `//harness/`. For example, the [Codex task](examples/codex/task.star) uses `load("//harness/codex/codex.star", "codex")`.
+The task repository owns its harness adapters and version pins. Copy the adapters you use from `docs/examples/harness/` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory, and `harness/node/` for an adapter that loads it. Loads and image contexts then start with `//harness/`.
 
 ## A route
 
@@ -26,31 +26,27 @@ List the route's entries under the role's `egress.model`. The [Codex harness](ex
 
 <!-- endinclude -->
 
-Choose an `api` from its [values](workflows.md#keys). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
+Choose an `api` from its [values](workflows.md#keys).
 
 The route refuses requests that use provider-side state, run provider-side tools, or ask the model provider to fetch external URLs.
 
-Each API passes its own headers. Use `request_headers` to forward additional headers upstream and `response_headers` to pass others back to the code in the sandbox. `pumpkin check` refuses names that it knows carry a credential, select an account, or sign a request, such as `authorization`. It cannot know every such header, so keep any it misses off the lists.
+Each API passes its own headers, and `request_headers` and `response_headers` add others. `pumpkin check` refuses names that it knows carry a credential, select an account, or sign a request, such as `authorization`. It cannot know every such header, so keep any it misses off the lists.
 
-Inside the sandbox, a harness sends requests to `MODEL_URL`, the endpoint that `sandboxd` serves, with no key or a stand-in that the route drops.
+Inside the sandbox, a harness sends requests to `MODEL_URL`, the endpoint that `sandboxd` serves. The route drops any key the harness sends, and the driver adds the upstream's.
 
 ## A budget
 
-Set `budget.microusd` in millionths of a US dollar. For example, `15 * USD` gives the role $15 to spend across all models in that entry. Omit `budget` to leave the entry unbounded.
+A route entry's [`budget`](workflows.md#keys) limits what a role spends across the entry's models, in millionths of a US dollar: `15 * USD` is $15. An entry with no `budget` is unbounded.
 
-Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. A run needs prices for every token kind of every budgeted model. With a configuration, `pumpkin check` also needs those prices, and an upstream with a readable key file for each route entry's models. Without one, it skips these checks.
+Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. `pumpkin check --config` finds a missing price or an unreadable key file before a run does.
 
-Once recorded spend reaches the budget, later requests through that entry get HTTP 400 with the entry's model names. Other entries remain available. Requests already in flight are still answered, so spend can pass the budget. A response that reports no usage adds nothing, so a budget never caps an upstream that doesn't report usage.
-
-In the `pumpkin wait` summary, each `budget <role> (<models>)` line compares spend with the entry's budget.
+Once recorded spend reaches the budget, the entry refuses later requests. Other entries remain available. Requests already in flight are still answered, so spend can pass the budget. A response that reports no usage adds nothing, so a budget never caps an upstream that doesn't report usage.
 
 ## Upstreams and prices
 
 For each upstream, add an `[upstreams.<name>]` table to the machine's configuration, with the keys that [Configuration](configuration.md#keys) gives.
 
-If a model goes quiet while producing a response, you can allow longer gaps by setting `idle_read_timeout_seconds = 600` in its upstream table. For a controller run, set it on the machine that submits the run.
-
-In `log.jsonl`, look for `"kind":"idle_read"` and the configured number of seconds in the answer's cut reason. If the agent itself gives up sooner, increasing this setting won't extend the agent's wait.
+If a model goes quiet while producing a response, you can allow longer gaps with its upstream's `idle_read_timeout_seconds`. If the agent itself gives up sooner, increasing this setting won't extend the agent's wait.
 
 The driver reads the key and adds it to admitted requests. See the [record](record.md) for exchanges and the prices in effect at startup.
 
