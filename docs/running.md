@@ -14,13 +14,34 @@ Use `./pumpkin docs` and `./pumpkin examples` to list the guides and examples fo
 ./pumpkin examples hello
 ```
 
-A section includes its subheadings. Use the part after `#` in a link to the guide. Add `--path` to print the absolute path of the containing file. With no name, `--path` prints the directory. The examples directory also holds the [local configuration](examples/containerd.toml).
+A section includes its subheadings. Use the part after `#` in a link to the guide. With `--path`, a named guide or section gives the path to the Markdown file and a named example gives the path to its **entry file**. For example, `./pumpkin examples --path hello` points to `hello/task.star`. Omit the name to locate the directory with all the files.
 
 ```sh
 ./pumpkin docs --path
 ./pumpkin examples --path hello
 ./pumpkin examples --path containerd.toml
 ```
+
+### Running an example on a controller
+
+You can run Hello directly from the release cache with the [local configuration](examples/containerd.toml). A [controller submission](providers.md#submitting-a-job) sends files from the entry file's Git repository. Copy the example into your repository first.
+
+From the Git repository containing `./pumpkin`, create a fresh [task root](language.md#files-and-load) and copy the whole Hello directory. Keep the name `hello` so that `//hello/count.star` and the other loads resolve. You can try the files before staging or committing them.
+
+```sh
+mkdir trial &&
+    cp "$(./pumpkin examples --path)/PUMPKIN.star" trial/ &&
+    cp --recursive "$(./pumpkin examples --path)/hello" trial/
+```
+
+Replace `lab` with the name in your [client configuration](configuration.md#examples). The first command checks the task locally. The second submits a job and can incur charges.
+
+```sh
+./pumpkin check trial/hello/task.star --config ~/.config/pumpkin/pumpkin.toml
+./pumpkin run trial/hello/task.star --config ~/.config/pumpkin/pumpkin.toml --controller lab --wait
+```
+
+To read the result again, use `./pumpkin wait --outcome` with the same `--config` and `--controller` and the run ID. A unique prefix of the ID or its random digits also works.
 
 ## Installing
 
@@ -52,7 +73,7 @@ The machine's configuration is `~/.config/pumpkin/pumpkin.toml`, unless a comman
 
 ## Checking a task
 
-Run `pumpkin check` before `run`: it needs no daemon or network, and prints nothing when the task passes. [Formatting and the lint](language.md#formatting-and-the-lint) gives the rules of `pumpkin fmt` and of the lint.
+Run `pumpkin check` before `run`. It needs no daemon or network and prints nothing when the task passes. Use the same `--config` file for both. `check` does not accept `--controller`. With a client configuration it checks model routes locally and leaves sandbox placement to the controller at run time. [Formatting and the lint](language.md#formatting-and-the-lint) gives the rules of `pumpkin fmt` and of the lint.
 
 ## Running
 

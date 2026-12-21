@@ -22,7 +22,9 @@ These tasks show Pumpkin's features. Start with Hello, which the README's [Start
 
 <!-- endsnapshot -->
 
-Run these commands beside the [launcher](../running.md#installing). Use `./pumpkin examples` to list the examples and `./pumpkin examples --path` to find their directory. Each command names a [configuration](../running.md#the-machines-configuration) explicitly so it won't use a controller from your default configuration.
+## Running locally
+
+Run these commands beside the [launcher](../running.md#installing). They read the examples from the release cache and use a local [configuration](../running.md#the-machines-configuration). To submit a job instead, [copy the example into your Git repository](../running.md#running-an-example-on-a-controller) first.
 
 ```sh
 ./pumpkin run "$(./pumpkin examples --path team)" --config "$(./pumpkin examples --path containerd.toml)" --wait
@@ -40,7 +42,7 @@ name = "model-a"
 upstream_name = "provider/model-a"
 ```
 
-Then name the model with `--arg model`. For Codex, give a Responses API model that supports Codex's native tools:
+To run Codex locally, name a Responses API model that supports Codex's native tools:
 
 ```sh
 ./pumpkin run "$(./pumpkin examples --path codex)" --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait
@@ -48,4 +50,6 @@ Then name the model with `--arg model`. For Codex, give a Responses API model th
 
 Model spending is uncapped unless you set a budget. For example, `--arg budget_microusd=500000` gives each agent of a task that loads [budget.star](budget.star) a $0.50 [model budget](../models.md#a-budget), which needs the model priced in the configuration.
 
-To copy a task into a task repository of your own, copy its directory, `PUMPKIN.star`, `budget.star` if the task loads it, and the [harness adapters](../models.md#harnesses) it loads.
+## Copying examples
+
+Use `./pumpkin examples --path` to find the examples directory. Copy `PUMPKIN.star` and the task directory as in [the controller example](../running.md#running-an-example-on-a-controller). For tasks that load `budget.star` or [harness adapters](../models.md#harnesses), copy those too, keeping their paths relative to `PUMPKIN.star`.
