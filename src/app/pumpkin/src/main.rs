@@ -19,7 +19,7 @@ mod guides;
 mod keydir;
 mod run;
 
-use progress::ending::{Printed, end, follow, here};
+use progress::ending::{Printed, end, follow};
 use progress::listing::{listed_in, printed_listing, said_beside};
 use reap::{ReapedRuns, STOPPING, Scope, signalled};
 use run::{driver_run, start};
@@ -225,8 +225,7 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
         if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
             && let Some(ending) = record.ending()?
         {
-            let args = here(&record, client.config.as_deref(), Some(&name.to_string()))?;
-            return end(&record, &ending, printed, &controller::at(&client), &args);
+            return end(&record, &ending, printed, &controller::at(&client));
         }
         return controller::wait(&client, prefix, printed);
     }
@@ -254,7 +253,7 @@ fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
     }
     let reached = Scope::Local.ended(&record)??.said(named)?;
     let ending = record.wait(|| {})?;
-    end(&record, &ending, Printed::Nothing, named, record.args())?;
+    end(&record, &ending, Printed::Nothing, named)?;
     if !reached {
         advise(
             "remove what it left once its provider can be reached",
@@ -502,7 +501,7 @@ fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result<BuildKit, 
     let workspace = Workspace::find()?;
     let mut buildkit = BuildKit::connect(config, &workspace.buildkit())?;
     if reader == Reader::Follower
-        && let Some(scratch) = controller_host::staging_dir(workspace.repository())?
+        && let Some(scratch) = controller_host::staging_dir(workspace.parent())?
     {
         buildkit = buildkit.with_staging_dir(scratch);
     }

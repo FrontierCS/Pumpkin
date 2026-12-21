@@ -24,7 +24,7 @@ These tasks show Pumpkin's features. Start with Hello, which the README's [Start
 
 ## Running locally
 
-Run these commands beside the [launcher](../running.md#installing). They read the examples from the release cache and use a local [configuration](../running.md#the-machines-configuration). To submit a job instead, [copy the example into your Git repository](../running.md#running-an-example-on-a-controller) first.
+Run these commands beside the [launcher](../running.md#installing). They read the examples from the release cache and use a local [configuration](../running.md#the-machines-configuration). You can also [run an example on a controller](../running.md#running-an-example-on-a-controller).
 
 ```sh
 ./pumpkin run "$(./pumpkin examples --path team)" --config "$(./pumpkin examples --path containerd.toml)" --wait
@@ -52,4 +52,4 @@ Model spending is uncapped unless you set a budget. For example, `--arg budget_m
 
 ## Copying examples
 
-Use `./pumpkin examples --path` to find the examples directory. Copy `PUMPKIN.star` and the task directory as in [the controller example](../running.md#running-an-example-on-a-controller). For tasks that load `budget.star` or [harness adapters](../models.md#harnesses), copy those too, keeping their paths relative to `PUMPKIN.star`.
+Use `./pumpkin examples --path` to find the examples directory. To edit an example, copy `PUMPKIN.star` and its task directory into a new directory. For tasks that load `budget.star` or [harness adapters](../models.md#harnesses), copy those too, keeping their paths relative to `PUMPKIN.star`.

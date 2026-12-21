@@ -32,7 +32,7 @@ pub fn start(
     let id = id.as_str();
     let dir = home.join(JOBS).join(id);
     let keys_match = start.key_bytes.len() == start.sent.upstreams.key_files().len();
-    if preflight::check(&dir, &start.repo, keys_match)? == preflight::Decision::AlreadyStarted {
+    if preflight::check(&dir, &start.project, keys_match)? == preflight::Decision::AlreadyStarted {
         return Ok(StartAnswer::AlreadyStarted);
     }
     let envelopes = match super::drain_status(&aws_host::JOB.settings) {
@@ -73,7 +73,7 @@ pub fn start(
     let pumpkin = installed(home, &start.install)?;
     let job = new_job(&home.join(JOBS), id, member, envelopes)?;
     let sent = new_job_dir(&jobs, id, 0o700)?;
-    let tree = new_job_dir(&home.join(TREES).join(&start.repo), id, 0o755)?;
+    let tree = new_job_dir(&home.join(TREES).join(&start.project), id, 0o755)?;
     let workspace = home.join(workspace::DIR);
     symlink(&workspace, tree.path().join(workspace::DIR)).context(tree.path().display())?;
     write_sent(&start, sent.path(), secrets)?;
@@ -258,6 +258,9 @@ fn write_sent(start: &JobStart, sent: &Path, secrets: &Secrets<'_>) -> Result<()
             .and_then(|mut file| file.write_all(bytes))
             .context(path.display())
     };
+    let args =
+        serde_json::to_vec(&start.operator_args).context("encoding the operator's arguments")?;
+    write(super::OPERATOR_ARGS, &args)?;
     write(SENT_CONFIG, config.as_bytes())?;
     let Secrets { keys, credentials } = secrets;
     for (name, key) in start.sent.upstreams.key_files().zip(keys) {

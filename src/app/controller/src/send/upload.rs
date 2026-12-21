@@ -68,13 +68,13 @@ pub fn send(
 ) -> Result<(), Unlinked> {
     // Set to `None` once the peer's link is cut, so that the rest goes on the open one.
     let mut peer = Some(peer);
-    let text = hashed.manifest.text();
+    let text = &hashed.text;
     let request = || Lacks {
-        manifest: manifest::sha256(&text),
+        manifest: manifest::sha256(text),
         body_bytes: text.len(),
     };
     'lacks: loop {
-        let mut missing = linked.ask_with_body(reached, request(), &text)??;
+        let mut missing = linked.ask_with_body(reached, request(), text)??;
         let bytes = missing.iter().map(remaining).sum();
         if previous
             .replace(bytes)
@@ -209,13 +209,10 @@ fn put(
 ) -> Result<bool, Unlinked> {
     let mut inputs = Vec::new();
     let opened: Result<(), String> = group.iter().try_for_each(|blob| {
-        let source = hashed.sources.get(&blob.digest).ok_or_else(|| {
-            format!(
-                "the controller asked for an unknown blob {}: send the task again",
-                blob.digest.hex()
-            )
-        })?;
-        inputs.push((blob, source.at(blob.held_bytes, blob.size_bytes)?));
+        inputs.push((
+            blob,
+            hashed.open(&blob.digest, blob.held_bytes, blob.size_bytes)?,
+        ));
         Ok(())
     });
     let sent = &group[..inputs.len()];

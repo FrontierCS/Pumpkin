@@ -60,7 +60,7 @@ pub fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, Strin
             if let Some(printed) = wait {
                 following(&record, "run");
                 let ending = followed(&record)?;
-                return end(&record, &ending, printed, named, record.args());
+                return end(&record, &ending, printed, named);
             }
             if reader == Reader::Operator {
                 advise("follow it", &next::of_run("wait", named, id));
@@ -151,7 +151,12 @@ pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let on = placed_on.as_ref().map(Connected::provider);
     let unit = (reader == Reader::Follower)
         .then(|| format!("{}.service", controller_host::unit_name(&id)));
+    let operator_args = match reader {
+        Reader::Operator => None,
+        Reader::Follower => Some(controller_host::operator_args(&id)?),
+    };
     let kept = Recorded {
+        operator_args: operator_args.as_deref(),
         args: &words,
         prices: &prices,
         sources: sources.texts(),

@@ -48,7 +48,7 @@ pub fn follow(
         following(record, command);
         followed(record)?
     };
-    end(record, &ending, printed, at, record.args())
+    end(record, &ending, printed, at)
 }
 
 // The first pause is short, to see soon what has just happened, the run's end most of all, and it
@@ -160,14 +160,12 @@ pub fn following(record: &Record, command: &str) {
 /// Prints what `printed` asks for, then says how the run ended, with the commands to run next.
 ///
 /// It gives the exit status: success if the run finished with a result, [`Exit::Partial`] if it
-/// finished without one, and failure if it failed, was interrupted or was lost. `args` are those
-/// that run it again.
+/// finished without one, and failure if it failed, was interrupted or was lost.
 pub fn end(
     record: &Record,
     ending: &Ending,
     printed: Printed,
     at: &next::At,
-    args: &[String],
 ) -> Result<Exit, String> {
     let id = record.id();
     let how = how_ended(ending);
@@ -179,7 +177,7 @@ pub fn end(
         Ending::Lost => {
             summarize(record);
             say(closing(id, &how, record.dir()));
-            again(record, args);
+            again(record, at);
             advise("remove what it left", &next::of_run("cancel", at, id));
             advise("remove what every run that has ended left", &next::reap(at));
             return Ok(Exit::Failure);
@@ -188,7 +186,7 @@ pub fn end(
     printed.print(record.dir())?;
     summarize(record);
     say(closing(id, &how, record.dir()));
-    again(record, args);
+    again(record, at);
     Ok(exit)
 }
 
@@ -203,7 +201,7 @@ fn summarize(record: &Record) {
     }
 }
 
-fn again(record: &Record, args: &[String]) {
+fn again(record: &Record, at: &next::At) {
     if let Some(build) = record.other_build() {
         say(format_args!(
             "run {} was made by pumpkin {build}, and this is pumpkin {BUILD}: to run it as it \
@@ -211,50 +209,17 @@ fn again(record: &Record, args: &[String]) {
             record.id()
         ));
     }
-    advise("run it again", &next::run_again(args));
+    if let Some(args) = rerun_args(record, at) {
+        advise("run it again", &next::run_again(args));
+    }
 }
 
-/// The command line of a run that went to the controller, for this machine.
-///
-/// The task's entry is its path in this machine's repository, whose files the run's tree holds
-/// where the repository does. The job's `--config` is left out, and `config` and `controller`, if
-/// given, are named by `--config` and `--controller`. A record whose command doesn't end with an
-/// entry below the run's tree on the controller gives its command as it is.
-pub fn here(
-    record: &Record,
-    config: Option<&str>,
-    controller: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let args = record.args();
-    let tree = format!("/{}/", record.id());
-    let below = args.split_last().and_then(|(entry, flags)| {
-        let (_, below) = entry.split_once(&tree)?;
-        Some((below, flags))
-    });
-    let Some((below, flags)) = below else {
-        return Ok(args.to_vec());
-    };
-    let mut words = Vec::new();
-    if let Some(config) = config {
-        words.extend([
-            "--config".to_owned(),
-            workspace::absolute_utf8(config, "the configuration")?,
-        ]);
+pub fn rerun_args<'a>(record: &'a Record, at: &next::At) -> Option<&'a [String]> {
+    match (record.operator_args(), at) {
+        (Some(args), _) => Some(args),
+        (None, next::At::Runs(_)) => Some(record.args()),
+        (None, next::At::Controller { .. }) => None,
     }
-    if let Some(controller) = controller {
-        words.extend(["--controller".to_owned(), controller.to_owned()]);
-    }
-    let mut flags = flags.iter();
-    while let Some(flag) = flags.next() {
-        if flag == "--config" {
-            flags.next();
-        } else {
-            words.push(flag.clone());
-        }
-    }
-    let entry = workspace::Workspace::find()?.repository().join(below);
-    words.push(entry.to_string_lossy().into_owned());
-    Ok(words)
 }
 
 pub fn how_ended(ending: &Ending) -> String {

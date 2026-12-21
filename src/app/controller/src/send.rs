@@ -1,10 +1,7 @@
 mod upload;
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use controller_protocol::link::store::Missing;
@@ -13,12 +10,10 @@ use controller_protocol::manifest;
 use provider::RunTag;
 use schema::words::size;
 use schema::workflow::Workflow;
-use stdx::Context as _;
-use stdx::process::{Bound, Echo, Environment, Failure, Run};
 use voice::say;
 
 use super::linking::Build;
-use super::{Name, Reached, SHORT_TIMEOUT};
+use super::{Name, Reached};
 use crate::hashed::{self, Hashed};
 
 // How often a send says how much it has sent: often enough that a person sees a send move, and
@@ -30,99 +25,59 @@ const PROGRESS: Duration = Duration::from_secs(15);
 pub struct Tree {
     hashed: Hashed,
     entry: String,
-    repo: String,
+    project: String,
+    operator_entry: String,
     pub workflow: Workflow,
 }
 
 pub fn tree(entry: &task::Entry, args: &task::Args) -> Result<Tree, String> {
-    let path = fs::canonicalize(entry.path()).context(entry.path())?;
-    let dir = path.parent().unwrap_or(Path::new("/"));
-    let git = |dir: &Path, args: &[&str]| {
-        let mut git = stdx::process::command("git", Environment::Only(&["HOME", "PATH"]));
-        git.arg("-C").arg(dir).args(args);
-        let name = format!("git {}", args[0]);
-        let how = Run::new(Bound::Within(SHORT_TIMEOUT), Echo::Silent).named(&name);
-        stdx::process::run(&mut git, how).map(|output| output.stdout)
-    };
-    let top = git(dir, &["rev-parse", "--show-toplevel"]).map_err(|failure| match failure {
-        Failure::Exited { .. } => format!(
-            "{entry}: {}: a run on the controller sends the entry's git repository: put it in one",
-            failure.unadvised()
-        ),
-        Failure::Unstarted { .. } | Failure::Unwatched { .. } | Failure::Unended { .. } => {
-            format!("{entry}: {failure}")
-        }
-    })?;
-    let top = Path::new(OsStr::from_bytes(top.trim_suffix(b"\n")));
-    let top = fs::canonicalize(top).context(top.display())?;
-    let below = path.strip_prefix(&top).map_err(|_| {
-        format!(
-            "{entry}: {} is outside its git repository, {}: put the entry in the repository",
-            path.display(),
-            top.display()
-        )
-    })?;
-    let below = below.to_str().ok_or_else(|| {
-        format!(
-            "{entry}: its path below the git repository isn't UTF-8: rename it so it can be sent \
-             to the controller"
-        )
-    })?;
     let reach = match task::reached(entry, args)? {
         Ok(reach) => reach,
         Err(problems) => return Err(task::problems(entry, &problems)),
     };
-    let pathspecs = pathspecs(entry, &reach.root, &reach.paths, &top)?;
-    // Without `--exclude-standard`, `--others` lists the files that git ignores too: a file that a
-    // script made where the task reaches, and that git ignores, is the task's all the same, as
-    // cargo packages what `include` names whatever git ignores:
-    // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/doc/book/src/reference/manifest.md#L400-L409
-    let mut listing = vec!["ls-files", "-z", "--cached", "--others", "--"];
-    listing.extend(pathspecs.iter().map(String::as_str));
-    let files = git(&top, &listing).map_err(|failure| failure.to_string())?;
-    let hashed = hashed::hash(&top, &files)?;
-    let name = top
-        .file_name()
-        .map_or_default(|name| name.to_string_lossy().into_owned());
-    let repo = plain(&name);
+    let project = reach.root.file_name().map_or_else(
+        || "root".to_owned(),
+        |name| {
+            name.to_string_lossy()
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect()
+        },
+    );
     Ok(Tree {
-        hashed,
-        entry: below.to_owned(),
-        repo,
+        hashed: hashed::hash(&reach.root, reach.inputs)?,
+        entry: reach.entry,
+        operator_entry: workspace::absolute_utf8(entry.path(), "the entry")?,
+        project,
         workflow: reach.workflow,
     })
 }
 
-fn plain(name: &str) -> String {
-    let kept = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
-    name.chars()
-        .map(|c| if kept(c) { c } else { '_' })
-        .collect()
-}
-
-fn pathspecs(
-    entry: &task::Entry,
-    root: &Path,
-    reached: &BTreeSet<String>,
-    top: &Path,
+fn operator_args(
+    client: &config::Client,
+    args: &task::Args,
+    entry: &str,
 ) -> Result<Vec<String>, String> {
-    let prefix = root.strip_prefix(top).map_err(|_| {
-        format!(
-            "{entry}: the task's root, {}, is above its git repository, {}, which is all that a \
-             run on the controller is sent: put the root's `{}` in the repository",
-            root.display(),
-            top.display(),
-            task::MARKER
-        )
-    })?;
-    let prefix = prefix.to_string_lossy();
-    let spec = |path: &str| match (prefix.as_ref(), path) {
-        ("", "") => ".".to_owned(),
-        ("", path) | (path, "") => format!(":(literal){path}"),
-        (prefix, path) => format!(":(literal){prefix}/{path}"),
-    };
-    assert!(!reached.is_empty(), "checking a task reaches its entry");
-    Ok(reached.iter().map(|path| spec(path)).collect())
+    let mut words = Vec::new();
+    if let Some(path) = &client.config {
+        words.extend([
+            "--config".to_owned(),
+            workspace::absolute_utf8(path, "the configuration")?,
+        ]);
+    }
+    words.extend([
+        "--controller".to_owned(),
+        client.controller.name.to_string(),
+    ]);
+    words.extend(task::arg_flags(args));
+    words.push(entry.to_owned());
+    Ok(words)
 }
 
 pub fn send(
@@ -149,8 +104,9 @@ pub fn send(
     let credential_bytes = link::append_credentials(client.credentials()?, &mut body);
     let start = JobStart {
         id: id.as_str().to_owned(),
-        repo: tree.repo.clone(),
-        tree: tree.hashed.manifest.name(),
+        project: tree.project.clone(),
+        operator_args: operator_args(client, args, &tree.operator_entry)?,
+        tree: manifest::sha256(&tree.hashed.text),
         install: build.digest.clone(),
         words: task::arg_flags(args)
             .chain(["--".to_owned(), tree.entry.clone()])
@@ -182,15 +138,14 @@ pub fn send(
 }
 
 fn holds(name: &Name, manifest: &manifest::Manifest, missing: &[Missing], bytes: u64) -> String {
-    let files = manifest.entries().len();
+    let files = manifest.files().count();
     if missing.is_empty() {
         return format!("controller `{name}` holds all {files} of the task's files");
     }
     let digests: BTreeSet<_> = missing.iter().map(|blob| &blob.digest).collect();
     let count = manifest
-        .entries()
-        .iter()
-        .filter(|entry| digests.contains(&entry.digest))
+        .files()
+        .filter(|(_, blob)| digests.contains(&blob.digest))
         .count();
     let which = if count == files {
         format!("all {files} of the task's files")

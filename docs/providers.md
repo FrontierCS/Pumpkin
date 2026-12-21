@@ -39,7 +39,7 @@ Pumpkin chooses the smallest fitting class for each role.
 
 ## The containerd provider
 
-A container escape reaches the host and its keys. The driver fetches each asset's files, checks each one's size and SHA-256, and keeps them for the repository's runs to share.
+A container escape reaches the host and its keys. The driver fetches each asset's files, checks each one's size and SHA-256, and shares them across runs in the same workspace.
 
 Each run reserves whole cores until it ends. The provider sets no timer, so a hung driver keeps its containers running.
 
@@ -85,9 +85,9 @@ Members are not isolated from one another. Every member's job runs as the contro
 
 ### Submitting a job
 
-The entry file must be in a Git repository. For a bundled task, [copy the example](running.md#running-an-example-on-a-controller) before submitting it.
+You can [submit a bundled example](running.md#running-an-example-on-a-controller) or run a task from any [task root](glossary.md#task-root). The client sends `PUMPKIN.star`, the entry file, the files it loads and each declared image's [build inputs](language.md#build-inputs). The controller stores the arguments for repeating the run, including the absolute entry path and any explicit configuration path on your machine. Other members can read those paths.
 
-The client runs `ssh`, `ssh-keygen`, `git` and, for a controller by its `region`, `aws` from `PATH`. It uploads the repository files under the paths the task uses, including files ignored by Git. It also uploads its Pumpkin installation if the controller lacks that build. Its first command makes its key, which the controller admits once the administrator lists it under the member's name in the members' list. Until then, each command is refused with the line to send the administrator. The controller builds the images and runs the driver in a separate systemd unit for each job, with the settings that the host file names.
+The client runs `ssh`, `ssh-keygen` and, for a controller by its `region`, `aws` from `PATH`. It also uploads its Pumpkin installation if the controller lacks that build. Its first command makes its key, which the controller admits once the administrator lists it under the member's name in the members' list. Until then, each command is refused with the line to send the administrator. The controller builds the images and runs the driver in a separate systemd unit for each job, with the settings that the host file names.
 
 With each job, the client sends these credentials and settings, and nothing else of its configuration:
 

@@ -18,7 +18,6 @@ serde.workspace = true
 serde_json.workspace = true
 stdx.workspace = true
 voice.workspace = true
-workspace.workspace = true
 
 [lints]
 workspace = true

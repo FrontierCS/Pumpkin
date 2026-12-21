@@ -211,11 +211,8 @@ pub fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
         "end": held.fold.taken(),
         "log_epoch": held.log_epoch,
     });
-    if again {
-        run["again"] = match ending::here(record, None, None) {
-            Ok(args) => json!({ "command": next::run_again(&args) }),
-            Err(error) => json!({ "error": error }),
-        };
+    if again && let Some(args) = ending::rerun_args(record, at) {
+        run["again"] = json!({ "command": next::run_again(args) });
     }
     run
 }

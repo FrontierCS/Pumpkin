@@ -14,7 +14,7 @@ use stdx::process::{self, Bound, Echo, Environment, Failure, Run, Stream};
 
 use super::{
     PUMPKIN_TIMEOUT, checked, controlled, copy_tree, followed, head_commit, holding, kill_job,
-    probed, task_repository,
+    probed, task_project,
 };
 use crate::repo::STEP_TIMEOUT;
 use crate::{BUILD_TIMEOUT, Result, ran, root, step, target_dir};
@@ -56,7 +56,7 @@ pub fn controller(lost: bool) -> Result<()> {
         "cargo xtask live controller"
     };
     let commit = head_commit()?;
-    let repo = task_repository("live/controller/repo")?;
+    let repo = task_project("live/controller/repo")?;
     let scratch = target_dir()?.join("live/controller/scratch");
     if scratch.exists() {
         fs::remove_dir_all(&scratch)

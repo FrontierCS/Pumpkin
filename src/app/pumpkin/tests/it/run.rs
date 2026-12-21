@@ -380,10 +380,10 @@ fn unrunnable() {
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/empty/task.star
             $ <scratch>/alone/pumpkin run workflow/task.star
             exit status: Some(1)
-            pumpkin: this `pumpkin`, <scratch>/alone/pumpkin, is in no directory named `.pumpkin`, which would hold all it writes: run the one that a repository's `./pumpkin` launches, or that `cargo xtask build` puts in a checkout's `.pumpkin/bin`
+            pumpkin: this `pumpkin`, <scratch>/alone/pumpkin, is in no directory named `.pumpkin`, which would hold all it writes: run the one that `./pumpkin` launches, or that `cargo xtask build` puts in a checkout's `.pumpkin/bin`
             $ <scratch>/alone/pumpkin wait 6a
             exit status: Some(1)
-            pumpkin: this `pumpkin`, <scratch>/alone/pumpkin, is in no directory named `.pumpkin`, which would hold all it writes: run the one that a repository's `./pumpkin` launches, or that `cargo xtask build` puts in a checkout's `.pumpkin/bin`
+            pumpkin: this `pumpkin`, <scratch>/alone/pumpkin, is in no directory named `.pumpkin`, which would hold all it writes: run the one that `./pumpkin` launches, or that `cargo xtask build` puts in a checkout's `.pumpkin/bin`
             $ <scratch>/�/.pumpkin/pinned/pumpkin run workflow/task.star
             exit status: Some(1)
             pumpkin: the workspace's runs directory <scratch>/�/.pumpkin/runs isn't UTF-8, as the commands that `pumpkin` says to run next name it: move the workspace to a UTF-8 path, or name a UTF-8 directory with `--runs`

@@ -10,7 +10,7 @@ Pumpkin provides abstraction and orchestration for workflows of agents: one or m
 
 ## Start
 
-Try the [Hello workflow](docs/examples/hello/task.star) on Linux x86-64. If you can run `./pumpkin examples --path hello` from your task repository and it prints a path, skip the download. Otherwise, install the latest release in a new directory:
+Try the [Hello workflow](docs/examples/hello/task.star) on Linux x86-64. If you can run `./pumpkin examples --path hello` beside your launcher and it prints a path, skip the download. Otherwise, install the latest release in a new directory:
 
 ```sh
 mkdir pumpkin-hello && cd pumpkin-hello && sh -eu -c '
@@ -34,7 +34,7 @@ These instructions require a release with `./pumpkin examples`. If your release 
 
 <!-- endsnapshot -->
 
-To run it, start local containerd and [BuildKit](docs/providers.md) with its containerd worker in the `pumpkin` namespace. Put `buildctl` on `PATH`. If your daemons use other sockets, copy the configuration into your repository, edit the copy and pass its path to `--config`.
+To run it, start local containerd and [BuildKit](docs/providers.md) with its containerd worker in the `pumpkin` namespace. Put `buildctl` on `PATH`. If your daemons use other sockets, copy the configuration beside the launcher, edit the copy and pass its path to `--config`.
 
 ```sh
 ./pumpkin run "$(./pumpkin examples --path hello)" --config "$(./pumpkin examples --path containerd.toml)" --wait
@@ -51,7 +51,7 @@ pumpkin: run <id> finished with a result (bytes=6 lines=1); its record is <path>
 
 <!-- endsnapshot -->
 
-To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, pin a release in a repository of their own, as [Installing](docs/running.md#installing) says.
+To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, pin a release in a directory of your choice, as [Installing](docs/running.md#installing) says.
 
 ## Documentation
 
