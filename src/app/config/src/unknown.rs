@@ -3,7 +3,6 @@ use std::path::Path;
 
 use serde::{Deserialize as _, Deserializer};
 use stdx::Context as _;
-use toml::Spanned;
 use toml::de::DeTable;
 
 use super::Tables;
@@ -14,6 +13,11 @@ enum Step {
     Variant,
 }
 
+enum Refusal {
+    Invalid(toml::de::Error),
+    Unknown(Vec<Vec<Step>>),
+}
+
 pub fn parse(path: &Path, text: &str) -> Result<Tables, String> {
     let shown = |mut error: toml::de::Error| {
         error.set_input(Some(text));
@@ -22,35 +26,26 @@ pub fn parse(path: &Path, text: &str) -> Result<Tables, String> {
     let document = DeTable::parse(text)
         .map_err(shown)
         .context(path.display())?;
-    match tables(toml::Deserializer::from(document.clone())) {
-        Ok((tables, unknown)) if unknown.is_empty() => Ok(tables),
-        parsed => {
-            let parsed = parsed.map(|(_, unknown)| unknown).map_err(shown);
-            Err(refused(path, document, parsed))
-        }
-    }
+    let refusal = match tables(toml::Deserializer::from(document.clone())) {
+        Ok((tables, unknown)) if unknown.is_empty() => return Ok(tables),
+        Ok((_, unknown)) => Refusal::Unknown(unknown),
+        Err(error) => Refusal::Invalid(error),
+    };
+    let tables = toml::Table::deserialize(toml::Deserializer::from(document))
+        .map_err(shown)
+        .context(path.display())?;
+    let reason = moved(&tables).unwrap_or_else(|| match refusal {
+        Refusal::Invalid(error) => shown(error),
+        Refusal::Unknown(unknown) => unknown_keys(tables, &unknown),
+    });
+    Err(reason).context(path.display())
 }
 
-fn refused(
-    path: &Path,
-    document: Spanned<DeTable<'_>>,
-    parsed: Result<Vec<Vec<Step>>, String>,
-) -> String {
-    let Ok(tables) = toml::Table::deserialize(toml::Deserializer::from(document)) else {
-        unreachable!("a parsed TOML document is a table")
-    };
-    let path = path.display();
-    if let Some(moved) = moved(&tables) {
-        return format!("{path}: {moved}");
-    }
-    let unknown = match parsed {
-        Ok(unknown) => unknown,
-        Err(error) => return format!("{path}: {error}"),
-    };
-    let names = removed(&mut toml::Value::Table(tables), &unknown);
+fn unknown_keys(tables: toml::Table, unknown: &[Vec<Step>]) -> String {
+    let names = removed(&mut toml::Value::Table(tables), unknown);
     let them = if names.len() == 1 { "it" } else { "them" };
     format!(
-        "{path}: no table of a configuration takes {}: remove {them}, as {} says what each table \
+        "no table of a configuration takes {}: remove {them}, as {} says what each table \
          takes",
         names.join(", "),
         super::reference()
@@ -236,9 +231,6 @@ fn tables<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<(Tables, Vec<Vec<Step>>), D::Error> {
     let mut unknown = Vec::new();
-    // Cargo reads a manifest this way, and warns of the keys it doesn't know rather than refusing
-    // them:
-    // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/src/workspace/parser/mod.rs#L192-L206
     let tables = serde_ignored::deserialize(deserializer, |path| {
         let mut steps = Vec::new();
         let mut at = &path;
