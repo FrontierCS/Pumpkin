@@ -14,10 +14,8 @@ use crate::sandbox::{MAX_OP_PAYLOAD_BYTES, MAX_TRANSFER_BYTES, ToSandbox};
 use crate::{frame, path_holds};
 
 impl Workflow {
-    /// Parses `ir`: resolves its names to ids, and reports each rule it breaks
-    /// [at](super::ParseError::at) its place. Each reference names a role of the required kind,
-    /// every role is reached, and grant names are local to each holder. A rule about parts that
-    /// fail to resolve goes unchecked, so fixing these errors may reveal others.
+    /// Resolves role references and reports independent errors together.
+    /// Checks that depend on an unresolved name may reveal more errors once it resolves.
     pub fn parse(ir: &ir::Workflow) -> Result<Self, ParseErrors> {
         Parser::default().workflow(ir)
     }
@@ -67,10 +65,27 @@ impl RolePath {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolved {
+    Agent,
+    Target(TargetId),
+    Runner(RunnerId),
+}
+
+impl Resolved {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Agent => "an agent",
+            Self::Target(_) => "a target",
+            Self::Runner(_) => "a runner",
+        }
+    }
+}
+
 #[derive(Default)]
 struct Parser<'ir> {
     errors: Errors,
-    role_ids: BTreeMap<&'ir str, RoleId>,
+    by_name: BTreeMap<&'ir str, Resolved>,
     /// Even a role with invalid needs has an id and may be named by a grant.
     roles: &'ir [ir::Role],
     agents: Vec<DeclaredAgent<'ir>>,
@@ -82,7 +97,6 @@ struct Parser<'ir> {
     job_functions: Vec<JobFunction>,
 }
 
-/// A role that holds sessions, with each of them, its name and its place.
 struct Holding<'ir> {
     holder: Holder,
     sessions: Vec<(JsonPointer, &'ir Name, &'ir str, &'ir ir::Session)>,
@@ -110,7 +124,7 @@ impl<'ir> Parser<'ir> {
             self.grants(at, agent.id, &runtime.grants);
         }
         self.holders.extend(target_holders);
-        // After the grants, since the final call's target is one that no job function names.
+        // A job and the final call cannot share a target.
         let target = self.final_target(&ir.final_call.target);
         if !agents.is_empty() {
             self.uncalled(target.as_ref().ok().copied());
@@ -188,15 +202,22 @@ impl<'ir> Parser<'ir> {
                 }
             }
             let runtime_at = at.token("runtime");
-            match runtime {
+            let resolved = match runtime {
                 ir::Runtime::Agent(agent) => {
                     self.agent(runtime_at.token("agent"), id, agent, assets);
+                    Resolved::Agent
                 }
-                ir::Runtime::Target(target) => self.target(&runtime_at.token("target"), id, target),
-                ir::Runtime::Runner(runner) => self.runner(&runtime_at.token("runner"), id, runner),
-            }
-            // A name given twice, which `unique` has reported, resolves to its first role.
-            self.role_ids.entry(name.as_str()).or_insert(id);
+                ir::Runtime::Target(target) => {
+                    self.target(&runtime_at.token("target"), id, target);
+                    Resolved::Target(TargetId(id))
+                }
+                ir::Runtime::Runner(runner) => {
+                    self.runner(&runtime_at.token("runner"), id, runner);
+                    Resolved::Runner(RunnerId(id))
+                }
+            };
+            // Resolve duplicate names to the first declaration to avoid cascading errors.
+            self.by_name.entry(name.as_str()).or_insert(resolved);
         }
         sandboxes
     }
@@ -278,7 +299,6 @@ impl<'ir> Parser<'ir> {
             let earlier = all[..index].iter().position(|earlier| earlier == path);
             let file =
                 (dirs.len()..all.len()).find(|&file| all[file].is_ancestor_of(path.as_str()));
-            // The role's sandboxes hold each asset read-only, so nothing can be put there.
             let asset = assets.iter().find(|asset| asset.path.holds(path.as_str()));
             let message = match (earlier, file, asset) {
                 (Some(earlier), _, _) => {
@@ -339,7 +359,6 @@ impl<'ir> Parser<'ir> {
         self.runners.insert(role, runner);
     }
 
-    /// Holds `sessions`, target `target`'s at `at`, for [`Self::sessions`] to parse.
     fn hold(&mut self, at: &JsonPointer, target: TargetId, sessions: &'ir [ir::NamedSession]) {
         let list = at.token("sessions");
         let names = sessions.iter().map(|named| &named.name);
@@ -530,21 +549,21 @@ impl<'ir> Parser<'ir> {
             }
             None => Ok(()),
         };
-        // After the rules above, so that they are reported though the role fails to resolve.
-        let id = self.resolve(&runner_at, runner)?;
-        if !self.runners.contains_key(&id) {
-            let kind = self.kind(id);
+        // Report grant errors even when the runner is unknown.
+        let resolved = self.resolve(&runner_at, runner)?;
+        let Resolved::Runner(id) = resolved else {
+            let kind = resolved.kind();
             return Err(self
                 .errors
                 .report(runner_at, format!("`{runner}` is {kind}: name a runner")));
-        }
+        };
         if let Holder::Agent(_) = holder {
             self.agents_runner(&runner_at, id)?;
         }
         shared.and(bounded).map(|()| Session {
             name: name.clone(),
             holder,
-            runner: RunnerId(id),
+            runner: id,
             help: help.to_owned(),
             instances: *instances,
             instance_seconds: *instance_seconds,
@@ -554,9 +573,9 @@ impl<'ir> Parser<'ir> {
         })
     }
 
-    fn agents_runner(&mut self, at: &JsonPointer, runner: RoleId) -> Result<(), Reported> {
-        // So that the agent never runs what a target's image holds ([`ir::Session::runner`]), in
-        // any container of the runner's.
+    fn agents_runner(&mut self, at: &JsonPointer, runner: RunnerId) -> Result<(), Reported> {
+        let runner = runner.role();
+        // An agent can run commands in the runner and its companions. None may use a target image.
         let role = &self.roles[runner.0].name;
         let own = (
             format!("`{role}`"),
@@ -585,8 +604,7 @@ impl<'ir> Parser<'ir> {
 
     fn unleased(&mut self, grants: &[(Holder, &Name, &ir::Session)]) {
         let named = |role: &Name| grants.iter().any(|(_, _, grant)| grant.runner == *role);
-        let runners: Vec<RoleId> = self.runners.keys().copied().collect();
-        for runner in runners {
+        for runner in self.runners.keys() {
             let name = &self.roles[runner.0].name;
             if !named(name) {
                 let message =
@@ -596,46 +614,29 @@ impl<'ir> Parser<'ir> {
         }
     }
 
-    fn resolve(&mut self, at: &JsonPointer, name: &Name) -> Result<RoleId, Reported> {
-        let id = self.role_ids.get(name.as_str()).copied();
-        id.ok_or_else(|| {
+    fn resolve(&mut self, at: &JsonPointer, name: &Name) -> Result<Resolved, Reported> {
+        self.by_name.get(name.as_str()).copied().ok_or_else(|| {
             let message = format!("no role is named `{name}`: name one listed in `roles`");
             self.errors.report(at.clone(), message)
         })
     }
 
-    // So that each target is reached, as each runner is (`Self::unleased`).
     fn uncalled(&mut self, final_target: Option<TargetId>) {
-        let targets: Vec<RoleId> = self.targets.keys().copied().collect();
-        for target in targets {
-            let name = &self.roles[target.0].name;
-            let named = self.role_ids.get(name.as_str()) == Some(&target);
-            let called = self
-                .called
-                .iter()
-                .any(|(called, _, _)| called.role() == target);
-            if named && !called && final_target != Some(TargetId(target)) {
+        for &role in self.targets.keys() {
+            let target = TargetId(role);
+            let name = &self.roles[role.0].name;
+            let named = self.by_name.get(name.as_str()) == Some(&Resolved::Target(target));
+            let called = self.called.iter().any(|(called, _, _)| *called == target);
+            if named && !called && final_target != Some(target) {
                 let message = format!(
                     "`{name}` is a target that no job function or final call names: name it from \
                      one"
                 );
-                (self.errors).report(JsonPointer::root().token("roles").token(target.0), message);
+                (self.errors).report(JsonPointer::root().token("roles").token(role.0), message);
             }
         }
     }
 
-    fn kind(&self, id: RoleId) -> &'static str {
-        if self.targets.contains_key(&id) {
-            "a target"
-        } else if self.runners.contains_key(&id) {
-            "a runner"
-        } else {
-            "an agent"
-        }
-    }
-
-    /// `bytes`, the `payload_max_bytes` below `at` of `whose` (as "`train`'s"), if an op can
-    /// carry that many.
     fn payload_bound(
         &mut self,
         at: &JsonPointer,
@@ -655,20 +656,19 @@ impl<'ir> Parser<'ir> {
         Ok(bytes)
     }
 
-    /// The target that `target`, at `at`, names as `named_as` (as "a job's target").
     fn call_target(
         &mut self,
         at: &JsonPointer,
         target: &Name,
         named_as: &str,
     ) -> Result<TargetId, Reported> {
-        let id = self.resolve(at, target)?;
-        if !self.targets.contains_key(&id) {
-            let kind = self.kind(id);
+        let resolved = self.resolve(at, target)?;
+        let Resolved::Target(id) = resolved else {
+            let kind = resolved.kind();
             let message = format!("`{target}` is {kind}: name a target as {named_as}");
             return Err(self.errors.report(at.clone(), message));
-        }
-        Ok(TargetId(id))
+        };
+        Ok(id)
     }
 
     fn final_target(&mut self, target: &Name) -> Result<TargetId, Reported> {
@@ -680,7 +680,6 @@ impl<'ir> Parser<'ir> {
                 format!("`{target}` is a work target: give the final call a fresh target"),
             ));
         }
-        // So that the final call, like a job, has its target to itself.
         if let Some((_, _, function)) = self.called.iter().find(|(target, _, _)| *target == id) {
             let message = format!(
                 "`{target}` is the final call's target and `{function}`'s: give the final call a \
