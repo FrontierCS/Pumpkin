@@ -22,7 +22,7 @@ use stdx::time::Clock as _;
 
 use super::log::Entry;
 use super::sandbox::{Sandboxes, Started, Unstarted, Which, collect, launch};
-use super::{Clock, Host, Inbox, Input, Report, Runtime, record};
+use super::{Clock, Host, Inbox, Input, Report, Runtime};
 
 /// The agent's sandbox, from when it starts until it is deleted.
 pub struct Agent<C> {
@@ -109,20 +109,32 @@ impl<C: Clock> Agent<C> {
         self.sandbox.sessions.main.refuse(refused, by)
     }
 
-    /// Freezes the sandbox, then collects its [`out_dir()`] and [`log_dir()`] into `dir`, all by
-    /// `by`. Returns what failed, if anything.
-    fn freeze_and_collect(&mut self, dir: &Path, by: Duration) -> Vec<String> {
+    fn freeze_and_collect(&mut self, dir: &Path, by: Duration, role: &str, log: impl Fn(Entry)) {
         let session = &mut self.sandbox.sessions.main;
-        let mut failures = Vec::new();
         if let Err(error) = session.freeze(by) {
-            failures.push(format!("freezing the agent's sandbox failed: {error}"));
+            log(Entry::Note(format!(
+                "freezing the agent's sandbox failed: {error}"
+            )));
         }
-        for part in [out_dir(), log_dir()] {
-            if let Err(error) = collect(session, &part, dir, by) {
-                failures.push(format!("the agent's {part} is incomplete: {error}"));
+        let parts = [out_dir(), log_dir()].map(|part| {
+            let entries = match collect(session, &part, dir, by) {
+                Ok(entries) => entries,
+                Err(error) => return format!("{part} is incomplete: {error}"),
+            };
+            let (mut files, mut bytes) = (0, 0);
+            for entry in entries {
+                if let schema::sandbox::Entry::File { size, .. } = entry {
+                    files += 1;
+                    bytes += size;
+                }
             }
-        }
-        failures
+            let noun = if files == 1 { "file" } else { "files" };
+            format!("{part}, {files} {noun} of {bytes} bytes")
+        });
+        log(Entry::Note(format!(
+            "collected from agent `{role}`'s sandbox: {}",
+            parts.join("; ")
+        )));
     }
 }
 
@@ -184,14 +196,8 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 let log = |entry| {
                     let _ = sender.send(Input::Logged(entry));
                 };
-                for reason in agent.freeze_and_collect(&dir, by) {
-                    log(Entry::Note(reason));
-                }
-                let collected = record::collected(&dir);
                 let role = &sandboxes.workflow().sandbox(id.role()).name;
-                log(Entry::Note(format!(
-                    "collected from agent `{role}`'s sandbox: {collected}"
-                )));
+                agent.freeze_and_collect(&dir, by, role.as_str(), log);
                 log(Entry::AgentCollected(id));
                 let (logged, result) = sandboxes.delete(agent.sandbox);
                 for entry in logged {

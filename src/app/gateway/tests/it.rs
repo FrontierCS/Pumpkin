@@ -18,7 +18,7 @@ use schema::ir::{AbsolutePath, GpuModel};
 use schema::sandbox::op::OpReply;
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Hello, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES,
+    Entry, Hello, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES,
     RelativePath, ToSandbox, file_mode,
 };
 use schema::workflow::OpPayloadLimit;
@@ -117,7 +117,10 @@ fn hellos() {
 
 type RawFrame = (Value, Vec<u8>);
 
-fn collect_case(frames: Vec<RawFrame>, limits: Limits) -> (std::io::Result<()>, Vec<String>) {
+fn collect_case(
+    frames: Vec<RawFrame>,
+    limits: Limits,
+) -> (std::io::Result<Vec<Entry>>, Vec<String>) {
     let dir = TestDir::new();
     let dest = dir.path().join("out");
     let (mut session, _rx, mut peer) = open_pair(None, false);
@@ -173,7 +176,8 @@ fn trees_and_protocol() {
         vec![dir_e("a"), file_e("a/b", 2), data_f(b"hi"), end_f()],
         limits,
     );
-    assert!(res.is_ok());
+    assert!(matches!(res.unwrap().as_slice(),
+        [Entry::Dir { .. }, Entry::File {path, size: 2, ..}] if path.as_str() == "a/b"));
     assert_eq!(files, vec!["a/b"]);
 
     let bad_trees = vec![

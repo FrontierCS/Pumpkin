@@ -399,7 +399,7 @@ impl<H: Host> OnTarget<'_, '_, '_, H> {
             self.child
                 .note(format!("job {job}'s {dir} is incomplete: {error}"));
         }
-        collected.map(|()| into)
+        collected.map(|_| into)
     }
 
     /// Stops and accounts for the active client before releasing this shared sandbox to another
