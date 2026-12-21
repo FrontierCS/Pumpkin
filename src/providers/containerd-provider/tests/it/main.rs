@@ -328,7 +328,7 @@ fn build_image(context: &BuildContext, recipe: String) -> Image {
 fn same_size_edits_reach_the_image() {
     let dir = TestDir::new();
     let context = BuildContext {
-        dir: Some(dir.path().to_owned()),
+        base: Some(engine::inputs::Source::all(dir.path().to_owned())),
         ..BuildContext::default()
     };
     let prefix = fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();

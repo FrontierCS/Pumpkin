@@ -145,6 +145,7 @@ pub struct Recipe {
     pub context: Label,
     /// The recipe's path in the context.
     pub recipe: RelativePath,
+    pub include: Option<BTreeSet<RelativePath>>,
     /// Each directory mounted in the context, by its path there.
     pub mounts: BTreeMap<RelativePath, Label>,
     /// The stage it builds; the recipe's last without one.

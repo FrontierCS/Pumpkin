@@ -10,8 +10,8 @@
 //! call made while a file other than the entry loads ([`Site::in_entry`]). Each records what it
 //! declares in [`Planned`].
 
-use alloc::collections::BTreeMap;
 use alloc::collections::btree_map::Entry as Slot;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -386,22 +386,17 @@ impl Type {
     }
 }
 
-const IMAGE: Params<1, 0, 5> = Params {
+const IMAGE: Params<1, 0, 6> = Params {
     positional: ["recipe"],
     required: [],
-    optional: ["context", "mount", "target", "args", "contexts"],
+    optional: ["context", "include", "mount", "target", "args", "contexts"],
 };
 
-// `image(recipe, *, context = ".", mount = {}, target = None, args = {}, contexts = {})`: the
-// image that `recipe`, a file of `context`, builds, with each directory of `mount` at its path in
-// the context, and its stage `target`, in any case, given each string of `args` and image of
-// `contexts` as the build argument and the named context of its key. The context may not be the
-// root.
 fn image(call: &Call<'_>, site: &Site<'_>, planned: &mut Planned<'_>) -> Result<Value, Fault> {
     let Bound {
         positional: [recipe],
         required: [],
-        optional: [context, mount, target, args, contexts],
+        optional: [context, include, mount, target, args, contexts],
     } = IMAGE.bind(Pumpkin::Image, call)?;
     let at = call.at;
     let package = site.in_entry(Pumpkin::Image, at)?;
@@ -419,6 +414,10 @@ fn image(call: &Call<'_>, site: &Site<'_>, planned: &mut Planned<'_>) -> Result<
         }
         None => (directory(package, ".", at)?, at),
     };
+    let include = include
+        .as_ref()
+        .map(|value| included(value, call.budget))
+        .transpose()?;
     let mounts = mounts(package, mount.as_ref())?;
     let target = stage(target)?;
     let args = build_args(args.as_ref())?;
@@ -439,6 +438,7 @@ fn image(call: &Call<'_>, site: &Site<'_>, planned: &mut Planned<'_>) -> Result<
     let recipe = Recipe {
         context,
         recipe: file,
+        include,
         mounts,
         target,
         args,
@@ -482,6 +482,27 @@ fn keyed<'v>(
             Err(Fault::new(entry.key_span, message))
         }
     }))
+}
+
+fn included(value: &Value, budget: &Budget) -> Result<BTreeSet<RelativePath>, Fault> {
+    let Kind::List(paths) = &value.kind else {
+        return Err(Fault::new(
+            value.span,
+            "`image`'s `include` expects a list of paths in the context",
+        ));
+    };
+    paths
+        .iter()
+        .map(|path| {
+            budget
+                .steps
+                .take()
+                .map_err(|message| Fault::new(path.span, message))?;
+            let text = string("a path in `image`'s `include`", path.span, path)?;
+            budget.charge(text.len().checked_add(size_of::<RelativePath>()), path.span)?;
+            in_context(text, path.span)
+        })
+        .collect()
 }
 
 fn mounts(package: &str, mount: Option<&Value>) -> Result<BTreeMap<RelativePath, Label>, Fault> {

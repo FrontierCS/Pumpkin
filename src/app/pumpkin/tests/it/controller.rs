@@ -1435,19 +1435,24 @@ fn sends_only_the_reached_inputs() {
     scratch.write("repo/stand-in/.git/objects/secret", "never");
     scratch.write("repo/stand-in/.jj/store", "never");
     fs::create_dir(scratch.0.join("repo/stand-in/empty")).unwrap();
-    scratch.write("repo/stand-in/made", "made by a script\n");
-    let (_, ran) = start(&scratch, &client);
-    let paths = submitted_paths(&scratch);
-    check(
-        &scratch,
-        &format!("{}\nsent: {}", sent(&ran), paths.join(" ")),
-        &[],
-        &expect![[r#"
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
-            exit status: Some(0)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
-            sent: PUMPKIN.star lib lib/train.star stand-in stand-in/.cargo stand-in/.cargo/config.toml stand-in/Dockerfile stand-in/empty stand-in/final.star stand-in/made stand-in/task.star"#]],
-    );
+    scratch.write("repo/stand-in/.env", "private");
+    scratch.write("repo/stand-in/src/keep", "keep");
+    scratch.write("repo/stand-in/src/omit", "omit");
+    scratch.write("repo/shared/data", "mounted");
+    scratch.write("repo/shared/.git", "gitdir: private");
+
+    let submitted = || {
+        let (_, ran) = start(&scratch, &client);
+        assert!(ran.contains("exit status: Some(0)"), "{ran}");
+        submitted_paths(&scratch).join(" ")
+    };
+    expect![[r#"PUMPKIN.star lib lib/train.star stand-in stand-in/.cargo stand-in/.cargo/config.toml stand-in/.env stand-in/Dockerfile stand-in/empty stand-in/final.star stand-in/src stand-in/src/keep stand-in/src/omit stand-in/task.star"#]].assert_eq(&submitted());
+
+    let task = scratch.0.join("repo/stand-in/task.star");
+    let source = fs::read_to_string(&task).unwrap();
+    let selected = r#"image("Dockerfile", include = [".cargo", "src/keep"], mount = {"assets/data": "//shared"})"#;
+    fs::write(task, source.replace(r#"image("Dockerfile")"#, selected)).unwrap();
+    expect![[r#"PUMPKIN.star lib lib/train.star shared shared/data stand-in stand-in/.cargo stand-in/.cargo/config.toml stand-in/Dockerfile stand-in/final.star stand-in/src stand-in/src/keep stand-in/task.star"#]].assert_eq(&submitted());
 }
 
 #[test]

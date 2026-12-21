@@ -633,6 +633,51 @@ JSON
 }
 
 #[test]
+fn image_tag_depends_only_on_selected_inputs() {
+    use schema::sandbox::RelativePath;
+
+    use crate::inputs::Source;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, contents: &str| fs::write(dir.path().join(name), contents).unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::create_dir(dir.path().join("mounted")).unwrap();
+    file("src/in", "one");
+    let context = BuildContext {
+        base: Some(Source {
+            dir: dir.path().to_owned(),
+            include: Some([RelativePath::from_static("src")].into()),
+        }),
+        mounts: [(
+            RelativePath::from_static("assets/data"),
+            dir.path().join("mounted"),
+        )]
+        .into(),
+    };
+    let tag = || {
+        PreparedBuild::prepare(
+            &context,
+            &Recipe::Text("FROM scratch\nCOPY src /src\n".to_owned()),
+            &Given::default(),
+            "pumpkin/selected",
+            None,
+        )
+        .unwrap()
+        .tag()
+        .to_owned()
+    };
+    let original = tag();
+    file("outside", "omitted");
+    file("src/.git", "gitdir: private");
+    assert_eq!(original, tag());
+    file("src/in", "two");
+    let edited = tag();
+    assert_ne!(original, edited);
+    file("mounted/data", "new");
+    assert_ne!(edited, tag());
+}
+
+#[test]
 fn sandboxd_tag_determinism() {
     let dir = TestDir::new();
     let bin1 = dir.path().join("sandboxd");

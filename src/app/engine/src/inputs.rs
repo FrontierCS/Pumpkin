@@ -6,6 +6,38 @@ use std::{fs, io};
 use schema::sandbox::RelativePath;
 use stdx::Context as _;
 
+/// Build context directory and mounted subdirectories (directories and regular files only, with
+/// UTF-8 names free of whitespace or control characters).
+#[derive(Debug, Default)]
+pub struct BuildContext {
+    pub base: Option<Source>,
+    pub mounts: BTreeMap<RelativePath, PathBuf>,
+}
+
+#[derive(Debug)]
+pub struct Source {
+    pub dir: PathBuf,
+    pub include: Option<BTreeSet<RelativePath>>,
+}
+
+impl Source {
+    pub fn all(dir: PathBuf) -> Self {
+        Self { dir, include: None }
+    }
+}
+
+/// Returns the deepest mount containing `path` along with the relative path beneath it.
+pub fn mounted<'m, 'p, D>(
+    mounts: &'m BTreeMap<RelativePath, D>,
+    path: &'p str,
+) -> Option<(&'m D, &'p str)> {
+    let below = mounts.iter().filter_map(|(at, dir)| {
+        let within = path.strip_prefix(at.as_str())?.strip_prefix('/')?;
+        Some((dir, within))
+    });
+    below.min_by_key(|(_, within)| within.len())
+}
+
 pub const RESERVED: &[&str] = &[".pumpkin", ".git", ".jj", ".hg", ".svn", ".bzr"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -14,9 +14,10 @@ mod registry;
 
 pub use build::buildkit::{BuildKit, BuildKitConfig, BuildKitHost, PendingBuild, TryStarted};
 pub use build::{
-    BuildContext, Building, Built, Hold, PreparedBuild, Recipe, RegistryTarget, RegistryTargets,
-    cancel_all, mounted, sweep_dir, try_finish,
+    Building, Built, Hold, PreparedBuild, Recipe, RegistryTarget, RegistryTargets, cancel_all,
+    sweep_dir, try_finish,
 };
+pub use inputs::BuildContext;
 pub use registry::{CredentialHelper, Registry, RegistryAddress, RegistryConfig, RepositoryName};
 
 // Bound on short daemon queries such as `buildctl debug workers`.
