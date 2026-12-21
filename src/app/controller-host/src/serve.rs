@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use controller_link::stream::refuse;
 use controller_protocol::link::copy::CopiedRequest;
-use controller_protocol::link::store::{Missing, PutAnswer};
+use controller_protocol::link::store::PutAnswer;
 use controller_protocol::link::{
     self, Ask, Health, HealthDrain, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest,
     Listed, Owner,
@@ -70,9 +70,9 @@ fn requests(
                     crate::job::mark_copied(home, &RunTag::try_from(id)?, member, &revision)
                 })
             }
-            Ask::Lacks(request) => {
-                link::answer(output, request, |request| missing(home, &request, &body))
-            }
+            Ask::Lacks(request) => link::answer(output, request, |request| {
+                crate::job::store::lacks(&home.join(crate::job::STORE), &request.manifest, &body)
+            }),
             Ask::Put(put) => match receive_put(home, &put, input) {
                 Ok(Ok(answer)) => frame::write(output, &answer, &[]),
                 Ok(Err(message)) => refuse(output, message),
@@ -148,16 +148,6 @@ fn invalid_request(output: &mut impl Write, error: impl std::fmt::Display) -> Re
     let message = format!("{error}: expected a request of this pumpkin");
     delivered(refuse(output, message))?;
     Ok(Exit::Failure)
-}
-
-fn missing(home: &Path, request: &link::store::Lacks, body: &[u8]) -> Result<Vec<Missing>, String> {
-    let manifest = controller_protocol::manifest::Manifest::parse(body)?;
-    if manifest.name() != request.manifest {
-        return Err(
-            "the manifest that arrived differs from its digest: send the task again".to_owned(),
-        );
-    }
-    crate::job::store::lacks(&home.join(crate::job::STORE), &manifest)
 }
 
 fn receive_put(

@@ -128,7 +128,7 @@ Clippy bans hash maps with seeded order, so iteration order never changes a reco
 
 ### Interfaces
 
-Task authors rely on what [the workflow guide](../workflows.md) names. A build refuses a record of another `record_version`. A controller job accepts settings whose `envelope` has the job's major version of its controller's deployment and at least the oldest minor it supports. A task repository runs the release its `.pumpkinversion` pins.
+Task authors rely on what [the workflow guide](../workflows.md) names. A build refuses a record of another `record_version`. A controller job accepts settings whose `envelope` has the job's major version of its controller's deployment and at least the oldest minor it supports. The launcher runs the release its `.pumpkinversion` pins.
 
 ### Errors
 

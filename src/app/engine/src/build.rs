@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use stdx::Context;
 
 use crate::Platform;
+use crate::inputs::{self, Input};
 use crate::registry::{self, CredentialHelper, Registry, RegistryAddress, RepositoryName, Tag};
 
 pub mod buildkit;
@@ -24,14 +25,12 @@ mod running;
 use running::{BuildOutput, Scratch, building};
 pub use running::{Building, cancel_all, sweep_dir, try_finish};
 
-// Normalize modes to Git's 0755/0644 so checkout umask does not change image tags.
+// The umask used to create a file must not change the build tag.
 const DIR_MODE: u32 = 0o755;
 
 const EXECUTABLE_MODE: u32 = 0o755;
 
 const FILE_MODE: u32 = 0o644;
-
-const OWNER_EXECUTE: u32 = 0o100;
 
 // Fixed mtime and `SOURCE_DATE_EPOCH` (1980-01-01T00:00:00Z, 3,652 days after Unix epoch) for
 // reproducible staged layers. Uses 1980 rather than 1970 because ZIP refuses pre-1980 timestamps;
@@ -550,47 +549,24 @@ fn set_build_time(path: &Path) -> Result<(), String> {
 }
 
 fn read_dir(dir: &Path, prefix: &str, entries: &mut BTreeMap<String, Entry>) -> Result<(), String> {
-    for entry in fs::read_dir(dir).context(dir.display())? {
-        let entry = entry.context(dir.display())?;
-        let found = entry.path();
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            return Err(format!(
-                "{} isn't named in UTF-8: name a build context's files in UTF-8",
-                found.display()
-            ));
-        };
-        if ambiguous(name) {
-            return Err(format!(
-                "`{}` holds whitespace or a control character: name a build context's files \
-                 without them",
-                found.display().to_string().escape_debug()
-            ));
-        }
-        let path = format!("{prefix}{name}");
-        // `DirEntry::metadata` does not follow symlinks.
-        let metadata = entry.metadata().context(found.display())?;
-        if metadata.is_dir() {
-            read_dir(&found, &format!("{path}/"), entries)?;
-            entries.insert(path, Entry::Dir);
-        } else if metadata.is_file() {
-            let executable = metadata.permissions().mode() & OWNER_EXECUTE != 0;
-            let file = Entry::File {
-                mode: if executable {
+    for (path, input) in inputs::collect(dir, None)? {
+        let entry = match input {
+            Input::Directory => Entry::Dir,
+            Input::File | Input::Executable => {
+                let from = dir.join(&path);
+                let mode = if input == Input::Executable {
                     EXECUTABLE_MODE
                 } else {
                     FILE_MODE
-                },
-                sha256: file_sha256(&found).context(found.display())?,
-                from: found,
-            };
-            entries.insert(path, file);
-        } else {
-            return Err(format!(
-                "{} is neither a directory nor a regular file: give a build's context only those",
-                found.display()
-            ));
-        }
+                };
+                Entry::File {
+                    mode,
+                    sha256: file_sha256(&from).context(from.display())?,
+                    from,
+                }
+            }
+        };
+        entries.insert(format!("{prefix}{path}"), entry);
     }
     Ok(())
 }

@@ -4,9 +4,12 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io, iter};
 
 use engine::BuildContext;
+pub use engine::inputs::Input;
+use engine::inputs::{self, Kind};
 use lang::{Label, Loader, Plan, Problems, Recipe, SourceMap};
 use recipe::Given;
 use schema::ir::Image;
+use schema::sandbox::RelativePath;
 use schema::words::counted;
 use schema::workflow::Workflow;
 use stdx::terminal::Text;
@@ -55,22 +58,8 @@ impl fmt::Display for Entry {
 
 struct Root {
     dir: PathBuf,
-    reached: BTreeSet<String>,
-}
-
-#[derive(Clone, Copy)]
-enum Kind {
-    File,
-    Directory,
-}
-
-impl Kind {
-    fn noun(self) -> &'static str {
-        match self {
-            Self::File => "regular file",
-            Self::Directory => "directory",
-        }
-    }
+    entry: String,
+    reached: BTreeSet<RelativePath>,
 }
 
 impl Root {
@@ -110,25 +99,32 @@ impl Root {
             let (Some(parent), Some(component)) = (at.parent(), at.file_name()) else {
                 return Err(format!(
                     "no directory at or above {} holds `{MARKER}`: put one at the root of the \
-                     task's repository, where its `//` labels start",
+                     project, where its `//` labels start",
                     dir.display()
                 ));
             };
             below.push(component);
             at = parent;
         }
+        let below = below
+            .into_iter()
+            .rev()
+            .map(|part| {
+                part.to_str().ok_or_else(|| {
+                    format!(
+                        "the entry below {} isn't UTF-8: name its directories in UTF-8",
+                        at.display()
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let label = Label::parse(&format!("//{}", below.join("/")))
+            .map_err(|error| format!("the entry, below the root {}: {error}", at.display()))?;
         let mut root = Self {
             dir: at.to_owned(),
+            entry: label.path().to_owned(),
             reached: BTreeSet::new(),
         };
-        let below: Vec<_> = below
-            .iter()
-            .rev()
-            .map(|part| part.to_string_lossy())
-            .collect();
-        let label = Label::parse(&format!("//{}", below.join("/"))).map_err(|error| {
-            format!("the entry, below the root {}: {error}", root.dir.display())
-        })?;
         let place = root.dir.join(MARKER);
         let marker = root.text(MARKER);
         let marker = marker.map_err(|error| format!("{}: {error}", place.display()))?;
@@ -137,43 +133,9 @@ impl Root {
     }
 
     fn reach(&mut self, below: &str, kind: Kind) -> Result<PathBuf, String> {
-        let mut path = self.dir.clone();
-        let mut reached = String::new();
-        let mut components = below.split('/').peekable();
-        while let Some(component) = components.next() {
-            path.push(component);
-            if !reached.is_empty() {
-                reached.push('/');
-            }
-            reached.push_str(component);
-            let metadata = match fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    let noun = kind.noun();
-                    return Err(format!(
-                        "`{below}` doesn't exist: name a {noun} below the root that does"
-                    ));
-                }
-                Err(error) => return Err(format!("`{reached}` can't be looked up: {error}")),
-            };
-            if metadata.is_symlink() {
-                return Err(format!(
-                    "`{reached}` is a symbolic link, which could lead out of the root: put what \
-                     it links to there instead"
-                ));
-            }
-            let named = match kind {
-                Kind::File => metadata.is_file(),
-                Kind::Directory => metadata.is_dir(),
-            };
-            if components.peek().is_none() && !named {
-                let noun = kind.noun();
-                return Err(format!(
-                    "`{below}` is no {noun}: name a {noun} below the root"
-                ));
-            }
-        }
-        self.reached.insert(below.to_owned());
+        let below = RelativePath::try_from(below.to_owned())?;
+        let path = inputs::resolve(&self.dir, &below, kind)?;
+        self.reached.insert(below);
         Ok(path)
     }
 
@@ -198,6 +160,9 @@ impl Root {
             repository: _,
         } = declared;
         let mut problems = Vec::new();
+        for at in mounts.keys() {
+            problems.extend(inputs::check_path(at).err());
+        }
         let path = declared.recipe.as_str();
         let (dir, within) = engine::mounted(mounts, path).unwrap_or((context, path));
         let mut found = false;
@@ -276,7 +241,7 @@ fn comments_only(text: &str) -> Result<(), String> {
         }
         let column = line.chars().count() - content.chars().count() + 1;
         return Err(format!(
-            "{number}:{column}: this pumpkin reads only comments in `{MARKER}`: the repository \
+            "{number}:{column}: this pumpkin reads only comments in `{MARKER}`: the project \
              may need a newer pumpkin"
         ));
     }
@@ -285,7 +250,8 @@ fn comments_only(text: &str) -> Result<(), String> {
 
 pub struct Reach {
     pub root: PathBuf,
-    pub paths: BTreeSet<String>,
+    pub entry: String,
+    pub inputs: BTreeMap<String, Input>,
     pub workflow: Workflow,
 }
 
@@ -300,7 +266,8 @@ pub fn reached(entry: &Entry, args: &Args) -> Result<Result<Reach, Problems>, St
          }| {
             Ok(Ok(Reach {
                 root: root.dir.clone(),
-                paths: root.reached.clone(),
+                entry: root.entry.clone(),
+                inputs: inputs::collect(&root.dir, Some(&root.reached))?,
                 workflow,
             }))
         },

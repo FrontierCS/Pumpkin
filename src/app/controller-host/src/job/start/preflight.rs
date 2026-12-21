@@ -13,12 +13,12 @@ pub enum Decision {
     Proceed,
 }
 
-pub fn check(job_dir: &Path, repo: &str, keys_match: bool) -> Result<Decision, String> {
+pub fn check(job_dir: &Path, project: &str, keys_match: bool) -> Result<Decision, String> {
     if already_started(job_dir) {
         return Ok(Decision::AlreadyStarted);
     }
-    if Path::new(repo).file_name() != Some(repo.as_ref()) {
-        return Err("a job's repository name must be a single directory name".to_owned());
+    if Path::new(project).file_name() != Some(project.as_ref()) {
+        return Err("a job's project name must be a single directory name".to_owned());
     }
     if !keys_match {
         return Err("the job must send one key for each upstream in its configuration".to_owned());

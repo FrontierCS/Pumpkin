@@ -190,7 +190,7 @@ impl Link {
     /// Sends the group. Read one `put_answer` per input until its first failure.
     pub fn send_puts(
         &mut self,
-        inputs: Vec<(&Missing, Box<dyn Read + '_>)>,
+        inputs: Vec<(&Missing, std::fs::File)>,
         mut progress: impl FnMut(u64),
     ) -> Result<(), Unanswered> {
         let put = |blob: &Missing| Put {

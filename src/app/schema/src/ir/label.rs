@@ -29,7 +29,7 @@ pub struct Label {
 /// The root that a [`Label`] names a place below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {
-    /// The root of the task's repository, which the entry is below.
+    /// The directory of the entry's nearest `PUMPKIN.star`.
     Task,
     /// Pumpkin's standard library, whose files load only files of its own, so that it depends
     /// on no task.

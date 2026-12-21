@@ -765,11 +765,11 @@ fn roots() {
             pumpkin: to check it again: pumpkin check --arg model=m '<scratch>/repo/tasks/my task/task.star'
             $ pumpkin check outside/task.star --arg model=m
             exit status: Some(1)
-            pumpkin: outside/task.star: no directory at or above <scratch>/outside holds `PUMPKIN.star`: put one at the root of the task's repository, where its `//` labels start
+            pumpkin: outside/task.star: no directory at or above <scratch>/outside holds `PUMPKIN.star`: put one at the root of the project, where its `//` labels start
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/outside/task.star
             $ pumpkin check newer/task.star --arg model=m
             exit status: Some(1)
-            pumpkin: newer/task.star: <scratch>/newer/PUMPKIN.star:3:3: this pumpkin reads only comments in `PUMPKIN.star`: the repository may need a newer pumpkin
+            pumpkin: newer/task.star: <scratch>/newer/PUMPKIN.star:3:3: this pumpkin reads only comments in `PUMPKIN.star`: the project may need a newer pumpkin
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/newer/task.star
             $ pumpkin check nested/tasks/bench/task.star --arg model=m
             exit status: Some(1)
@@ -892,6 +892,13 @@ const EXAMPLES: &[(&str, Needs)] = &[
     ("team/codex", Needs::Responses),
     ("zcode", Needs::Chat),
 ];
+
+#[test]
+fn build_inputs() {
+    let names = engine::inputs::RESERVED.join("`, `");
+    let rule = format!("| Skipped at every depth, including in mounts |\n| --- |\n| `{names}` |\n");
+    guide::assert_snapshot("docs/language.md", "reserved-inputs", &rule);
+}
 
 #[test]
 fn guide_indexes() {

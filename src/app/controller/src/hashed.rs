@@ -1,137 +1,79 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::PermissionsExt as _;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use controller_protocol::manifest::{
-    BLOB_BYTES, Entry, Kind, Manifest, file_sha256, sendable, sha256,
-};
+use controller_protocol::manifest::{BLOB_BYTES, Blob, Kind, Manifest, file_sha256};
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Source {
-    File(PathBuf),
-    Text(Vec<u8>),
-}
-
-impl Source {
-    pub fn at(&self, from: u64, expected_bytes: u64) -> Result<Box<dyn Read + '_>, String> {
-        let changed = || {
-            format!(
-                "{} changed since the task was hashed: send the task again",
-                shown(self)
-            )
-        };
-        match self {
-            Self::File(path) => {
-                let mut file = File::open(path).context(path.display())?;
-                if file.metadata().context(path.display())?.len() != expected_bytes {
-                    return Err(changed());
-                }
-                file.seek(SeekFrom::Start(from)).context(path.display())?;
-                Ok(Box::new(file))
-            }
-            Self::Text(text) => {
-                let rest = usize::try_from(from).ok().and_then(|from| text.get(from..));
-                Ok(Box::new(rest.ok_or_else(changed)?))
-            }
-        }
-    }
-}
+use task::Input;
 
 pub struct Hashed {
     pub manifest: Manifest,
-    pub sources: BTreeMap<Sha256Digest, Source>,
+    pub text: Vec<u8>,
+    sources: BTreeMap<Sha256Digest, PathBuf>,
 }
 
 impl Hashed {
     pub fn shown(&self, digest: &Sha256Digest) -> String {
-        (self.sources.get(digest)).map_or_else(|| format!("the blob {}", digest.hex()), shown)
+        self.sources.get(digest).map_or_else(
+            || format!("the blob {}", digest.hex()),
+            |path| path.display().to_string(),
+        )
+    }
+
+    pub fn open(
+        &self,
+        digest: &Sha256Digest,
+        from: u64,
+        expected_bytes: u64,
+    ) -> Result<File, String> {
+        let path = self.sources.get(digest).ok_or_else(|| {
+            format!(
+                "the controller asked for an unknown blob {}: send the task again",
+                digest.hex()
+            )
+        })?;
+        let mut file = File::open(path).context(path.display())?;
+        if file.metadata().context(path.display())?.len() != expected_bytes {
+            return Err(format!(
+                "{} changed since the task was hashed: send the task again",
+                path.display()
+            ));
+        }
+        file.seek(SeekFrom::Start(from)).context(path.display())?;
+        Ok(file)
     }
 }
 
-pub fn hash(top: &Path, files: &[u8]) -> Result<Hashed, String> {
-    let mut entries = Vec::new();
+pub fn hash(root: &Path, inputs: BTreeMap<String, Input>) -> Result<Hashed, String> {
+    let mut entries = BTreeMap::new();
     let mut sources = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    for listed in files
-        .split(|byte| *byte == 0)
-        .filter(|file| !file.is_empty() && seen.insert(*file))
-    {
-        let Ok(path) = std::str::from_utf8(listed) else {
-            return Err(format!(
-                "`{}` isn't UTF-8, so it can't be sent to the controller, whose tree names each \
-                 file by a line of text: rename it",
-                String::from_utf8_lossy(listed).escape_debug()
-            ));
+    for (path, input) in inputs {
+        let kind = match input {
+            Input::Directory => Kind::Directory,
+            Input::File | Input::Executable => {
+                let file = root.join(&path);
+                let (digest, size_bytes) = file_sha256(&file)?;
+                if size_bytes > BLOB_BYTES {
+                    return Err(format!(
+                        "{} holds {size_bytes} bytes, more than the {BLOB_BYTES} a send carries of one file: leave it out of the task",
+                        file.display()
+                    ));
+                }
+                sources.insert(digest.clone(), file);
+                Kind::File(Blob {
+                    digest,
+                    size_bytes,
+                    executable: input == Input::Executable,
+                })
+            }
         };
-        sendable(path)?;
-        let file = top.join(std::ffi::OsStr::from_bytes(listed));
-        let metadata = match fs::symlink_metadata(&file) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error).context(file.display()),
-        };
-        let kind = metadata.file_type();
-        let (kind, source) = if kind.is_symlink() {
-            let target = fs::read_link(&file).context(file.display())?;
-            (
-                Kind::Link,
-                Source::Text(target.as_os_str().as_bytes().to_vec()),
-            )
-        } else if kind.is_file() {
-            let executable = metadata.permissions().mode() & 0o100 != 0;
-            let kind = if executable {
-                Kind::Executable
-            } else {
-                Kind::File
-            };
-            (kind, Source::File(file))
-        } else if kind.is_dir() {
-            continue;
-        } else {
-            return Err(format!(
-                "{} is neither a file nor a symbolic link, so it can't be sent to the controller: \
-                 remove it, or move it out of the directories that the task names",
-                file.display()
-            ));
-        };
-        let (digest, size_bytes) = hashed(&source)?;
-        entries.push(Entry {
-            kind,
-            digest: digest.clone(),
-            size_bytes,
-            path: path.to_owned(),
-        });
-        sources.insert(digest, source);
+        entries.insert(schema::sandbox::RelativePath::try_from(path)?, kind);
     }
     Ok(Hashed {
-        manifest: Manifest::new(entries),
+        text: serde_json::to_vec(&entries).context("encoding the tree manifest")?,
+        manifest: Manifest(entries),
         sources,
     })
-}
-
-fn hashed(source: &Source) -> Result<(Sha256Digest, u64), String> {
-    let (digest, size_bytes) = match source {
-        Source::Text(text) => (sha256(text), text.len() as u64),
-        Source::File(path) => file_sha256(path)?,
-    };
-    if size_bytes > BLOB_BYTES {
-        return Err(format!(
-            "{} holds {size_bytes} bytes, more than the {BLOB_BYTES} a send carries of one file: \
-             leave it out of the task",
-            shown(source)
-        ));
-    }
-    Ok((digest, size_bytes))
-}
-
-fn shown(source: &Source) -> String {
-    match source {
-        Source::File(path) => path.display().to_string(),
-        Source::Text(text) => format!("the link to `{}`", String::from_utf8_lossy(text)),
-    }
 }

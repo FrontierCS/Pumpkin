@@ -208,7 +208,8 @@ pub struct Secrets<'b> {
 #[derive(Serialize, Deserialize)]
 pub struct JobStart {
     pub id: String,
-    pub repo: String,
+    pub project: String,
+    pub operator_args: Vec<String>,
     pub tree: Sha256Digest,
     pub install: Sha256Digest,
     pub words: Vec<String>,

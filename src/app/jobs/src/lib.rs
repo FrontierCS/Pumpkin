@@ -50,7 +50,7 @@ pub fn runtime_dir() -> Result<PathBuf, String> {
 /// The ids of the jobs in `dir`, sorted, or none if `dir` is missing.
 ///
 /// They are the names there that start with a digit, as a job's id does, which starts with the
-/// time it was made. `dir` is a home's [`JOBS`], the [`tmpfs`] root or a repository's directory of
+/// time it was made. `dir` is a home's [`JOBS`], the [`tmpfs`] root or a project's directory of
 /// trees, each of which may hold other names, such as a job's directory staged under a name that
 /// starts with a dot.
 pub fn ids(dir: &Path) -> Result<Vec<String>, String> {

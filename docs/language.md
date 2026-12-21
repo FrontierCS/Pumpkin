@@ -46,7 +46,7 @@ lib.star:2:5: a `for` statement is not in Pumpkin's Starlark: build the list wit
 
 Pumpkin searches upward from the entry file's directory for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Pumpkin reserves `@pumpkin//` for the standard library, which holds no files. A label with that prefix never resolves to a task file. For harnesses, see [Models](models.md#harnesses).
 
-Use only ASCII letters, digits, `.`, `_` and `-` in each path component below the task root. Components must be nonempty and cannot be `.` or `..`. For example, `//my_greeting/task.star` is a valid label. `//my greeting/task.star` contains a space.
+Use only ASCII letters, digits, `.`, `_` and `-` in each component of a label below the task root. Components must be nonempty and cannot be `.` or `..`. For example, `//my_greeting/task.star` is a valid label. `//my greeting/task.star` contains a space.
 
 Put `load` statements first. Each imports top-level names from another file and can give each a local name.
 
@@ -164,6 +164,21 @@ Give `image()` its Dockerfile's path within its build context. The context is th
 <!-- endsnapshot -->
 
 `USD` is one US dollar in the millionths that a model budget counts. A sandbox whose role has a model route serves it at `MODEL_URL` and takes at most `MAX_MODEL_REQUESTS` requests at once.
+
+### Build inputs
+
+Pumpkin reads the context and mounted directories recursively. Local builds and controller submissions use the same rules. Empty directories and executable files keep their meaning. Use regular files and directories with UTF-8 names free of whitespace and control characters. Symbolic links are refused.
+
+<!-- snapshot: reserved-inputs -->
+
+<!-- prettier-ignore -->
+| Skipped at every depth, including in mounts |
+| --- |
+| `.pumpkin`, `.git`, `.jj`, `.hg`, `.svn`, `.bzr` |
+
+<!-- endsnapshot -->
+
+Other hidden files and directories, including `.cargo/` and `.env`, are included. Pumpkin does not consult Git or read ignore rules. Keep secrets outside these directories.
 
 ## Handles
 

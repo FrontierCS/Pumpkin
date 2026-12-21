@@ -8,7 +8,7 @@ A workflow's model route says which APIs and models a role can use. The operator
 
 ## Harnesses
 
-The task repository owns its harness adapters and version pins. Copy the adapters you use from `harness/` under the directory printed by `./pumpkin examples --path` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory, and `harness/node/` for an adapter that loads it. Loads and image contexts then start with `//harness/`.
+Keep harness adapters and their version pins with your tasks. Copy the adapters you use from `harness/` under the directory printed by `./pumpkin examples --path` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory, and `harness/node/` for an adapter that loads it. Loads and image contexts then start with `//harness/`.
 
 ## A route
 

@@ -62,7 +62,7 @@ pub fn quoted(word: &str) -> String {
     quote(word)
 }
 
-// Only the launcher sets up the workspace for a binary shared by several repositories.
+// Only the launcher sets up the workspace for a binary shared by several installations.
 static PROGRAM: LazyLock<String> = LazyLock::new(|| {
     let printable = |path: PathBuf| {
         let path = path.into_os_string().into_string().ok()?;

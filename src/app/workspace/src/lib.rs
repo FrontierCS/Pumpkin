@@ -118,7 +118,7 @@ impl Workspace {
         let Some(dir) = found else {
             return Err(format!(
                 "this `pumpkin`, {}, is in no directory named `{DIR}`, which would hold all it \
-                 writes: run the one that a repository's `./pumpkin` launches, or that `cargo \
+                 writes: run the one that `./pumpkin` launches, or that `cargo \
                  xtask build` puts in a checkout's `{DIR}/bin`",
                 exe.display()
             ));
@@ -126,7 +126,7 @@ impl Workspace {
         Ok(Self(dir.to_owned()))
     }
 
-    pub fn repository(&self) -> &Path {
+    pub fn parent(&self) -> &Path {
         self.0.parent().unwrap_or(&self.0)
     }
 

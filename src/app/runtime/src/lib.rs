@@ -80,6 +80,7 @@ const LOOK: Duration = Duration::from_millis(50);
 #[derive(Clone, Copy)]
 pub struct Recorded<'a> {
     pub args: &'a [String],
+    pub operator_args: Option<&'a [String]>,
     pub prices: &'a BTreeMap<ModelName, TokenPrices>,
     pub sources: &'a BTreeMap<Label, String>,
 }
@@ -126,6 +127,7 @@ impl<'r, H: Host> Run<'r, H> {
     ) -> Result<Self, String> {
         let Recorded {
             args,
+            operator_args,
             prices,
             sources,
         } = recorded;
@@ -137,7 +139,7 @@ impl<'r, H: Host> Run<'r, H> {
             (providers.get(name).reserve(&id, &phases))
                 .context(format_args!("reserving on provider `{name}`"))
         })?;
-        let (dir, lock) = record::create(runs, id.as_str(), args)?;
+        let (dir, lock) = record::create(runs, id.as_str(), args, operator_args)?;
         record::write_ir(&dir, placed.workflow())?;
         sources::write(&dir, sources)?;
         Ok(Self {

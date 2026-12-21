@@ -8,6 +8,7 @@ use serde::Serialize;
 use stdx::process::Failure;
 
 mod build;
+pub mod inputs;
 pub mod prune;
 mod registry;
 

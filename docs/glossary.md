@@ -122,7 +122,7 @@ A [grant](#grant) that runs a [body](#body) on its [target](#target) and returns
 
 ### Launcher
 
-The `./pumpkin` script at a [task repository](#task-repository)'s root. It downloads and verifies the release that `.pumpkinversion` pins, then runs it ([installing](running.md#installing)).
+The `./pumpkin` script beside `.pumpkinversion`. It downloads and verifies the release that `.pumpkinversion` pins, then runs it ([installing](running.md#installing)).
 
 ### Lease
 
@@ -248,9 +248,9 @@ A [role](#role) whose sandbox runs commands from a [call](#call)'s [body](#body)
 
 A piece of work for agents, written in Starlark. Its [entry file](#entry-file) evaluates to a [workflow](#workflow) and its images.
 
-### Task repository
+### Task root
 
-A Git repository that holds [tasks](#task) and pins one Pumpkin release with its [launcher](#launcher) and `.pumpkinversion`.
+The nearest directory at or above the [entry file](#entry-file) that contains `PUMPKIN.star`. [Labels](language.md#files-and-load) starting with `//` resolve from here.
 
 ### Team
 

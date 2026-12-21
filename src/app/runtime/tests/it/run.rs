@@ -62,6 +62,7 @@ fn check(
             let servings = &agent_servings(placed.workflow(), runs.path(), url, served);
             let on = providers_of(&placed, &sim);
             let recorded = Recorded {
+                operator_args: None,
                 args: &args,
                 prices: &unpriced,
                 sources: &sources,
@@ -271,6 +272,7 @@ fn prepared_in(dir: &Path, runs: &str) -> String {
     let on = providers_of(&placed, &sim);
     let (args, unpriced, sources) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
     let recorded = Recorded {
+        operator_args: None,
         args: &args,
         prices: &unpriced,
         sources: &sources,

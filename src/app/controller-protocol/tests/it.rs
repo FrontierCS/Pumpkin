@@ -18,7 +18,8 @@ fn a_start_holds_its_keys_and_credentials_before_its_job() {
     let digest = Sha256Digest::from([0; 32]);
     let job = JobStart {
         id: "20261219-120000-0a000001".to_owned(),
-        repo: "tasks".to_owned(),
+        project: "tasks".to_owned(),
+        operator_args: vec!["/tasks/task.star".to_owned()],
         tree: digest.clone(),
         install: digest,
         words: vec!["--".to_owned(), "task.star".to_owned()],

@@ -56,6 +56,7 @@ fn unprepared(sim: &Sim, ir: Value) -> String {
     };
     let sources = BTreeMap::<ir::Label, String>::new();
     let recorded = Recorded {
+        operator_args: None,
         args: &[],
         prices: &unpriced,
         sources: &sources,

@@ -21,7 +21,7 @@ const VARIANTS: &[(&str, &str)] = &[("team/codex", "team/codex.star")];
 impl Collection {
     pub fn directory(self) -> Result<PathBuf, String> {
         let docs = super::docs_dir()?
-            .ok_or("no guides beside this executable: run the repository's `./pumpkin` launcher")?;
+            .ok_or("no guides beside this executable: run the `./pumpkin` launcher")?;
         match self {
             Self::Docs => Ok(docs),
             Self::Examples => super::directory(&docs.join("examples")),

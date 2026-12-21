@@ -38,7 +38,7 @@ fn image(digit: char) -> String {
     format!("sha256:{}", digit.to_string().repeat(64))
 }
 
-const EMPTY_TREE: &str = "dff3cfced0b99bbac128797b268e1756972cb1285a305e2dc1b9d96e97e6eb5e";
+const EMPTY_TREE: &str = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 
 fn controllers(scratch: &Scratch) -> PathBuf {
     scratch
@@ -113,10 +113,7 @@ fn quiet(scratch: &Scratch) {
 fn job_refusals() {
     let scratch = Scratch::new();
     install(&scratch, &format!("home/.pumpkin/{PINNED}/bin"));
-    scratch.write(
-        &format!("home/store/manifests/{EMPTY_TREE}"),
-        "pumpkin-tree/1\n",
-    );
+    scratch.write(&format!("home/store/2/manifests/{EMPTY_TREE}"), "{}");
     let id = id_ago(0, "0b000004");
     let job = |tree: &str| {
         let args = ["controller", "job", &id, "--tree", tree];
@@ -131,15 +128,15 @@ fn job_refusals() {
     unset.env_remove("XDG_RUNTIME_DIR");
     let mut lines = vec![super::ran(unset, &scratch.0, false)];
     let planted = sha256(b"planted\n");
-    scratch.write(&format!("home/store/{planted}"), "planted\n");
+    scratch.write(&format!("home/store/2/{planted}"), "planted\n");
     let mut shown = vec![
         (id.clone(), "<id>".to_owned()),
         (planted.clone(), "<blob>".to_owned()),
     ];
     for path in [".pumpkin/runs/planted/record", "stand-in/notes"] {
-        let text = format!("pumpkin-tree/1\nf {planted} 8 {path}\n");
+        let text = one_file(path, &planted, 8);
         let tree = sha256(text.as_bytes());
-        scratch.write(&format!("home/store/manifests/{tree}"), &text);
+        scratch.write(&format!("home/store/2/manifests/{tree}"), &text);
         lines.push(super::ran(job(&tree), &scratch.0, false));
         shown.push((tree, format!("<tree of {path}>")));
     }
@@ -158,10 +155,10 @@ fn job_refusals() {
             pumpkin: XDG_RUNTIME_DIR is unset or empty: run the job in a unit of the user's systemd, as the controller target starts it
             $ XDG_RUNTIME_DIR=<scratch>/run pumpkin controller job <id> --tree <tree of .pumpkin/runs/planted/record> -- run stand-in/task.star
             exit status: Some(1)
-            pumpkin: <scratch>/home/store/manifests/<tree of .pumpkin/runs/planted/record>: the manifest's line `f <blob> 8 .pumpkin/runs/planted/record` is refused: `.pumpkin/runs/planted/record` can't be sent to the controller, where a job's `.pumpkin` is the controller's own workspace: leave it out of the task
+            pumpkin: <scratch>/home/store/2/manifests/<tree of .pumpkin/runs/planted/record>: `.pumpkin/runs/planted/record` names reserved metadata `.pumpkin`: choose another input
             $ XDG_RUNTIME_DIR=<scratch>/run pumpkin controller job <id> --tree <tree of stand-in/notes> -- run stand-in/task.star
             exit status: Some(1)
-            pumpkin: the job's working directory, <scratch>, isn't its tree, <scratch>/home/trees/<repository>/<id>, which its start makes: run the job there, as its unit does
+            pumpkin: the job's working directory, <scratch>, isn't its tree, <scratch>/home/trees/<project>/<id>, which its start makes: run the job there, as its unit does
             made the file outside a job's tree: false"#]],
     );
 }
@@ -276,13 +273,7 @@ fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
     scratch.write("client/.config/pumpkin/pumpkin.toml", &config);
     scratch.write("client/.config/pumpkin/gateway-key", KEY);
     scratch.write("client/.member", "alice\n");
-    let git = stdx::process::command("git", Environment::Only(&["HOME", "PATH"]))
-        .args(["init", "--quiet", "repo"])
-        .current_dir(&scratch.0)
-        .status();
-    assert!(git.unwrap().success());
     scratch.write_task_in("repo", "stand-in", &workflow(&image('0'), &["true"]));
-    scratch.write("repo/.pumpkin/.gitignore", "*\n");
     scratch.write("repo/other/data", "another task's\n");
     let path = format!("{}:/usr/bin:/bin", scratch.0.join("bin").display());
     [
@@ -345,7 +336,6 @@ fn set_up_member(scratch: &Scratch, name: &str) -> [(String, String); 2] {
         assert!(copied.unwrap().success());
     }
     install(scratch, &format!("{repo}/.pumpkin/{PINNED}/bin"));
-    scratch.write(&format!("{repo}/.pumpkin/.gitignore"), "*\n");
     found_at(
         &scratch
             .0
@@ -562,7 +552,7 @@ fn start_head(body_bytes: usize, credential_bytes: usize) -> serde_json::Value {
 
 fn start_job(id: &str, modal_bytes: usize) -> serde_json::Value {
     json!({
-        "id": id, "repo": "tasks",
+        "id": id, "project": "tasks", "operator_args": ["/tasks/task.star"],
         "tree": format!("sha256:{EMPTY_TREE}"), "install": format!("sha256:{EMPTY_TREE}"),
         "words": ["--", "task.star"],
         "sent": { "controller": "alice", "parts": { "modal": { "profile": "alice", "classes": {} } } },
@@ -616,14 +606,11 @@ fn retry_start() {
     let home = scratch.0.join("home");
     let id = id_ago(0, "0123abcd");
     let ask = |body: &[u8]| ask_start(&scratch, &key, &client[1].1, &id, body);
-    fs::create_dir_all(home.join("store")).unwrap();
+    fs::create_dir_all(home.join("store/2")).unwrap();
     let absent = ask(b"no tree yet");
     assert_eq!(absent["type"], "refused");
     assert!(absent["message"].as_str().unwrap().contains(EMPTY_TREE));
-    scratch.write(
-        &format!("home/store/manifests/{EMPTY_TREE}"),
-        "pumpkin-tree/1\n",
-    );
+    scratch.write(&format!("home/store/2/manifests/{EMPTY_TREE}"), "{}");
     let tmpfs = scratch.0.join(format!("run/pumpkin/{id}"));
     let path = scratch.0.join("without-systemd");
     fs::create_dir(&path).unwrap();
@@ -719,7 +706,7 @@ fn modes_of_what_the_client_keeps() {
             this machine's key: 700: key 600, key.pub 644
             the saved controller location: 700: lock 600
             the jobs' directories in tmpfs: 700: <id> 700
-            the job's directory in tmpfs: 700: config.toml 600, gateway.key 600"#]],
+            the job's directory in tmpfs: 700: config.toml 600, gateway.key 600, operator-args.json 600"#]],
     );
 }
 
@@ -877,24 +864,6 @@ fn target_refusals() {
     );
     let invoked = invocation(&runs);
     lines.push(report(invoked, &runs.output().unwrap(), &scratch.0, false));
-    let (marker, above) = (
-        scratch.0.join("repo/PUMPKIN.star"),
-        scratch.0.join("PUMPKIN.star"),
-    );
-    fs::rename(&marker, &above).unwrap();
-    for loaded in ["lib/train.star", "stand-in/final.star"] {
-        let text = fs::read_to_string(scratch.0.join("repo").join(loaded)).unwrap();
-        scratch.write(loaded, &text);
-    }
-    let mut outside = on_client(&scratch, &client, &["run", "stand-in/task.star"]);
-    let invoked = invocation(&outside);
-    lines.push(report(
-        invoked,
-        &outside.output().unwrap(),
-        &scratch.0,
-        false,
-    ));
-    fs::rename(&above, &marker).unwrap();
     let calls = fs::read_to_string(scratch.0.join("bin/calls")).unwrap_or_default();
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap_or_default();
     lines.push(format!(
@@ -971,11 +940,21 @@ fn target_refusals() {
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --runs runs
             exit status: Some(1)
             pumpkin: `--runs` names this machine's, but its configuration sends runs to controller `alice`: leave it out
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
-            exit status: Some(1)
-            pumpkin: stand-in/task.star: the task's root, <scratch>, is above its git repository, <scratch>/repo, which is all that a run on the controller is sent: put the root's `PUMPKIN.star` in the repository
             calls of aws and ssh: 0"#]],
     );
+}
+
+fn one_file(path: &str, digest: &str, bytes: usize) -> String {
+    json!({path: {"file": {"digest": format!("sha256:{digest}"), "executable": false, "size_bytes": bytes}}}).to_string()
+}
+
+fn submitted_paths(scratch: &Scratch) -> Vec<String> {
+    let path = scratch
+        .0
+        .join("home/store/2/manifests")
+        .join(last_tree(scratch));
+    let tree: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    tree.as_object().unwrap().keys().cloned().collect()
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -1028,7 +1007,7 @@ fn holders(scratch: &Scratch, named: &[(String, &str)]) -> Vec<(String, String)>
         .map(|(hex, name)| (hex.clone(), (*name).to_owned()))
         .collect();
     holders.push((EMPTY_TREE.to_owned(), "a tree of no files".to_owned()));
-    for path in walked(&repo, &[".git", ".pumpkin"]) {
+    for path in walked(&repo, &[".pumpkin"]) {
         let at = repo.join(&path);
         let bytes = match fs::read_link(&at) {
             Ok(target) => target.into_os_string().into_vec(),
@@ -1043,7 +1022,7 @@ fn holders(scratch: &Scratch, named: &[(String, &str)]) -> Vec<(String, String)>
 }
 
 fn stored(scratch: &Scratch, holders: &[(String, String)]) -> Vec<String> {
-    let store = scratch.0.join("home/store");
+    let store = scratch.0.join("home/store/2");
     let named = |hex: &str| {
         let names: Vec<&str> = (holders.iter())
             .filter(|(held, _)| held == hex)
@@ -1132,10 +1111,10 @@ fn send_refused_partial() {
     let client = set_up_client(&scratch);
     scratch.write("repo/stand-in/notes", "noted\n");
     let hex = sha256(b"noted\n");
-    scratch.write(&format!("home/store/incoming/{hex}.part"), "Noted\n");
+    scratch.write(&format!("home/store/2/incoming/{hex}.part"), "Noted\n");
     let (_, refused) = start(&scratch, &client);
     let mut lines = vec![sent(&refused), send_calls(&scratch)];
-    let store = scratch.0.join("home/store");
+    let store = scratch.0.join("home/store/2");
     lines.push(format!(
         "the store holds it: {}; its partial: {}",
         store.join(&hex).exists(),
@@ -1243,7 +1222,7 @@ fn cut_during_group_answers() {
 #[test]
 fn group_drains_after_a_discarded_partial() {
     let scratch = Scratch::new();
-    let store = scratch.0.join("home/store");
+    let store = scratch.0.join("home/store/2");
     fs::create_dir_all(store.join("incoming")).unwrap();
     let bodies = [b"one", b"two", b"end"];
     let blobs = bodies.map(|body| {
@@ -1304,7 +1283,7 @@ fn racing_upload(first_finishes: bool) {
     let scratch = Scratch::new();
     let contents = vec![42; schema::frame::MAX_BODY_BYTES];
     let digest = sha256(&contents);
-    let manifest = format!("pumpkin-tree/1\nf {digest} {} notes\n", contents.len());
+    let manifest = one_file("notes", &digest, contents.len());
     let mut query = Vec::new();
     let lacks = json!({"type":"lacks", "manifest":format!("sha256:{}", sha256(manifest.as_bytes())), "body_bytes":manifest.len(), "install":false});
     schema::frame::write(&mut query, &lacks, &[]).unwrap();
@@ -1317,7 +1296,9 @@ fn racing_upload(first_finishes: bool) {
     schema::frame::write(&mut writing, &put, &[]).unwrap();
     let (prefix, rest) = contents.split_at(contents.len() / 2);
     schema::frame::write(&mut writing, &(), prefix).unwrap();
-    let partial = scratch.0.join(format!("home/store/incoming/{digest}.part"));
+    let partial = scratch
+        .0
+        .join(format!("home/store/2/incoming/{digest}.part"));
     poll(|| (fs::metadata(&partial).ok()?.len() == prefix.len() as u64).then_some(()));
 
     let mut second = serve_process(&scratch);
@@ -1360,14 +1341,48 @@ fn racing_upload(first_finishes: bool) {
         assert!(serve_fed(&scratch, &resume).contains(r#""type":"stored""#));
     }
     assert_eq!(
-        fs::read(scratch.0.join("home/store").join(digest)).unwrap(),
+        fs::read(scratch.0.join("home/store/2").join(digest)).unwrap(),
         contents
     );
     assert!(!partial.exists());
 }
 
 #[test]
-fn sends_from_a_repository_with_a_native_name() {
+fn submits_a_project_outside_the_launcher_directory() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    scratch.write_task_in("examples", "stand-in", &workflow(&image('0'), &["true"]));
+    scratch.write_executable(
+        "bin/git",
+        b"#!/bin/sh\ntouch \"$HOME/called-git\"\nexit 1\n",
+    );
+    let path = scratch.0.join("examples/stand-in/task.star");
+    let run = on_client(&scratch, &client, &["run", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(!scratch.0.join("client/called-git").exists());
+    let jobs = scratch.0.join("run/pumpkin");
+    let job = fs::read_dir(&jobs)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| entry.path().is_dir())
+        .unwrap();
+    let sent = fs::read(job.path().join("operator-args.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&sent).unwrap(),
+        json!(["--controller", "alice", path])
+    );
+    let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
+    assert!(argv.ends_with("--\nstand-in/task.star\n"), "{argv}");
+}
+
+#[test]
+fn refuses_a_non_utf8_operator_path() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
     let repo = scratch.0.join("repo");
@@ -1381,31 +1396,9 @@ fn sends_from_a_repository_with_a_native_name() {
         &[],
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
-            exit status: Some(0)
-            pumpkin: controller `alice` lacks all 5 of the task's files: sending <n> KiB"#]],
-    );
-}
-
-#[test]
-fn refuses_a_non_utf8_entry_below_the_repository() {
-    let scratch = Scratch::new();
-    let client = set_up_client(&scratch);
-    scratch.write_task_in("repo/tasks", "stand-in", &workflow(&image('0'), &["true"]));
-    scratch.write("repo/.gitignore", "*\n");
-    let tasks = scratch.0.join("repo/tasks");
-    let native = scratch.0.join(OsStr::from_bytes(b"repo/tasks-\xff"));
-    fs::rename(&tasks, &native).unwrap();
-    symlink(&native, &tasks).unwrap();
-    let run = on_client(&scratch, &client, &["run", "tasks/stand-in/task.star"]);
-    let refused = super::ran(run, &scratch.0, false);
-    check(
-        &scratch,
-        &refused,
-        &[],
-        &expect![[r#"
-        $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run tasks/stand-in/task.star
-        exit status: Some(1)
-        pumpkin: tasks/stand-in/task.star: its path below the git repository isn't UTF-8: rename it so it can be sent to the controller"#]],
+            exit status: Some(1)
+            pumpkin: the entry `stand-in/task.star` made absolute is <scratch>/native-�
+              /stand-in/task.star, which isn't UTF-8, as the current directory's path isn't: name it by its absolute path"#]],
     );
 }
 
@@ -1434,11 +1427,11 @@ fn send_refusals() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(1)
-            pumpkin: `stand-in/a\nb` can't be sent to the controller, whose tree names each file by a line: rename it with no newline or tab, and no empty, `.` or `..` component
+            pumpkin: `<scratch>/repo/stand-in/a\nb` holds whitespace or a control character: name a build context's files without them
             the calls: none
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(1)
-            pumpkin: `stand-in/�` isn't UTF-8, so it can't be sent to the controller, whose tree names each file by a line of text: rename it
+            pumpkin: <scratch>/repo/stand-in/� isn't named in UTF-8: name a build context's files in UTF-8
             the calls: none
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(1)
@@ -1448,19 +1441,16 @@ fn send_refusals() {
 }
 
 #[test]
-fn sends_what_the_task_reaches_whatever_git_ignores() {
+fn sends_only_the_reached_inputs() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
-    scratch.write("repo/.gitignore", "/stand-in/made\n/other/\n");
+    scratch.write("repo/stand-in/.cargo/config.toml", "");
+    scratch.write("repo/stand-in/.git/objects/secret", "never");
+    scratch.write("repo/stand-in/.jj/store", "never");
+    fs::create_dir(scratch.0.join("repo/stand-in/empty")).unwrap();
     scratch.write("repo/stand-in/made", "made by a script\n");
     let (_, ran) = start(&scratch, &client);
-    let manifests = scratch.0.join("home/store/manifests");
-    let manifest = fs::read_to_string(manifests.join(last_tree(&scratch))).unwrap();
-    let paths = manifest
-        .lines()
-        .skip(1)
-        .filter_map(|line| line.rsplit(' ').next());
-    let paths: Vec<&str> = paths.collect();
+    let paths = submitted_paths(&scratch);
     check(
         &scratch,
         &format!("{}\nsent: {}", sent(&ran), paths.join(" ")),
@@ -1468,8 +1458,8 @@ fn sends_what_the_task_reaches_whatever_git_ignores() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
-            sent: PUMPKIN.star lib/train.star stand-in/Dockerfile stand-in/final.star stand-in/made stand-in/task.star"#]],
+            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
+            sent: PUMPKIN.star lib lib/train.star stand-in stand-in/.cargo stand-in/.cargo/config.toml stand-in/Dockerfile stand-in/empty stand-in/final.star stand-in/made stand-in/task.star"#]],
     );
 }
 
@@ -1512,7 +1502,7 @@ fn send_evicted_file() {
     let (_, first) = start(&scratch, &client);
     assert!(first.contains("exit status: Some(0)"), "{first}");
     send_calls(&scratch);
-    let blob = scratch.0.join("home/store").join(sha256(b"noted\n"));
+    let blob = scratch.0.join("home/store/2").join(sha256(b"noted\n"));
     fs::remove_file(blob).unwrap();
     let mut lines = Vec::new();
     let (_, gone) = start(&scratch, &client);
@@ -1542,6 +1532,27 @@ fn ended_job(scratch: &Scratch, id: &str, log: &str) {
     );
     scratch.write(&format!("{record}/driver.pid"), "4242\n");
     scratch.write(&format!("{record}/outcome.json"), &returned(1.0));
+}
+
+#[test]
+fn wait_uses_the_submitted_command_before_and_after_copying() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let id = id_ago(0, "0c000005");
+    ended_job(&scratch, &id, "built\n");
+    scratch.write(&format!("home/.pumpkin/runs/{id}/record.json"), &json!({
+        "record_version": "pumpkin.record/v1",
+        "args": ["--config", "/jobs/config.toml", "/trees/task.star"],
+        "operator_args": ["--config", "/client/config.toml", "--controller", "alice", "--arg", "n=2", "/examples/hello/task.star"]
+    }));
+    for _ in 0..2 {
+        let wait = on_client(&scratch, &client, &["wait", &id])
+            .output()
+            .unwrap();
+        let said = String::from_utf8(wait.stderr).unwrap();
+        assert!(wait.status.success(), "{said}");
+        assert!(said.contains("pumpkin run --config /client/config.toml --controller alice --arg n=2 /examples/hello/task.star"), "{said}");
+    }
 }
 
 #[test]

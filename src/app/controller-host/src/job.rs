@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -11,7 +10,7 @@ use std::{fs, io};
 use aws_host::JOB;
 use config::ClientPartKind;
 use controller_protocol::link;
-use controller_protocol::manifest::{Entry, Kind, Manifest};
+use controller_protocol::manifest::{Kind, Manifest};
 use engine::prune::{HIGH_PERCENT, Held};
 use host::settings::{self, Drain, Envelopes, Host, Sent, Settings, Taken, drained};
 use jobs::{OWN, UNIT_PREFIX};
@@ -37,10 +36,19 @@ pub use volumes::{EngineMount, Volumes};
 
 const TREES: &str = "trees";
 
-pub const STORE: &str = "store";
+// Each job prunes its own store. An unreadable manifest would pin every blob.
+pub const STORE: &str = "store/2";
 
 pub fn unit_name(id: &RunTag) -> String {
     format!("{UNIT_PREFIX}{}", id.as_str())
+}
+
+const OPERATOR_ARGS: &str = "operator-args.json";
+
+pub fn operator_args(id: &RunTag) -> Result<Vec<String>, String> {
+    let path = jobs::tmpfs()?.join(id.as_str()).join(OPERATOR_ARGS);
+    let bytes = fs::read(&path).context(path.display())?;
+    serde_json::from_slice(&bytes).context(path.display())
 }
 
 const SENT_CONFIG: &str = "config.toml";
@@ -121,36 +129,31 @@ fn materialize(home: &Path, id: &RunTag, tree: &Sha256Digest, dir: &Path) -> Res
     let above = dir.parent().and_then(Path::parent).map(fs::canonicalize);
     let own = dir.file_name() == Some(OsStr::new(id.as_str()))
         && matches!((fs::canonicalize(&trees), above), (Ok(trees), Some(Ok(above))) if trees == above);
-    if !own && !manifest.entries().is_empty() {
+    if !own && !manifest.0.is_empty() {
         return Err(format!(
-            "the job's working directory, {}, isn't its tree, {}/<repository>/{id}, which its \
+            "the job's working directory, {}, isn't its tree, {}/<project>/{id}, which its \
              start makes: run the job there, as its unit does",
             dir.display(),
             trees.display(),
             id = id.as_str()
         ));
     }
-    for entry in manifest.entries() {
-        let Entry {
-            kind,
-            digest,
-            size_bytes: _,
-            path,
-        } = entry;
-        let to = dir.join(path);
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).context(parent.display())?;
-        }
-        let blob = store.join(digest.hex());
-        let linked = match kind {
-            Kind::File => fs::hard_link(&blob, &to),
-            Kind::Executable => fs::hard_link(executable(&store, digest)?, &to),
-            Kind::Link => {
-                let target = fs::read(&blob).context(blob.display())?;
-                symlink(OsStr::from_bytes(&target), &to)
+    for (path, kind) in &manifest.0 {
+        let to = dir.join(path.as_str());
+        match kind {
+            Kind::Directory => fs::create_dir_all(&to).context(to.display())?,
+            Kind::File(blob) => {
+                if let Some(parent) = to.parent() {
+                    fs::create_dir_all(parent).context(parent.display())?;
+                }
+                let from = if blob.executable {
+                    executable(&store, &blob.digest)?
+                } else {
+                    store.join(blob.digest.hex())
+                };
+                fs::hard_link(from, &to).context(to.display())?;
             }
-        };
-        linked.context(to.display())?;
+        }
     }
     Ok(())
 }
@@ -273,11 +276,11 @@ fn assemble(
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(Workspace::find()?.runs_utf8()?);
     let now = SystemTime::now();
-    for repo in fs::read_dir(home.join(TREES)).into_iter().flatten() {
-        let repo = repo.context("listing the trees failed")?.path();
-        for id in jobs::ids(&repo)? {
+    for project in fs::read_dir(home.join(TREES)).into_iter().flatten() {
+        let project = project.context("listing the trees failed")?.path();
+        for id in jobs::ids(&project)? {
             if retention::jobs::expired(link::started(&id), now) {
-                let tree = repo.join(id);
+                let tree = project.join(id);
                 fs::remove_dir_all(&tree).context(tree.display())?;
             }
         }

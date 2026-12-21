@@ -4,7 +4,7 @@ use controller_link::stream::Unanswered;
 use controller_protocol::link::{
     self, Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest,
 };
-use progress::ending::{Printed, here};
+use progress::ending::Printed;
 use reap::ReapedRuns;
 use retention::KEPT_DAYS;
 use stdx::Context as _;
@@ -164,8 +164,7 @@ fn said_here(
             next::of_run("wait", &at, id)
         ));
     };
-    let args = here(&record, reached.config.as_deref(), Some(&name.to_string()))?;
-    progress::ending::end(&record, &ending, printed, &at, &args)
+    progress::ending::end(&record, &ending, printed, &at)
 }
 
 pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Exit, String> {

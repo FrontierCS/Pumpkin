@@ -8,7 +8,7 @@
 //! `retention::store` decides which of its files go. The prune observes the store and removes
 //! them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use controller_protocol::link::store::{Missing, PutAnswer};
-use controller_protocol::manifest::{self, Entry, Kind, Manifest};
+use controller_protocol::manifest::{self, Blob, Manifest};
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use voice::say;
@@ -45,16 +45,21 @@ fn partial(store: &Path, digest: &Sha256Digest) -> PathBuf {
 }
 
 /// Refreshes the manifest before listing its missing blobs, under the lock that a prune takes.
-pub fn lacks(store: &Path, manifest: &Manifest) -> Result<Vec<Missing>, String> {
+pub fn lacks(store: &Path, digest: &Sha256Digest, text: &[u8]) -> Result<Vec<Missing>, String> {
+    if manifest::sha256(text) != *digest {
+        return Err(
+            "the manifest that arrived differs from its digest: send the task again".to_owned(),
+        );
+    }
+    let manifest = Manifest::parse(text)?;
     let directory = store.join(MANIFESTS);
     let incoming = store.join(INCOMING);
     for dir in [&directory, &incoming] {
         fs::create_dir_all(dir).context(dir.display())?;
     }
-    let text = manifest.text();
-    let path = directory.join(manifest::sha256(&text).hex());
+    let path = directory.join(digest.hex());
     let mut staged = tempfile::NamedTempFile::new_in(&incoming).context(incoming.display())?;
-    staged.write_all(&text).context(path.display())?;
+    staged.write_all(text).context(path.display())?;
     staged
         .as_file()
         .set_permissions(Permissions::from_mode(0o444))
@@ -62,7 +67,7 @@ pub fn lacks(store: &Path, manifest: &Manifest) -> Result<Vec<Missing>, String> 
     let _lock = lock(store)?;
     staged.persist(&path).context(path.display())?;
     let mut lacking = BTreeMap::new();
-    for entry in manifest.entries() {
+    for (_, entry) in manifest.files() {
         if !lacked(store, entry)? {
             continue;
         }
@@ -84,12 +89,12 @@ pub fn lacks(store: &Path, manifest: &Manifest) -> Result<Vec<Missing>, String> 
     Ok(lacking.into_values().collect())
 }
 
-fn lacked(store: &Path, entry: &Entry) -> Result<bool, String> {
+fn lacked(store: &Path, entry: &Blob) -> Result<bool, String> {
     let blob = store.join(entry.digest.hex());
     if blob.try_exists().context(blob.display())? {
         return Ok(false);
     }
-    if entry.kind == Kind::Executable {
+    if entry.executable {
         let copy = store.join(format!("{}.x", entry.digest.hex()));
         return Ok(!copy.try_exists().context(copy.display())?);
     }
@@ -104,11 +109,10 @@ pub fn required(store: &Path, tree: &Sha256Digest) -> Result<(), String> {
     let file = File::open(&path).context(path.display())?;
     let mut text = Vec::new();
     (&file).read_to_end(&mut text).context(path.display())?;
-    for entry in Manifest::parse(&text)?.entries() {
+    for (name, entry) in Manifest::parse(&text)?.files() {
         if lacked(store, entry)? {
             return Err(format!(
-                "the controller lacks the blob for `{}`: send the task again",
-                entry.path
+                "the controller lacks the blob for `{name}`: send the task again"
             ));
         }
     }
@@ -195,6 +199,14 @@ pub fn put(
     Ok(PutAnswer::Stored)
 }
 
+fn referenced(text: &[u8]) -> Result<BTreeSet<Sha256Digest>, String> {
+    let manifest = Manifest::parse(text)?;
+    Ok(manifest
+        .files()
+        .map(|(_, blob)| blob.digest.clone())
+        .collect())
+}
+
 /// Removes the files of `store` that `retention::store` picks, under the store's lock. They are
 /// the manifests and the partial blobs in `incoming/` that expired, and the blobs that no tree
 /// links and no manifest names.
@@ -226,7 +238,7 @@ pub fn collect(store: &Path) -> Result<(), String> {
             removed(&path)?;
             continue;
         }
-        let referenced = manifest::referenced(&fs::read(&path).context(path.display())?);
+        let referenced = referenced(&fs::read(&path).context(path.display())?);
         manifests.push(referenced.map_err(|error| format!("{}: {error}", path.display())));
     }
     for (path, metadata) in files(&store.join(INCOMING))? {

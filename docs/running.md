@@ -2,7 +2,7 @@
 
 Install Pumpkin, check a task, start a run and follow or stop it.
 
-A [task repository](glossary.md#task-repository) is a Git repository of tasks that pins one Pumpkin release in its `.pumpkinversion` file. Its [launcher](glossary.md#launcher), `./pumpkin`, runs that release. In this guide, `pumpkin` stands for `./pumpkin`. Run `./pumpkin --help` for the commands.
+The [launcher](glossary.md#launcher), `./pumpkin`, runs the release pinned in `.pumpkinversion` beside it. Your [task root](glossary.md#task-root) can be anywhere. In this guide, `pumpkin` stands for `./pumpkin`. Run `./pumpkin --help` for the commands.
 
 ## Guides and examples
 
@@ -24,28 +24,18 @@ A section includes its subheadings. Use the part after `#` in a link to the guid
 
 ### Running an example on a controller
 
-You can run Hello directly from the release cache with the [local configuration](examples/containerd.toml). A [controller submission](providers.md#submitting-a-job) sends files from the entry file's Git repository. Copy the example into your repository first.
-
-From the Git repository containing `./pumpkin`, create a fresh [task root](language.md#files-and-load) and copy the whole Hello directory. Keep the name `hello` so that `//hello/count.star` and the other loads resolve. You can try the files before staging or committing them.
+Run Hello directly from the release cache. Replace `lab` with the name in your [client configuration](configuration.md#examples). The first command checks the task locally. The second submits a job and can incur charges.
 
 ```sh
-mkdir trial &&
-    cp "$(./pumpkin examples --path)/PUMPKIN.star" trial/ &&
-    cp --recursive "$(./pumpkin examples --path)/hello" trial/
-```
-
-Replace `lab` with the name in your [client configuration](configuration.md#examples). The first command checks the task locally. The second submits a job and can incur charges.
-
-```sh
-./pumpkin check trial/hello/task.star --config ~/.config/pumpkin/pumpkin.toml
-./pumpkin run trial/hello/task.star --config ~/.config/pumpkin/pumpkin.toml --controller lab --wait
+./pumpkin check "$(./pumpkin examples --path hello)" --config ~/.config/pumpkin/pumpkin.toml
+./pumpkin run "$(./pumpkin examples --path hello)" --config ~/.config/pumpkin/pumpkin.toml --controller lab --wait
 ```
 
 To read the result again, use `./pumpkin wait --outcome` with the same `--config` and `--controller` and the run ID. A unique prefix of the ID or its random digits also works.
 
 ## Installing
 
-To install or upgrade Pumpkin in a task repository, choose a tag from the [published releases](https://github.com/FrontierCS/Pumpkin/releases). The new launcher checks its release in a temporary directory, so a download or verification failure leaves the existing launcher and pin in place. Replace `<tag>` below with that tag and run the commands from the repository root on Linux x86-64:
+To install or upgrade Pumpkin in a directory of your choice, choose a tag from the [published releases](https://github.com/FrontierCS/Pumpkin/releases). The new launcher checks its release in a temporary directory, so a download or verification failure leaves the existing launcher and pin in place. Replace `<tag>` below with that tag and run the commands from that directory on Linux x86-64:
 
 ```sh
 sh -eu -c '
@@ -63,9 +53,9 @@ sh -eu -c '
 '
 ```
 
-Commit `pumpkin` and `.pumpkinversion` together, along with any task changes that `pumpkin check` then asks for. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share one install in the user's cache directory. `pumpkin help` names the directory of the release's docs.
+Keep `pumpkin` and `.pumpkinversion` together. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Launchers with the same pin share one install in the user's cache directory. `pumpkin help` names the directory of the release's docs.
 
-Each repository has a `.pumpkin/` directory, which Git ignores. It holds build and provider state, and [the records](record.md) of its runs. The release cache, container images, and any `--runs` directory live elsewhere. The SSH client keys for controllers, and the controllers' pinned host keys, live under `~/.config/pumpkin/`.
+The launcher creates `.pumpkin/` beside itself. It holds build and provider state, and [the records](record.md) of its runs. The release cache, container images, and any `--runs` directory live elsewhere. The SSH client keys for controllers, and the controllers' pinned host keys, live under `~/.config/pumpkin/`.
 
 ## The machine's configuration
 
@@ -97,7 +87,7 @@ For `wait` or `cancel`, give a unique prefix of the run ID or its random digits.
 
 By default, `ls` shows live runs and the newest 5 runs that ended in the last 24 hours. Give one or more ID prefixes to select matching runs of any age, or use `--all` without prefixes to show everything. With `--json`, `runs` contains the selected rows in full, newest first. The default time window still applies, but the row limit does not. `older` lists the IDs outside the window and `unlisted` describes runs Pumpkin could not read.
 
-The command to repeat a run uses the launcher's absolute path so you can paste it from another directory. It uses the repository's current pin and task files.
+The command to repeat a run uses the launcher's absolute path so you can paste it from another directory. It uses the current pin and the task files at their original paths.
 
 Closing `wait`, `ls` or `view` does not stop the run. [The page](record.md#the-page) says what `view` shows.
 

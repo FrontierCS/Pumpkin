@@ -138,14 +138,11 @@ fn head_commit() -> Result<String> {
     Ok(commit)
 }
 
-fn task_repository(dir: &str) -> Result<PathBuf> {
+fn task_project(dir: &str) -> Result<PathBuf> {
     let repo = target_dir()?.join(dir);
     let made =
         |path: &Path, error: std::io::Error| format!("writing {} failed: {error}", path.display());
     fs::create_dir_all(&repo).map_err(|error| made(&repo, error))?;
-    if !repo.join(".git").exists() {
-        Repo { root: &repo }.git(["init", "--quiet"])?;
-    }
     let read = |error: std::io::Error| format!("reading {} failed: {error}", repo.display());
     for entry in fs::read_dir(&repo).map_err(read)? {
         let entry = entry.map_err(read)?;
@@ -166,9 +163,7 @@ fn task_repository(dir: &str) -> Result<PathBuf> {
         &repo.join("smoke"),
     )?;
     let workspace = repo.join(".pumpkin");
-    crate::build(Some(workspace.clone()), install::TARGET_TRIPLE)?;
-    let ignore = workspace.join(".gitignore");
-    fs::write(&ignore, "*\n").map_err(|error| made(&ignore, error))?;
+    crate::build(Some(workspace), install::TARGET_TRIPLE)?;
     let entry = repo.join("pumpkin");
     std::os::unix::fs::symlink(".pumpkin/bin/pumpkin", &entry)
         .map_err(|error| made(&entry, error))?;

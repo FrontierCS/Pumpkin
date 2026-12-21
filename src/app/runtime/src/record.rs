@@ -185,7 +185,12 @@ pub fn named<'n>(names: &'n [String], run: &str, among: &str) -> Result<&'n str,
 /// It is made as `.<id>.partial`, renamed to `<id>` once locked, so that no reader of `runs` sees
 /// it before its lock. Fails, before it makes anything, if another user could rename an entry on
 /// the path to `runs`.
-pub fn create(runs: &Path, id: &str, args: &[String]) -> Result<(PathBuf, Lock), String> {
+pub fn create(
+    runs: &Path,
+    id: &str,
+    args: &[String],
+    operator_args: Option<&[String]>,
+) -> Result<(PathBuf, Lock), String> {
     create_dirs(runs)?;
     // Only the checked path is used from here on: a symlink on `runs` as given may sit in a
     // directory another user may write, who could repoint it once the check is done.
@@ -195,7 +200,7 @@ pub fn create(runs: &Path, id: &str, args: &[String]) -> Result<(PathBuf, Lock),
         .create(&partial)
         .context(partial.display())?;
     let dir = runs.join(id);
-    match fill(&partial, &dir, runs, args) {
+    match fill(&partial, &dir, runs, args, operator_args) {
         Ok(lock) => Ok((dir, lock)),
         // What was made in `partial` is no record, and nothing else would remove it.
         Err(error) => match fs::remove_dir_all(&partial) {
@@ -209,12 +214,18 @@ pub fn create(runs: &Path, id: &str, args: &[String]) -> Result<(PathBuf, Lock),
     }
 }
 
-fn fill(partial: &Path, dir: &Path, runs: &Path, args: &[String]) -> Result<Lock, String> {
-    write_json(
-        partial,
-        "record.json",
-        &json!({ "record_version": RECORD_VERSION, "pumpkin": BUILD, "args": args }),
-    )?;
+fn fill(
+    partial: &Path,
+    dir: &Path,
+    runs: &Path,
+    args: &[String],
+    operator_args: Option<&[String]>,
+) -> Result<Lock, String> {
+    let mut record = json!({ "record_version": RECORD_VERSION, "pumpkin": BUILD, "args": args });
+    if let Some(args) = operator_args {
+        record["operator_args"] = json!(args);
+    }
+    write_json(partial, "record.json", &record)?;
     let log = partial.join("driver.log");
     File::create(&log).context(log.display())?;
     let pid_path = partial.join("driver.pid");
@@ -235,6 +246,7 @@ pub struct Record {
     id: String,
     dir: PathBuf,
     args: Vec<String>,
+    operator_args: Option<Vec<String>>,
     other_build: Option<String>,
 }
 
@@ -270,6 +282,13 @@ impl Record {
                 record["args"]
             ))
         })?;
+        let operator_args =
+            serde_json::from_value(record["operator_args"].clone()).map_err(|error| {
+                ReadError::Form(format!(
+                    "{}: invalid operator_args: {error}",
+                    path.display()
+                ))
+            })?;
         let other_build = match writer_of(&path, &record)? {
             Writer::Other(build) => Some(build),
             Writer::This | Writer::Older => None,
@@ -284,6 +303,7 @@ impl Record {
             id: id.to_owned(),
             dir: absolute,
             args,
+            operator_args,
             other_build,
         })
     }
@@ -327,10 +347,13 @@ impl Record {
         &self.dir
     }
 
-    /// The arguments of the `pumpkin run` that started the run, flags first and then the task's
-    /// entry, which a command that runs it again takes.
+    /// The arguments on the execution host. Reaping needs that host's configuration.
     pub fn args(&self) -> &[String] {
         &self.args
+    }
+
+    pub fn operator_args(&self) -> Option<&[String]> {
+        self.operator_args.as_deref()
     }
 
     /// The name of the workflow, or `None` if `ir.json` isn't written.
