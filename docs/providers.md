@@ -85,6 +85,8 @@ Members are not isolated from one another. Every member's job runs as the contro
 
 ### Submitting a job
 
+The entry file must be in a Git repository. For a bundled task, [copy the example](running.md#running-an-example-on-a-controller) before submitting it.
+
 The client runs `ssh`, `ssh-keygen`, `git` and, for a controller by its `region`, `aws` from `PATH`. It uploads the repository files under the paths the task uses, including files ignored by Git. It also uploads its Pumpkin installation if the controller lacks that build. Its first command makes its key, which the controller admits once the administrator lists it under the member's name in the members' list. Until then, each command is refused with the line to send the administrator. The controller builds the images and runs the driver in a separate systemd unit for each job, with the settings that the host file names.
 
 With each job, the client sends these credentials and settings, and nothing else of its configuration:
