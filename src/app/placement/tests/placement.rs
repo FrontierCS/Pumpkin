@@ -107,7 +107,7 @@ fn offered() -> Providers {
 }
 
 #[test]
-fn placement() {
+fn smallest_eligible_class() {
     let h100 = |count| json!({ "count": count, "model": "NVIDIA H100 80GB HBM3" });
     for (needs, class) in [
         (
@@ -268,6 +268,12 @@ fn placed_assets() {
         error.at.ir.to_string(),
         "/roles/3/runtime/runner/companions"
     );
+    assert!(
+        error
+            .why
+            .iter()
+            .any(|why| why == "`aws/judge_60`: holds no companions, holds no assets")
+    );
     assert_eq!(
         error.help,
         [
@@ -331,17 +337,14 @@ fn fixed_capacity() {
         ]
     );
     host.offers.assets = false;
-    let refused = check(host, policy);
-    assert!(
-        !refused.as_slice()[0]
-            .help
-            .iter()
-            .any(|hint| hint.contains("lower") || hint.contains("larger host"))
+    assert_eq!(
+        check(host, policy).as_slice()[0].help,
+        ["use a configuration with a provider that meets the role's requirements"]
     );
 }
 
 #[test]
-fn eligible_before_size() {
+fn reserved_asset_path_rules_out_the_smaller_class() {
     let raw = holding("/opt/model", json!([asset_file("weights", 'a')]));
     let workflow = parse(raw);
     let mut classes = offered().remove(&valid::<ir::Name>("aws")).unwrap();
@@ -396,8 +399,8 @@ fn build_keeps_assignments() {
 
 #[test]
 fn memory_suggestions_are_exact() {
-    let needs = |bytes| refusal(trainer(&json!({ "memory_bytes": bytes })), offered());
-    let more = needs((128_u64 << 30) + (1 << 20));
+    let bytes = (128_u64 << 30) + (1 << 20);
+    let more = refusal(trainer(&json!({ "memory_bytes": bytes })), offered());
     assert_eq!(
         more.help,
         [
