@@ -17,7 +17,7 @@ use super::logged::{self, CommandOf, Line};
 use super::model_use::{Answered, ModelUse};
 use super::roles::Roles;
 use super::{Direction, Progress};
-use crate::read_error::{ReadError, form, read_optional};
+use crate::record::read_error::{ReadError, form, read_optional};
 use crate::sandbox::SandboxName;
 
 impl CallSpan {

@@ -14,7 +14,7 @@ use stdx::Context;
 use super::ending::State;
 use super::{Lasts, Record, replace, sockets, write_json};
 use crate::log;
-use crate::read_error::read_optional;
+use crate::record::read_error::read_optional;
 use crate::sandbox::sweep;
 
 const LOST: &str = "its driver ended without an outcome";

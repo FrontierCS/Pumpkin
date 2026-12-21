@@ -10,29 +10,36 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use decision::PayloadRef;
+pub use exchange::{Exchange, KeptPart, KeptRequest};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::Offset;
+use log::{Place, Readout};
 use placement::{ByProvider, Placed, Placement};
-use provider::{Provider, Ready, RunTag, SandboxId, UnixTime};
+use provider::{Provider, Ready, RunTag, UnixTime};
+pub use read_error::ReadError;
+use read_error::{failed, form, open_required, read_optional};
 use route::Serving;
-use schema::ir::{self, Api, ModelName, Name, Sha256Digest};
+use schema::ir::{self, Api, ModelName, Sha256Digest};
 use schema::workflow::{ByRole, Class, Workflow};
 use serde_json::{Map, Value, json};
 use stdx::Context;
 
 use super::TokenPrices;
-use super::log::{self, Place, Readout};
-use super::model::KeptRequest;
-use super::read_error::{ReadError, failed, form, open_required, read_optional};
 
+mod artifacts;
 mod ending;
+mod exchange;
+pub mod log;
 mod payload;
+mod read_error;
 mod reap;
 mod removal;
+mod sources;
 mod used;
 mod writer;
 
+pub use artifacts::{CommandLog, Part, SandboxFiles};
 pub use ending::Ending;
 pub use payload::reference;
 pub use reap::Reaped;
@@ -94,16 +101,9 @@ fn write_build(
     }
 }
 
-/// The lock on a record's `driver.pid`, an exclusive `flock` held until it is dropped, by the
-/// process that drives the run.
-///
-/// Only the holder writes the record, and drops the lock after its last write, `outcome.json`: so a
-/// record with one has ended, one whose lock is held is live, and one whose lock is free without
-/// one is lost, which only [`Record::reap`] writes then. The lock goes with the process, however it
-/// ends, and child processes don't inherit it, as `File`s are close-on-exec.
-#[derive(Debug)]
-pub struct Lock {
-    _file: File,
+pub struct Active {
+    dir: PathBuf,
+    _lock: File,
 }
 
 /// A new run id: the UTC time `now` as `YYYYMMDD-HHMMSS`, then `-` and eight random lowercase
@@ -177,19 +177,68 @@ pub fn named<'n>(names: &'n [String], run: &str, among: &str) -> Result<&'n str,
     Ok(id)
 }
 
-/// Makes the record directory of run `id` in `runs`, creating `runs` if need be, with its
-/// `record.json` and its locked `driver.pid`, each directory that gains an entry synced; returns
-/// its path, in the canonical path of `runs`.
-///
-/// It is made as `.<id>.partial`, renamed to `<id>` once locked, so that no reader of `runs` sees
-/// it before its lock. Fails, before it makes anything, if another user could rename an entry on
-/// the path to `runs`.
-pub fn create(
+impl<H: crate::Host> crate::Run<'_, H> {
+    pub fn dir(&self) -> &Path {
+        &self.record.dir
+    }
+}
+
+impl Active {
+    pub fn begin(
+        runs: &Path,
+        id: &RunTag,
+        workflow: &Workflow,
+        recorded: crate::Recorded<'_>,
+    ) -> Result<Self, String> {
+        let active = create(runs, id.as_str(), recorded.args, recorded.operator_args)?;
+        replace(
+            &active.dir,
+            "ir.json",
+            ir_json(workflow).as_bytes(),
+            Lasts::Written,
+        )?;
+        sources::write(&active.dir, recorded.sources)?;
+        Ok(active)
+    }
+
+    pub fn sockets(&self) -> io::Result<carrier::Sockets> {
+        carrier::Sockets::create(sockets(&self.dir))
+    }
+
+    pub fn providers(
+        &self,
+        placed: &Placed,
+        providers: &ByProvider<&dyn Provider>,
+        routes: &ByRole<Vec<Serving>>,
+        prices: &BTreeMap<ModelName, TokenPrices>,
+    ) -> Result<(), String> {
+        let provided = provided(placed, providers, routes, prices);
+        write_json(&self.dir, "provider.json", &provided)
+    }
+
+    pub fn outcome(
+        &self,
+        workflow: &Workflow,
+        report: log::Report,
+        used: impl FnOnce() -> log::DriverUse,
+    ) -> Result<decision::Outcome, crate::Stopped> {
+        let log::Report { outcome, usage } = report;
+        let mut recorded = log::outcome_json(workflow, &outcome);
+        if let Some(usage) = usage {
+            recorded["usage"] = usage;
+        }
+        recorded["driver"] = log::driver_json(&used());
+        let written = write_json(&self.dir, "outcome.json", &recorded);
+        crate::failed_also(outcome, written)
+    }
+}
+
+fn create(
     runs: &Path,
     id: &str,
     args: &[String],
     operator_args: Option<&[String]>,
-) -> Result<(PathBuf, Lock), String> {
+) -> Result<Active, String> {
     create_dirs(runs)?;
     // Only the checked path is used from here on: a symlink on `runs` as given may sit in a
     // directory another user may write, who could repoint it once the check is done.
@@ -200,7 +249,7 @@ pub fn create(
         .context(partial.display())?;
     let dir = runs.join(id);
     match fill(&partial, &dir, runs, args, operator_args) {
-        Ok(lock) => Ok((dir, lock)),
+        Ok(lock) => Ok(Active { dir, _lock: lock }),
         // What was made in `partial` is no record, and nothing else would remove it.
         Err(error) => match fs::remove_dir_all(&partial) {
             Ok(()) => Err(error),
@@ -219,7 +268,7 @@ fn fill(
     runs: &Path,
     args: &[String],
     operator_args: Option<&[String]>,
-) -> Result<Lock, String> {
+) -> Result<File, String> {
     let mut record = json!({ "record_version": RECORD_VERSION, "pumpkin": BUILD, "args": args });
     if let Some(args) = operator_args {
         record["operator_args"] = json!(args);
@@ -235,7 +284,7 @@ fn fill(
     // is never empty, so the rename fails rather than replace one that an id collision names.
     fs::rename(partial, dir).context(dir.display())?;
     sync_dir(runs)?;
-    Ok(Lock { _file: pid })
+    Ok(pid)
 }
 
 /// A run's record on disk, which only [`Record::reap`] writes and [`Record::remove`] removes. Its
@@ -403,24 +452,24 @@ impl Record {
     /// upstream or, if the route refused it, as its client sent it. Fails if the log names no such
     /// request, an item is missing, or the rebuilt body's SHA-256 isn't the one that the log holds.
     pub fn model_request(&self, number: u64) -> Result<Vec<u8>, String> {
-        super::model::rebuilt_request(&self.dir, number)
+        exchange::rebuilt_request(&self.dir, number)
     }
 
     /// Model request `number`'s body as the record keeps it: apart, as `kept`, the `kept.request`
     /// of the log's `model_answered` line for it, says, or else whole.
     pub fn kept_request(&self, number: u64, kept: &Value) -> Result<KeptRequest, String> {
-        super::model::kept_request(&self.dir, number, kept)
+        exchange::kept_request(&self.dir, number, kept)
     }
 
     /// The bytes of model request `number`'s response as the record keeps it; while it is in
     /// flight, as far as it has come. Fails if the file can't be read, or is a symbolic link.
     pub fn model_response(&self, number: u64) -> Result<Vec<u8>, String> {
-        super::model::kept_response(&self.dir, number)
+        exchange::kept_response(&self.dir, number)
     }
 
     /// The JSON text of the kept item whose SHA-256 is `digest`.
     pub fn kept_item(&self, digest: &Sha256Digest) -> Result<Vec<u8>, String> {
-        super::model::kept_item(&self.dir, digest)
+        exchange::kept_item(&self.dir, digest)
     }
 
     /// The build of Pumpkin that made the record, shown as a [`Build`] is, if it isn't [`BUILD`];
@@ -567,7 +616,7 @@ fn names(runs: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-pub fn sockets(dir: &Path) -> PathBuf {
+fn sockets(dir: &Path) -> PathBuf {
     dir.join("sockets")
 }
 
@@ -673,7 +722,7 @@ fn entries(file: &str) -> impl Iterator<Item = (&str, u32, std::str::Split<'_, c
 
 /// The content of `provider.json`: what each provider declared (`report`, `classes`), each role's
 /// place, and each role's route, with the prices that the machine's configuration gave.
-pub fn provided(
+fn provided(
     placed: &Placed,
     providers: &ByProvider<&dyn Provider>,
     routes: &ByRole<Vec<Serving>>,
@@ -750,29 +799,8 @@ fn ir_json(workflow: &Workflow) -> String {
 
 /// Writes `dir/name`, one of the files that a reap reads, as `value`, so that it lasts through a
 /// crash of the machine.
-pub fn write_json(dir: &Path, name: &str, value: &Value) -> Result<(), String> {
+fn write_json(dir: &Path, name: &str, value: &Value) -> Result<(), String> {
     replace(dir, name, format!("{value:#}\n").as_bytes(), Lasts::Synced)
-}
-
-pub fn write_ir(dir: &Path, workflow: &Workflow) -> Result<(), String> {
-    replace(dir, "ir.json", ir_json(workflow).as_bytes(), Lasts::Written)
-}
-
-pub fn write_sandbox(
-    dir: &Path,
-    provider: &Name,
-    id: &SandboxId,
-    deleted: Option<Result<(), &str>>,
-) -> Result<(), String> {
-    let mut sandbox = json!({ "provider": provider, "id": id.as_str() });
-    if let Some(deleted) = deleted {
-        sandbox["delete"] = match deleted {
-            Ok(()) => json!({ "state": "deleted" }),
-            Err(_) => json!({ "state": "failed" }),
-        };
-    }
-    fs::create_dir_all(dir).context(dir.display())?;
-    write_json(dir, "sandbox.json", &sandbox)
 }
 
 /// Whether a file of the record lasts through a crash of the machine. A reap of a run that a crash
@@ -847,8 +875,8 @@ pub struct Payloads {
 }
 
 impl Payloads {
-    pub fn create(record: &Path) -> Result<Self, String> {
-        let dir = record.join("payloads");
+    pub fn create(record: &Active) -> Result<Self, String> {
+        let dir = record.dir.join("payloads");
         fs::create_dir(&dir).context(dir.display())?;
         Ok(Self { dir })
     }

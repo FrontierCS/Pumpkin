@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::num::NonZeroU64;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use decision::{Action, Caller, Event, JobId, Outcome, PayloadRef, Request};
@@ -20,9 +20,8 @@ use serde_json::{Value, json};
 use stdx::Context;
 use stdx::time::Clock;
 
-use super::Stopped;
-use super::sandbox::Deleted;
-use crate::TokenPrices;
+use crate::sandbox::Deleted;
+use crate::{Stopped, TokenPrices};
 
 mod call;
 mod fold;
@@ -90,8 +89,12 @@ struct Cursor {
 
 impl<C: Clock> Log<C> {
     /// `published` waits for [`start`](Self::start), as `run_started` is the log's first line.
-    pub fn create(clock: C, dir: &Path, published: Vec<AssetPublished>) -> Result<Self, String> {
-        let path = dir.join("log.jsonl");
+    pub fn create(
+        clock: C,
+        record: &super::Active,
+        published: Vec<AssetPublished>,
+    ) -> Result<Self, String> {
+        let path = record.dir.join("log.jsonl");
         let file = OpenOptions::new()
             .append(true)
             .create_new(true)
@@ -459,7 +462,7 @@ impl<C: Clock> Log<C> {
                 .context(format_args!("truncating {path}"));
             let why =
                 format!("{path}: {error}. Usage and cost cover only the log before this failure");
-            return super::failed_also(Err(why), truncated);
+            return crate::failed_also(Err(why), truncated);
         }
         written.size += line.len() as u64;
         written.lines += 1;

@@ -6,7 +6,7 @@ use std::{fs, io};
 use serde_json::Value;
 
 use super::{BUILD, write_build};
-use crate::read_error::{ReadError, failed, form};
+use crate::record::read_error::{ReadError, failed, form};
 
 fn shown(build: &Value) -> Option<String> {
     let version = build["version"].as_str()?;

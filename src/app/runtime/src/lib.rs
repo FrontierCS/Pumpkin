@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::thread::{self, Scope};
@@ -30,18 +30,15 @@ mod child;
 mod host;
 mod interruption;
 mod lease;
-mod log;
 mod model;
 mod op;
 mod price;
-mod read_error;
 mod record;
 mod relay;
 mod routes;
 mod sandbox;
 mod scoped;
 mod shared;
-mod sources;
 mod start;
 
 use agent::Agent;
@@ -60,14 +57,13 @@ pub use log::{
 };
 use log::{Entry, Log, Targeted};
 use model::Served;
-pub use model::{KeptPart, KeptRequest};
 use op::{Unanswered, accepts, request};
 pub use price::{MAX_USD_PER_MTOK, TokenPrices};
-pub use read_error::ReadError;
+use record::{Active, Payloads, log};
 pub use record::{
-    BUILD, Build, Ending, Reaped, Record, RouteEntry, Writer, minted, named, new_id, writer,
+    BUILD, Build, Ending, KeptPart, KeptRequest, ReadError, Reaped, Record, RouteEntry, Writer,
+    minted, named, new_id, writer,
 };
-use record::{Lock, Payloads};
 pub use sandbox::fits;
 use sandbox::{Capable, Published, Sandboxes, capable};
 
@@ -103,9 +99,9 @@ pub struct Run<'r, H> {
     budgets: Budgets,
     prices: &'r BTreeMap<ModelName, TokenPrices>,
     id: RunTag,
-    dir: PathBuf,
-    lock: Lock,
-    reserved: ByProvider<Reservation>,
+    // Drop reservations before unlocking the record, even if setup fails after prepare.
+    _reserved: ByProvider<Reservation>,
+    record: Active,
 }
 
 impl<'r, H: Host> Run<'r, H> {
@@ -125,12 +121,6 @@ impl<'r, H: Host> Run<'r, H> {
         models: ModelRoutes<'_>,
         recorded: Recorded<'r>,
     ) -> Result<Self, String> {
-        let Recorded {
-            args,
-            operator_args,
-            prices,
-            sources,
-        } = recorded;
         let ModelRoutes { servings, budgets } = models;
         let routes = model::routes(placed.workflow(), servings)?;
         let capable = capable(&placed, &providers)?;
@@ -139,9 +129,7 @@ impl<'r, H: Host> Run<'r, H> {
             (providers.get(name).reserve(&id, &phases))
                 .context(format_args!("reserving on provider `{name}`"))
         })?;
-        let (dir, lock) = record::create(runs, id.as_str(), args, operator_args)?;
-        record::write_ir(&dir, placed.workflow())?;
-        sources::write(&dir, sources)?;
+        let record = Active::begin(runs, &id, placed.workflow(), recorded)?;
         Ok(Self {
             host,
             placed,
@@ -149,20 +137,15 @@ impl<'r, H: Host> Run<'r, H> {
             capable,
             routes,
             budgets,
-            prices,
+            prices: recorded.prices,
             id,
-            dir,
-            lock,
-            reserved,
+            _reserved: reserved,
+            record,
         })
     }
 
     pub fn id(&self) -> &str {
         self.id.as_str()
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
     }
 
     /// Runs the workflow to its outcome and writes `outcome.json`, whichever way it ends, before it
@@ -183,25 +166,13 @@ impl<'r, H: Host> Run<'r, H> {
         started: impl FnOnce() -> Result<(), String>,
         used: impl FnOnce() -> DriverUse,
     ) -> Result<Outcome, Stopped> {
-        let log::Report { outcome, usage } = self
+        let report = self
             .run_on(sandboxd, (private, dialer), bodies, started)
             .unwrap_or_else(|error| log::Report {
                 outcome: Err(error),
                 usage: None,
             });
-        let mut recorded = log::outcome_json(self.placed.workflow(), &outcome);
-        if let Some(usage) = usage {
-            recorded["usage"] = usage;
-        }
-        // The run's calls, leases and model exchanges have ended, and its providers are swept. So
-        // the figures cover all that the run did but the write of its outcome.
-        recorded["driver"] = log::driver_json(&used());
-        let written = record::write_json(&self.dir, "outcome.json", &recorded);
-        // Released before the lock, which `pumpkin wait` follows, so that a run it saw end holds
-        // nothing.
-        drop(self.reserved);
-        drop(self.lock);
-        failed_also(outcome, written)
+        self.record.outcome(self.placed.workflow(), report, used)
     }
 
     fn run_on(
@@ -212,8 +183,8 @@ impl<'r, H: Host> Run<'r, H> {
         started: impl FnOnce() -> Result<(), String>,
     ) -> Result<log::Report, Stopped> {
         let host = self.host;
-        let provided = record::provided(&self.placed, &self.providers, &self.routes, self.prices);
-        record::write_json(&self.dir, "provider.json", &provided)?;
+        self.record
+            .providers(&self.placed, &self.providers, &self.routes, self.prices)?;
         let (published, published_assets) = Published::create(
             &self.id,
             &self.providers,
@@ -221,7 +192,7 @@ impl<'r, H: Host> Run<'r, H> {
             &self.capable,
             sandboxd,
             (private, dialer),
-            &self.dir,
+            &self.record,
         )?;
         // A run interrupted as it publishes never starts, so nothing tells of a start that the
         // signal then undoes.
@@ -234,10 +205,10 @@ impl<'r, H: Host> Run<'r, H> {
             published,
             self.id.clone(),
             &self.placed,
-            &self.dir,
+            &self.record,
             inbox.sender(),
         );
-        let log = Log::create(clock.clone(), &self.dir, published_assets)?;
+        let log = Log::create(clock.clone(), &self.record, published_assets)?;
         let (core, actions) = Core::start(&self.placed);
         let mut runtime = Runtime {
             placed: &self.placed,
@@ -247,13 +218,13 @@ impl<'r, H: Host> Run<'r, H> {
             routes: &self.routes,
             served: BTreeMap::new(),
             budgets: budget::unspent(&self.budgets),
-            dir: &self.dir,
+            record: &self.record,
             sandboxes: &sandboxes,
             bodies,
             clock,
             unix_start: unix,
             log,
-            payloads: Payloads::create(&self.dir)?,
+            payloads: Payloads::create(&self.record)?,
             agents: BTreeMap::new(),
             starting: BTreeMap::new(),
             residents: BTreeMap::new(),
@@ -273,7 +244,7 @@ impl<'r, H: Host> Run<'r, H> {
         let keyed = runtime.routes_held(&mut outcome);
         let outcome = failed_also(failed_also(outcome, keyed), runtime.sweep());
         let outcome = failed_also(outcome, runtime.settle());
-        Ok(runtime.log.finish(&self.dir, outcome))
+        Ok(runtime.log.finish(&self.record, outcome))
     }
 }
 
@@ -346,7 +317,7 @@ struct Runtime<'r, H: Host> {
     // The model routes of the callers whose roles have one.
     served: BTreeMap<Caller, Arc<Served>>,
     budgets: BTreeMap<RoleId, Budget<'r>>,
-    dir: &'r Path,
+    record: &'r Active,
     sandboxes: &'r Sandboxes<'r, H>,
     bodies: &'r dyn Bodies,
     clock: H::Clock,

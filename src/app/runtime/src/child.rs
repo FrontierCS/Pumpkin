@@ -8,7 +8,6 @@
 
 use std::iter;
 use std::num::NonZeroU64;
-use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::thread::Scope;
 use std::time::Duration;
@@ -31,8 +30,7 @@ pub struct Child<'r, H: Host, O: Send + 'static> {
     /// Its sandbox's hard end, when what it holds is to be collected, as its create takes it
     /// ([`Create::hard_end`](provider::Create::hard_end)).
     pub hard_end: UnixTime,
-    /// Its directory in the record, which exists and is empty.
-    pub dir: PathBuf,
+    pub files: crate::record::SandboxFiles,
     pub sandboxes: &'r Sandboxes<'r, H>,
     pub clock: H::Clock,
     pub inbox: <H::Clock as Clock>::Inbox<Message<O>>,

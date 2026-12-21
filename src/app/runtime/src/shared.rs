@@ -1,21 +1,20 @@
 //! A work phase owns one sandbox per `work_phase` target. Its worker lends the
 //! session to each admitted body in turn, then collects and deletes the sandbox on closure.
 
-use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, Scope};
 use std::time::Duration;
 
 use decision::{CallResult, Event, JobId};
 use gateway::Arrival;
-use schema::sandbox::{log_dir, out_dir};
 use schema::workflow::{ContainerId, TargetId};
 use stdx::Context;
 use stdx::time::Clock as _;
 
 use crate::agent::Ready;
 use crate::child::{Child, End, Message, Report};
-use crate::sandbox::{Sandboxes, Started, Which, collect};
+use crate::record::{Part, SandboxFiles};
+use crate::sandbox::{Sandboxes, Started, Which};
 use crate::{Entry, Host, Inbox, Input, Runtime, call};
 
 type Call<'r, H> = (call::Call<'r>, Child<'r, H, crate::relay::Order>);
@@ -126,7 +125,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             let ready = ready.clone();
             let sandboxes = self.sandboxes;
             let bodies = self.bodies;
-            let dir = self.dir.join(which.record_dir(self.workflow()));
+            let files = self.record.sandbox(which, self.workflow());
             thread::Builder::new()
                 .name(which.name().to_string())
                 .stack_size(bodies.stack_bytes())
@@ -158,7 +157,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                     serve(rx, bodies, sandbox.as_mut());
                     if let Some(sandbox) = sandbox {
                         let by = collect_end;
-                        if let Err(reason) = tear_down(sandbox, sandboxes, &dir, by, &inbox) {
+                        if let Err(reason) = tear_down(sandbox, sandboxes, &files, by, &inbox) {
                             let _ = inbox.send(Input::Child(Report::Undeleted(reason)));
                             return;
                         }
@@ -199,7 +198,7 @@ fn serve<H: Host>(
 fn tear_down<H: Host>(
     mut sandbox: Started<H::Clock>,
     sandboxes: &Sandboxes<'_, H>,
-    dir: &Path,
+    files: &SandboxFiles,
     by: Duration,
     inbox: &Sender<Input<H::Clock>>,
 ) -> Result<(), String> {
@@ -209,8 +208,9 @@ fn tear_down<H: Host>(
     if let Err(error) = sandbox.sessions.main.freeze(by) {
         note(format!("freezing the shared sandbox failed: {error}"));
     }
-    for part in [out_dir(), log_dir()] {
-        if let Err(error) = collect(&mut sandbox.sessions.main, &part, dir, by) {
+    for part in [Part::Out, Part::Log] {
+        if let Err(error) = files.collect_part(&mut sandbox.sessions.main, &part, by) {
+            let part = part.path();
             note(format!(
                 "the shared sandbox's {part} is incomplete: {error}"
             ));

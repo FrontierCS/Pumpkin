@@ -10,7 +10,7 @@ use serde_json::Value;
 use stdx::Context as _;
 
 use super::{RECORD_VERSION, Record};
-use crate::read_error::read_optional;
+use crate::record::read_error::read_optional;
 
 // The suffix, after `.<id>`, of the name of a record's directory that its removal moved aside.
 const REMOVED: &str = ".removed";

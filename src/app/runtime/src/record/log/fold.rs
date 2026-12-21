@@ -16,7 +16,7 @@ use super::logged::{self, Line};
 use super::progress::{Reading, Readout, Unread, json_file, readout};
 use super::roles::Roles;
 use crate::Record;
-use crate::read_error::{ReadError, failed};
+use crate::record::read_error::{ReadError, failed};
 
 fn records(dir: &Path, mut take: impl FnMut(Line)) -> Result<Option<Vec<Unread>>, String> {
     let path = dir.join("log.jsonl");
