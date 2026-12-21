@@ -843,7 +843,7 @@ pub fn collect(
     dir: &RelativePath,
     record: &Path,
     by: Duration,
-) -> Result<(), String> {
+) -> Result<Vec<schema::sandbox::Entry>, String> {
     collect_as(session, dir, &record.join(dir.as_str()), by)
 }
 
@@ -852,7 +852,7 @@ pub fn collect_as(
     dir: &RelativePath,
     into: &Path,
     by: Duration,
-) -> Result<(), String> {
+) -> Result<Vec<schema::sandbox::Entry>, String> {
     let from = pumpkin_dir().join(dir);
     session
         .collect(&from, into, PUMPKIN, by)

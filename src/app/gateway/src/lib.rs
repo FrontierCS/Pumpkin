@@ -322,18 +322,17 @@ impl<C: Clock> Session<C> {
             .request(|stream| ToSandbox::Freeze { stream }, self.by(by))
     }
 
-    /// Collect `path` into a new directory. Fails if `into` exists. A failed transfer
-    /// leaves the part already received in place.
+    /// Returns the entries received into a new directory. A failed transfer leaves
+    /// the part already received in place.
     pub fn collect(
         &mut self,
         path: &AbsolutePath,
         into: &Path,
         limits: Limits,
         by: Duration,
-    ) -> io::Result<()> {
-        let by = self.by(by);
-        let collected = self.shared.collect(path, into, limits, by, &mut || false);
-        collected.map(drop)
+    ) -> io::Result<Vec<Entry>> {
+        self.shared
+            .collect(path, into, limits, self.by(by), &mut || false)
     }
 
     pub fn trees(&self) -> Trees {

@@ -17,7 +17,6 @@ use placement::{ByProvider, Placed, Placement};
 use provider::{Provider, Ready, RunTag, SandboxId, UnixTime};
 use route::Serving;
 use schema::ir::{self, Api, ModelName, Name, Sha256Digest};
-use schema::sandbox::{log_dir, out_dir};
 use schema::workflow::{ByRole, Class, Workflow};
 use serde_json::{Map, Value, json};
 use stdx::Context;
@@ -901,41 +900,4 @@ impl Stored {
         }
         Ok(bytes)
     }
-}
-
-/// What `dir`, where a sandbox's `out` and `log` were collected, holds of each, for the run log:
-/// `out, 0 files of 0 bytes; log, 2 files of 481 bytes`.
-pub fn collected(dir: &Path) -> String {
-    let parts = [out_dir(), log_dir()].map(|part| match tree_size(&dir.join(part.as_str())) {
-        Ok(TreeSize { files, bytes }) => {
-            let noun = if files == 1 { "file" } else { "files" };
-            format!("{part}, {files} {noun} of {bytes} bytes")
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => format!("{part}, nothing"),
-        Err(error) => format!("{part}, which can't be read: {error}"),
-    });
-    parts.join("; ")
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct TreeSize {
-    files: u64,
-    bytes: u64,
-}
-
-fn tree_size(dir: &Path) -> io::Result<TreeSize> {
-    let mut size = TreeSize::default();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let metadata = entry.metadata()?;
-        if metadata.is_dir() {
-            let below = tree_size(&entry.path())?;
-            size.files += below.files;
-            size.bytes += below.bytes;
-        } else {
-            size.files += 1;
-            size.bytes += metadata.len();
-        }
-    }
-    Ok(size)
 }
