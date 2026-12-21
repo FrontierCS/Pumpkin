@@ -69,6 +69,25 @@ fn exit_statuses() {
 }
 
 #[test]
+fn policy_principals() {
+    use aws_host::Principal;
+
+    let mut table = String::from("| Principal | Who needs the policy |\n| --- | --- |\n");
+    for principal in Principal::ALL {
+        let who = match principal {
+            Principal::Controller => "The controller and the providers its jobs use.",
+            Principal::Timer => "The EC2 timer that terminates sandbox instances.",
+            Principal::Sandbox => "EC2 sandbox instances that pull their images.",
+            Principal::ModalPull => "The role Modal assumes to import sandbox images.",
+            Principal::Client => "A machine configured with `[controllers.<name>.aws]`.",
+            Principal::Check => "`pumpkin-admin check` when it reads the deployment.",
+        };
+        writeln!(table, "| `{}` | {who} |", principal.name()).unwrap();
+    }
+    guide::assert_snapshot("docs/controller.md", "policy-principals", &table);
+}
+
+#[test]
 fn policy_placeholders() {
     let sources = Sources::read(&[
         "src/libs/aws/src",
