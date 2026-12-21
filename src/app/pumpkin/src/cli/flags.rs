@@ -10,84 +10,89 @@
 
 use std::ffi::OsString;
 
-xflags::xflags! {
-    src "./src/cli/flags.rs"
+const ARG: &str = "Set a task argument as name=value. Repeat for more arguments.";
+const CONFIG: &str = "Read this configuration instead of the machine's.";
+const RUNS: &str = "Read local records from this directory.";
+const CONTROLLER: &str = "Select a configured controller.";
+const PATH: &str = "Print the absolute file path or, without a name, the directory.";
 
-    cmd pumpkin {
-        cmd check {
-            repeated entry: OsString
-            repeated --arg arg: OsString
-            optional --config file: OsString
+program! {
+    src "./src/cli/flags.rs"
+    cmd pumpkin ("Run workflows of agents in sandboxes", "running.md", Some("configuration.md")) {
+        cmd check ("Check tasks without building or running them", "running.md#checking-a-task") {
+            [repeated entry: OsString] required;
+            [repeated --arg arg: OsString] ARG;
+            [optional --config file: OsString] CONFIG;
         }
-        cmd fmt {
-            repeated path: OsString
-            optional --check
+        cmd fmt ("Format .star files in place (default: the current directory tree)", "language.md#formatting-and-the-lint") {
+            [repeated path: OsString] optional;
+            [optional --check] "Report unformatted files without changing them.";
         }
-        cmd run {
-            optional entry: OsString
-            repeated --arg arg: OsString
-            optional --runs dir: OsString
-            optional --config file: OsString
-            optional --controller name: OsString
-            optional --wait
-            optional --outcome
+        cmd run ("Build a task and start a run", "running.md#running") {
+            [optional entry: OsString] required;
+            [repeated --arg arg: OsString] ARG;
+            [optional --runs dir: OsString] "Write the local run's record here.";
+            [optional --config file: OsString] CONFIG;
+            [optional --controller name: OsString] CONTROLLER;
+            [optional --wait] "Follow the run to its end.";
+            [optional --outcome] "Print outcome.json to stdout. Requires --wait.";
         }
-        cmd wait {
-            optional run: OsString
-            optional --runs dir: OsString
-            optional --config file: OsString
-            optional --controller name: OsString
-            optional --outcome
+        cmd wait ("Follow a run to its end", "running.md#following-and-listing-runs") {
+            [optional run: OsString] required;
+            [optional --runs dir: OsString] RUNS;
+            [optional --config file: OsString] CONFIG;
+            [optional --controller name: OsString] CONTROLLER;
+            [optional --outcome] "Print outcome.json to stdout.";
         }
-        cmd ls {
-            repeated prefix: OsString
-            optional --runs dir: OsString
-            optional --config file: OsString
-            optional --controller name: OsString
-            optional --all
-            optional --json
+        cmd ls ("List runs and their states", "running.md#following-and-listing-runs") {
+            [repeated prefix: OsString] optional;
+            [optional --runs dir: OsString] RUNS;
+            [optional --config file: OsString] CONFIG;
+            [optional --controller name: OsString] CONTROLLER;
+            [optional --all] "Include all runs.";
+            [optional --json] "Print the listing as JSON.";
         }
-        cmd cancel {
-            optional run: OsString
-            optional --runs dir: OsString
-            optional --config file: OsString
-            optional --controller name: OsString
-            optional --any-member
+        cmd cancel ("Stop a run and clean up its sandboxes", "running.md#stopping-runs-and-cleaning-up") {
+            [optional run: OsString] required;
+            [optional --runs dir: OsString] RUNS;
+            [optional --config file: OsString] CONFIG;
+            [optional --controller name: OsString] CONTROLLER;
+            [optional --any-member] "Include runs by other members on the controller.";
         }
-        cmd view {
-            optional --runs dir: OsString
-            optional --config file: OsString
-            optional --controller name: OsString
-            optional --port port: u16
+        cmd view ("Serve the runs to a local browser", "record.md#the-page") {
+            [optional --runs dir: OsString] RUNS;
+            [optional --config file: OsString] CONFIG;
+            [optional --controller name: OsString] CONTROLLER;
+            [optional --port port: u16] "Listen on this port on 127.0.0.1.";
         }
-        cmd docs {
-            optional topic: String
-            optional --path
+        cmd docs ("List guides or read a topic such as workflows#roles", "running.md#guides-and-examples") {
+            [optional topic: String] optional;
+            [optional --path] PATH;
         }
-        cmd examples {
-            optional name: String
-            optional --path
+        cmd examples ("List examples or read a task or containerd.toml", "running.md#guides-and-examples") {
+            [optional name: String] optional;
+            [optional --path] PATH;
         }
-        cmd help {
-            optional command: String
+        cmd help ("Print help for a command", "running.md") {
+            [optional command: String] optional;
         }
-        cmd reap {
-            optional --runs dir: OsString
-            optional --config file: OsString
-            optional --controller name: OsString
+        cmd reap ("Clean up sandboxes left by ended runs", "running.md#stopping-runs-and-cleaning-up") {
+            [optional --runs dir: OsString] RUNS;
+            [optional --config file: OsString] CONFIG;
+            [optional --controller name: OsString] CONTROLLER;
         }
-        cmd controller {
-            cmd job {
-                optional id: String
-                required --tree sha256: String
-                repeated command: OsString
+        cmd controller ("Run the controller's own commands", "providers.md#the-controller") {
+            cmd job ("Run a client's `run` command as a job") {
+                [optional id: String] required;
+                [required --tree sha256: String] "SHA-256 of the job's tree manifest.";
+                [repeated command: OsString] trailing;
             }
-            cmd serve {
-                required --member member: String
+            cmd serve ("Answer a client on standard input and output") {
+                [required --member member: String] "Member named by the forced SSH command.";
             }
-            cmd boot {}
+            hidden boot {}
         }
-        cmd driver {
+        hidden driver {
             required run_pid: u32
             required id: String
             required reader: String

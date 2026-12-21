@@ -133,24 +133,22 @@ fn usage() {
             Usage: pumpkin <command>
 
             Commands:
-              check     Check tasks without building or running them
-              fmt       Format `.star` files, going on past one that fails
-              run       Build a task and start a run of it
-              wait      Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
-              ls        List runs and their states
-              cancel    Stop a run and remove what it left; ending `cancel` doesn't end the stop
-              view      Serve the runs to this machine's browser until a signal stops it
-              docs      List guides or read a guide or section
-              examples  List examples or read an entry file
-              help      Print the help of a command
+              check       Check tasks without building or running them
+              fmt         Format .star files in place (default: the current directory tree)
+              run         Build a task and start a run
+              wait        Follow a run to its end
+              ls          List runs and their states
+              cancel      Stop a run and clean up its sandboxes
+              view        Serve the runs to a local browser
+              docs        List guides or read a topic such as workflows#roles
+              examples    List examples or read a task or containerd.toml
+              help        Print help for a command
+              reap        Clean up sandboxes left by ended runs
+              controller  Run the controller's own commands
 
             Options:
-              -V, --version  Print version
-              -h, --help     Print help
-
-            Rarely needed:
-              reap        Remove what ended runs left, printing the ids of the runs it cleaned
-              controller  Run the controller's own commands
+              -V, --version        Print version
+              -h, --help           Print help
 
             Docs:
               docs/running.md
@@ -226,14 +224,14 @@ fn usage() {
             exit status: Some(2)
             Run the controller's own commands
 
-            Usage: pumpkin controller <action>
+            Usage: pumpkin controller <command>
 
-            Actions:
-              job    Run a client's `run` as a job
-              serve  Answer a client on the standard input and output
+            Commands:
+              job    Run a client's `run` command as a job
+              serve  Answer a client on standard input and output
 
             Options:
-              -h, --help  Print help
+              -h, --help           Print help
 
             Docs:
               docs/providers.md (#the-controller)
@@ -286,13 +284,13 @@ fn usage() {
             $ pumpkin-admin check --help
             exit status: Some(0)
             printed:
-              Check the controller's deployment, with read-only calls on AWS
+              Check a deployment with read-only AWS calls
 
               Usage: pumpkin-admin check --settings <arn>
 
               Options:
-                    --settings <arn>  The ARN of the SSM parameter of the controller's settings
-                -h, --help            Print help
+                --settings <arn>     SSM parameter ARN for the controller's settings.
+                -h, --help           Print help
 
               Docs:
                 docs/controller.md (#checking-a-deployment)
@@ -307,20 +305,19 @@ fn usage() {
             Usage: pumpkin-admin <command>
 
             Commands:
-              install        Install the controller host's software, as root
-              check          Check the controller's deployment, with read-only calls on AWS
-              policy         Print the IAM policy of a principal of the controller's deployment
-              idle           Stop the controller once it has been idle for 30 minutes
-              members        Copy the members' keys, which sshd admits, from the settings' list
-              release        Sync the controller's release from the pin in its settings, as root
-              active         List active jobs, printing nothing when none, or wait until none remain, as root
-              check-members  Check a directory of the members' keys, as a team's repository keeps them, saying
-                             where each refused name or key is
-              help           Print the help of a command
+              install        Install the controller host's software as root
+              check          Check a deployment with read-only AWS calls
+              policy         Print an IAM policy
+              idle           Stop an idle controller
+              members        Refresh the members' SSH keys
+              release        Sync the pinned controller release as root
+              active         List active jobs as root
+              check-members  Check a directory of member keys
+              help           Print help for a command
 
             Options:
-              -V, --version  Print version
-              -h, --help     Print help
+              -V, --version        Print version
+              -h, --help           Print help
 
             Docs:
               docs/controller.md"#]],

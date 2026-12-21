@@ -14,7 +14,7 @@ use aws::ParameterArn;
 use aws_host::Principal;
 use controller_host::{Kind, Target};
 
-use super::help::ADMIN;
+use self::flags::PROGRAM as ADMIN;
 use super::{Asked, Command, Refusal, help_of, invalid, named, needed, one_of, printed};
 
 pub const NAME: &str = install::File::PumpkinAdmin.name();

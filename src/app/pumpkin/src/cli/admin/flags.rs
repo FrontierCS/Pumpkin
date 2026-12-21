@@ -10,31 +10,33 @@
 
 use std::ffi::OsString;
 
-xflags::xflags! {
-    src "./src/cli/admin/flags.rs"
+use aws_host::Principal;
+use controller_host::Kind;
 
-    cmd pumpkin-admin {
-        cmd install {
-            optional target: String
-            required --settings settings: String
+program! {
+    src "./src/cli/admin/flags.rs"
+    cmd pumpkin-admin ("Administer a Pumpkin controller", "controller.md", None) {
+        cmd install ("Install the controller host's software as root", "controller.md#installing") {
+            [optional target: String] Kind;
+            [required --settings settings: String] "SSM parameter ARN on EC2 or absolute file path on containerd.";
         }
-        cmd check {
-            required --settings arn: String
+        cmd check ("Check a deployment with read-only AWS calls", "controller.md#checking-a-deployment") {
+            [required --settings arn: String] "SSM parameter ARN for the controller's settings.";
         }
-        cmd policy {
-            optional principal: String
+        cmd policy ("Print an IAM policy", "controller.md#policies") {
+            [optional principal: String] Principal;
         }
-        cmd idle {}
-        cmd members {}
-        cmd release {}
-        cmd active {
-            optional --wait
+        cmd idle ("Stop an idle controller", "controller.md#the-controllers-own-commands") {}
+        cmd members ("Refresh the members' SSH keys", "controller.md#the-controllers-own-commands") {}
+        cmd release ("Sync the pinned controller release as root", "controller.md#the-controllers-own-commands") {}
+        cmd active ("List active jobs as root", "controller.md#the-controllers-own-commands") {
+            [optional --wait] "Wait until no jobs remain.";
         }
-        cmd check-members {
-            optional dir: OsString
+        cmd check-members ("Check a directory of member keys", "controller.md#installing") {
+            [optional dir: OsString] required;
         }
-        cmd help {
-            optional command: String
+        cmd help ("Print help for a command", "controller.md") {
+            [optional command: String] optional;
         }
     }
 }
