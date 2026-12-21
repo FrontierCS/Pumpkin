@@ -317,11 +317,10 @@ impl<H: Host> Sandboxes<'_, H> {
             .map(|(name, opened)| (name, opened.session))
             .collect();
         let (main, companions) = gathered(main.session, companions, ended)?;
-        let sessions = Sessions { main, companions };
-        match sessions.main.gpus() {
-            Some(gpus) => self.saw(which, id, gpus).map(|()| sessions),
-            None => Ok(sessions),
+        if let Some(gpus) = main.gpus() {
+            self.send([log::Entry::Gpus(sandbox, gpus.to_vec())]);
         }
+        Ok(Sessions { main, companions })
     }
 
     fn meet_main<T: Send + 'static>(

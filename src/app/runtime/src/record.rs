@@ -16,7 +16,7 @@ use jiff::tz::Offset;
 use placement::{ByProvider, Placed, Placement};
 use provider::{Provider, Ready, RunTag, SandboxId, UnixTime};
 use route::Serving;
-use schema::ir::{self, Api, GpuModel, ModelName, Name, Sha256Digest};
+use schema::ir::{self, Api, ModelName, Name, Sha256Digest};
 use schema::sandbox::{log_dir, out_dir};
 use schema::workflow::{ByRole, Class, Workflow};
 use serde_json::{Map, Value, json};
@@ -759,19 +759,13 @@ pub fn write_ir(dir: &Path, workflow: &Workflow) -> Result<(), String> {
     replace(dir, "ir.json", ir_json(workflow).as_bytes(), Lasts::Written)
 }
 
-/// Writes `dir`'s `sandbox.json`, `dir` made if need be: the sandbox's provider and id, its GPUs if
-/// known, and how its latest delete went, if one was tried.
 pub fn write_sandbox(
     dir: &Path,
     provider: &Name,
     id: &SandboxId,
-    gpus: Option<&[GpuModel]>,
     deleted: Option<Result<(), &str>>,
 ) -> Result<(), String> {
     let mut sandbox = json!({ "provider": provider, "id": id.as_str() });
-    if let Some(gpus) = gpus {
-        sandbox["gpus"] = json!(gpus);
-    }
     if let Some(deleted) = deleted {
         sandbox["delete"] = match deleted {
             Ok(()) => json!({ "state": "deleted" }),
