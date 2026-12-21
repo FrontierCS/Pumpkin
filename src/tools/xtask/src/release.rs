@@ -394,6 +394,28 @@ fn shipped_for_authors(dir: &Path, pumpkin: &Path) -> Result<()> {
         )
         .into());
     }
+    let examples = docs.join("examples");
+    let lookup = |name: &str, expected: &Path| -> Result<String> {
+        let path = read(
+            program(pumpkin, dir).args(["examples", "--path", name]),
+            STEP_TIMEOUT,
+        )?;
+        if Path::new(&path) != expected {
+            return Err(format!(
+                "archived example `{name}` resolves to {path:?}, expected {}",
+                expected.display()
+            )
+            .into());
+        }
+        Ok(path)
+    };
+    let entry = lookup("hello", &examples.join("hello/task.star"))?;
+    let config = lookup("containerd.toml", &examples.join("containerd.toml"))?;
+    let mut check = program(pumpkin, dir);
+    check
+        .args(["check", &entry, "--config", &config])
+        .env("XDG_CACHE_HOME", dir.join("cache"));
+    ran(&mut check, step(STEP_TIMEOUT))?;
     Ok(())
 }
 

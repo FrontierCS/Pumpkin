@@ -5,7 +5,6 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::error::Error;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
@@ -263,7 +262,6 @@ fn built_executables(messages: &str) -> Result<Vec<serde_json::Value>> {
 }
 
 fn build(root: Option<PathBuf>, target: &str) -> Result<()> {
-    let default_root = root.is_none();
     let root = root.unwrap_or_else(|| self::root().join(".pumpkin"));
     let bin = root.join("bin");
     let bin = std::path::absolute(&bin)
@@ -279,13 +277,6 @@ fn build(root: Option<PathBuf>, target: &str) -> Result<()> {
         };
         let to = install_file(&bin, file.name(), placed)?;
         println!("{}", to.display());
-    }
-    let path = env::var_os("PATH").unwrap_or_default();
-    if default_root && !env::split_paths(&path).any(|dir| dir == bin) {
-        eprintln!(
-            "xtask: {} is not on PATH: add it there to run `pumpkin` by its name",
-            bin.display()
-        );
     }
     Ok(())
 }
