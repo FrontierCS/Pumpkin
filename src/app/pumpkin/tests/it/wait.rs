@@ -3,7 +3,6 @@
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::Stdio;
-use std::{env, iter};
 
 use expect_test::expect;
 use serde_json::{Value, json};
@@ -301,22 +300,15 @@ fn names_a_local_runs_directory_past_a_controller() {
     let said = String::from_utf8(output.stderr).unwrap();
     let removes = said
         .lines()
-        .filter_map(|line| line.split_once(": pumpkin "));
-    for (_, command) in removes.filter(|(said, _)| said.starts_with("pumpkin: to remove what")) {
-        // As a user pastes it, to a shell that finds this `pumpkin` first.
-        let mut shell = scratch.program("/bin/sh", &["-c", &format!("pumpkin {command}")]);
-        let path = shell.get_envs().find(|(name, _)| *name == "PATH");
-        let path = path.and_then(|(_, path)| path).unwrap().to_owned();
-        let bin = scratch.0.join(".pumpkin/bin");
-        let path = iter::once(bin).chain(env::split_paths(&path));
-        shell.env("PATH", env::join_paths(path).unwrap());
-        let output = shell.output().unwrap();
-        steps.push(report(
-            format!("$ pumpkin {command}"),
-            &output,
-            &scratch.0,
-            false,
-        ));
+        .filter(|line| line.starts_with("pumpkin: to remove what"));
+    for line in removes {
+        let (_, command) = line.rsplit_once(": ").unwrap();
+        let output = scratch
+            .program("/bin/sh", &["-c", command])
+            .current_dir(scratch.0.join("home"))
+            .output()
+            .unwrap();
+        steps.push(report(format!("$ {command}"), &output, &scratch.0, false));
     }
     check(
         &scratch,

@@ -168,6 +168,7 @@ impl Viewing {
             deflate,
             controller: self.reached.name.clone(),
             config: self.reached.config.clone(),
+            program: next::program(),
         };
         match linked.ask(&self.reached, request) {
             Ok(Ok(viewed)) => {

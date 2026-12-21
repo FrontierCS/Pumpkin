@@ -35,12 +35,14 @@ pub fn run(
     say(format_args!(
         "run {id} is a job on controller `{name}`, which builds it, then runs it"
     ));
+    let at = reached.at();
+    if wait.is_none() {
+        voice::advise("follow it", &next::of_run("wait", &at, id));
+    }
+    voice::advise("stop it", &next::of_run("cancel", &at, id));
     if let Some(printed) = wait {
         return follow(&mut reached, &build, id, printed);
     }
-    let at = reached.at();
-    voice::advise("follow it", &next::of_run("wait", &at, id));
-    voice::advise("stop it", &next::of_run("cancel", &at, id));
     voice::print(format!("{id}\n").as_bytes())
         .context(format_args!("run {id} is sent, but printing its id failed"))?;
     Ok(Exit::Success)

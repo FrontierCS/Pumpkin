@@ -76,6 +76,8 @@ For `wait` or `cancel`, give a unique prefix of the run ID or its random digits.
 
 By default, `ls` shows live runs and the newest 5 runs that ended in the last 24 hours. Give one or more ID prefixes to select matching runs of any age, or use `--all` without prefixes to show everything. With `--json`, `runs` contains the selected rows in full, newest first. The default time window still applies, but the row limit does not. `older` lists the IDs outside the window and `unlisted` describes runs Pumpkin could not read.
 
+The command to repeat a run uses the launcher's absolute path so you can paste it from another directory. It uses the repository's current pin and task files.
+
 Closing `wait`, `ls` or `view` does not stop the run. [The page](record.md#the-page) says what `view` shows.
 
 ## Stopping runs and cleaning up

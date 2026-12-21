@@ -42,13 +42,6 @@ pub fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, Strin
         },
         ..flags
     };
-    let named = &match &flags.recording {
-        cli::Recording::On(controller) => next::At::Controller {
-            config: None,
-            name: controller.to_string(),
-        },
-        cli::Recording::Here(_) => next::At::Runs(runs.clone()),
-    };
     let mut args: Vec<OsString> = vec!["run".into()];
     for (flag, value) in flags.given() {
         args.extend([flag.into(), value.into()]);
@@ -58,7 +51,9 @@ pub fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, Strin
     }
     args.extend(arg_flags(&flags.args.0).map(OsString::from));
     args.extend(["--".into(), flags.entry.path().into()]);
-    match Driver::spawn(id, reader, &args)?.started(Path::new(&runs))? {
+    let handoff = Driver::spawn(id, reader, &args)?.started(Path::new(&runs))?;
+    let named = &next::At::Runs(runs);
+    match handoff {
         Handoff::Started(record) => {
             let id = record.id();
             say(format_args!("run {id} started"));
@@ -69,8 +64,8 @@ pub fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, Strin
             }
             if reader == Reader::Operator {
                 advise("follow it", &next::of_run("wait", named, id));
+                advise("stop it", &next::of_run("cancel", named, id));
             }
-            advise("stop it", &next::of_run("cancel", named, id));
             print(format!("{id}\n").as_bytes()).context(format_args!(
                 "run {id} has started, but printing its id failed"
             ))?;
@@ -78,7 +73,9 @@ pub fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, Strin
         }
         Handoff::Ended(status, record) => {
             let printed = wait.unwrap_or(Printed::Nothing);
-            unstarted(status, record.as_ref(), named, printed)
+            // The client follows a controller's record and gives commands for its own machine.
+            let local = record.as_ref().filter(|_| reader == Reader::Operator);
+            unstarted(status, local, named, printed)
         }
     }
 }

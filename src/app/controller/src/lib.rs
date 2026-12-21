@@ -50,6 +50,7 @@ pub fn at(client: &config::Client) -> next::At {
 
 fn named(name: &Name, config: Option<&str>) -> next::At {
     next::At::Controller {
+        program: next::program(),
         config: config.map(str::to_owned),
         name: name.to_string(),
     }

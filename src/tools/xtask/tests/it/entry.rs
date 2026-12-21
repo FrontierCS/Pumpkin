@@ -261,7 +261,7 @@ fn archive(scratch: &Path, commit: &str) -> String {
     fs::write(
         &pumpkin,
         r#"#!/bin/sh
-printf 'workspace: %s\narg: %s\narg: %s\n' "$PUMPKIN_WORKSPACE" "$1" "$2"
+printf 'workspace: %s\nlauncher: %s\narg: %s\narg: %s\n' "$PUMPKIN_WORKSPACE" "$PUMPKIN_LAUNCHER" "$1" "$2"
 "#,
     )
     .unwrap();
@@ -335,6 +335,7 @@ fn release() {
         false,
         &expect![[r#"
             Some(0): workspace: <scratch>/repo/.pumpkin
+            launcher: <scratch>/repo/pumpkin
             arg: check
             arg: task with spaces.star
             pumpkin: downloading Pumpkin v1 (1234567890123456789012345678901234567890) from file://<scratch>/releases/download/v1/pumpkin-v1-x86_64-unknown-linux-musl.tar.xz ...
@@ -351,6 +352,7 @@ fn release_cached() {
         false,
         &expect![[r#"
             Some(0): workspace: <scratch>/repo/.pumpkin
+            launcher: <scratch>/repo/pumpkin
             arg: check
             arg: task with spaces.star
             workspace files: .gitignore
@@ -366,6 +368,7 @@ fn release_concurrent() {
         false,
         &expect![[r#"
             Some(0): workspace: <scratch>/repo/.pumpkin
+            launcher: <scratch>/repo/pumpkin
             arg: check
             arg: task with spaces.star
             downloads: 1

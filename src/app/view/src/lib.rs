@@ -96,17 +96,7 @@ impl Answering {
         }
     }
 
-    pub fn answer(
-        &mut self,
-        target: &str,
-        deflate: bool,
-        controller: String,
-        config: Option<String>,
-    ) -> Viewed {
-        let at = next::At::Controller {
-            config,
-            name: controller,
-        };
+    pub fn answer(&mut self, target: &str, deflate: bool, at: next::At) -> Viewed {
         let home = &self.home;
         let view = self.view.get_or_insert_with(|| View {
             again: false,

@@ -74,3 +74,39 @@ fn files() {
             pumpkin: lib/notes.md is neither a `.star` file nor a directory: name one"#]],
     );
 }
+
+#[test]
+fn suggested_command_works_outside_the_repository() {
+    let scratch = Scratch::new();
+    let entry = "it's a task.star";
+    let other = scratch.0.join("other");
+    fs::create_dir(&other).unwrap();
+    let launcher = scratch.0.join("the user's\tlauncher");
+    symlink(scratch.0.join(".pumpkin/bin/pumpkin"), &launcher).unwrap();
+    for via_launcher in [false, true] {
+        scratch.write(entry, "X=1\n");
+        let mut check = scratch.pumpkin(&["fmt", "--check", entry]);
+        if via_launcher {
+            check.env("PUMPKIN_LAUNCHER", &launcher);
+        }
+        let output = check.output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        let command = said
+            .lines()
+            .find_map(|line| line.strip_prefix("pumpkin: to format it: "))
+            .unwrap();
+        if via_launcher {
+            assert!(command.contains("launcher"), "{command}");
+        }
+        let ran = scratch
+            .program("/bin/sh", &["-c", command])
+            .current_dir(&other)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{command}: {ran:?}");
+        assert_eq!(
+            fs::read_to_string(scratch.0.join(entry)).unwrap(),
+            "X = 1\n"
+        );
+    }
+}
