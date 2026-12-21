@@ -127,7 +127,7 @@ impl Budget {
         }
     }
 
-    fn charge(&self, size: Option<usize>, at: Span) -> Result<(), Fault> {
+    pub fn charge(&self, size: Option<usize>, at: Span) -> Result<(), Fault> {
         let bytes = self.fits(size, at)?;
         self.used.set(self.used.get() + bytes);
         Ok(())

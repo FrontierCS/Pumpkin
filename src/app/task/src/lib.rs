@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::{fmt, fs, io, iter};
+use std::{fmt, fs, io};
 
 use engine::BuildContext;
 pub use engine::inputs::Input;
@@ -60,6 +60,7 @@ struct Root {
     dir: PathBuf,
     entry: String,
     reached: BTreeSet<RelativePath>,
+    directories: BTreeSet<RelativePath>,
 }
 
 impl Root {
@@ -124,6 +125,7 @@ impl Root {
             dir: at.to_owned(),
             entry: label.path().to_owned(),
             reached: BTreeSet::new(),
+            directories: BTreeSet::new(),
         };
         let place = root.dir.join(MARKER);
         let marker = root.text(MARKER);
@@ -153,20 +155,21 @@ impl Root {
     fn recipe(&mut self, declared: &Recipe, contexts: &[&str]) -> Vec<String> {
         let Recipe {
             context,
-            recipe: _,
             mounts,
             target,
             args,
-            repository: _,
+            ..
         } = declared;
         let mut problems = Vec::new();
-        for at in mounts.keys() {
-            problems.extend(inputs::check_path(at).err());
-        }
         let path = declared.recipe.as_str();
-        let (dir, within) = engine::mounted(mounts, path).unwrap_or((context, path));
+        let (dir, within) = inputs::mounted(mounts, path).unwrap_or((context, path));
         let mut found = false;
-        for label in iter::once(context).chain(mounts.values()) {
+        match self.base(declared) {
+            Ok(()) => found = dir == context,
+            Err(problem) => problems.push(problem),
+        }
+        for (at, label) in mounts {
+            problems.extend(inputs::check_path(at).err());
             match task_directory(label).and_then(|path| self.reach(path, Kind::Directory)) {
                 Ok(_) => found |= label == dir,
                 Err(problem) => problems.push(problem),
@@ -189,6 +192,35 @@ impl Root {
         problems
     }
 
+    fn base(&mut self, recipe: &Recipe) -> Result<(), String> {
+        let context = task_directory(&recipe.context)?;
+        let Some(paths) = &recipe.include else {
+            self.reach(context, Kind::Directory)?;
+            return Ok(());
+        };
+        let base = RelativePath::try_from(context.to_owned())?;
+        inputs::resolve(&self.dir, &base, Kind::Directory)?;
+        for path in paths {
+            if recipe.mounts.contains_key(path)
+                || inputs::mounted(&recipe.mounts, path.as_str()).is_some()
+            {
+                return Err(format!("`{path}` is mounted: omit it from `include`"));
+            }
+            self.reach(base.join(path).as_str(), Kind::Either)?;
+        }
+        // A Dockerfile in a mount can leave the base empty on the controller.
+        self.directories.insert(base);
+        Ok(())
+    }
+
+    fn inputs(&self) -> Result<BTreeMap<String, Input>, String> {
+        let mut files = inputs::collect(&self.dir, Some(&self.reached))?;
+        for dir in &self.directories {
+            files.insert(dir.as_str().to_owned(), Input::Directory);
+        }
+        Ok(files)
+    }
+
     fn build_context(&self, recipe: &Recipe) -> Result<BuildContext, String> {
         let dir = |label: &Label| task_directory(label).map(|path| self.dir.join(path));
         let mounts = recipe
@@ -196,8 +228,17 @@ impl Root {
             .iter()
             .map(|(at, label)| Ok((at.clone(), dir(label)?)))
             .collect::<Result<_, String>>()?;
+        let mut include = recipe.include.clone();
+        if let Some(paths) = &mut include
+            && inputs::mounted(&recipe.mounts, recipe.recipe.as_str()).is_none()
+        {
+            paths.insert(recipe.recipe.clone());
+        }
         Ok(BuildContext {
-            dir: Some(dir(&recipe.context)?),
+            base: Some(inputs::Source {
+                dir: dir(&recipe.context)?,
+                include,
+            }),
             mounts,
         })
     }
@@ -267,7 +308,7 @@ pub fn reached(entry: &Entry, args: &Args) -> Result<Result<Reach, Problems>, St
             Ok(Ok(Reach {
                 root: root.dir.clone(),
                 entry: root.entry.clone(),
-                inputs: inputs::collect(&root.dir, Some(&root.reached))?,
+                inputs: root.inputs()?,
                 workflow,
             }))
         },

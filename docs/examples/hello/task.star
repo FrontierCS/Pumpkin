@@ -4,7 +4,7 @@ and lines."""
 load("//hello/count.star", "count")
 load("//hello/final.star", "final_call")
 
-IMAGE = image("Dockerfile")
+IMAGE = image("Dockerfile", include = [])
 
 # The wait matches the grant's `call_timeout_seconds`.
 AGENT = """

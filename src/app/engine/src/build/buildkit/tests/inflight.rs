@@ -154,7 +154,7 @@ fn prepare_three_node_dag(
     let platform = Platform::sandboxd();
     let a = PreparedBuild::prepare(
         &BuildContext {
-            dir: Some(ctx_a.to_owned()),
+            base: Some(crate::inputs::Source::all(ctx_a.to_owned())),
             mounts: BTreeMap::new(),
         },
         &Recipe::Text("FROM scratch\nCOPY file.txt /file.txt\n".to_owned()),
@@ -359,7 +359,7 @@ fn prepared_build_digest_propagates_and_invalidates_across_dag() {
 fn prepare_drift_build(ctx_dir: &Path, contents: &str) -> PreparedBuild {
     fs::write(ctx_dir.join("file.txt"), contents).unwrap();
     let context = BuildContext {
-        dir: Some(ctx_dir.to_owned()),
+        base: Some(crate::inputs::Source::all(ctx_dir.to_owned())),
         mounts: BTreeMap::new(),
     };
     let recipe = Recipe::Text("FROM scratch\nCOPY file.txt /file.txt\n".to_owned());

@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use controller_protocol::link::MAX_REQUEST_BODY_BYTES;
 use controller_protocol::manifest::{BLOB_BYTES, Blob, Kind, Manifest, file_sha256};
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
@@ -71,8 +72,15 @@ pub fn hash(root: &Path, inputs: BTreeMap<String, Input>) -> Result<Hashed, Stri
         };
         entries.insert(schema::sandbox::RelativePath::try_from(path)?, kind);
     }
+    let text = serde_json::to_vec(&entries).context("encoding the tree manifest")?;
+    if text.len() > MAX_REQUEST_BODY_BYTES {
+        return Err(format!(
+            "the task's manifest is {} bytes, over the {MAX_REQUEST_BODY_BYTES}-byte limit: select fewer files with `image`'s `include`",
+            text.len()
+        ));
+    }
     Ok(Hashed {
-        text: serde_json::to_vec(&entries).context("encoding the tree manifest")?,
+        text,
         manifest: Manifest(entries),
         sources,
     })

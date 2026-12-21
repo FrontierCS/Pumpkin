@@ -1,7 +1,7 @@
 //! A build tag must change whenever a change to the inputs could change the image.
 //! Hash the same paths, contents and metadata that the builder will see in staging.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Permissions};
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use stdx::Context;
 
 use crate::Platform;
-use crate::inputs::{self, Input};
+use crate::inputs::{self, BuildContext, Input, Source};
 use crate::registry::{self, CredentialHelper, Registry, RegistryAddress, RepositoryName, Tag};
 
 pub mod buildkit;
@@ -170,26 +170,6 @@ impl AsRef<Image> for Built {
     fn as_ref(&self) -> &Image {
         &self.image
     }
-}
-
-/// Build context directory and mounted subdirectories (directories and regular files only, with
-/// UTF-8 names free of whitespace or control characters).
-#[derive(Debug, Default)]
-pub struct BuildContext {
-    pub dir: Option<PathBuf>,
-    pub mounts: BTreeMap<RelativePath, PathBuf>,
-}
-
-/// Returns the deepest mount containing `path` along with the relative path beneath it.
-pub fn mounted<'m, 'p, D>(
-    mounts: &'m BTreeMap<RelativePath, D>,
-    path: &'p str,
-) -> Option<(&'m D, &'p str)> {
-    let below = mounts.iter().filter_map(|(at, dir)| {
-        let within = path.strip_prefix(at.as_str())?.strip_prefix('/')?;
-        Some((dir, within))
-    });
-    below.min_by_key(|(_, within)| within.len())
 }
 
 /// A Dockerfile, either at a path in the context or inline text.
@@ -502,8 +482,8 @@ impl fmt::Display for Inputs {
 
 fn read_context(context: &BuildContext) -> Result<BTreeMap<String, Entry>, String> {
     let mut entries = BTreeMap::new();
-    if let Some(dir) = &context.dir {
-        read_dir(dir, "", &mut entries)?;
+    if let Some(Source { dir, include }) = &context.base {
+        read_dir(dir, include.as_ref(), "", &mut entries)?;
     }
     for (at, dir) in &context.mounts {
         let at = at.as_str();
@@ -521,16 +501,16 @@ fn read_context(context: &BuildContext) -> Result<BTreeMap<String, Entry>, Strin
                 dir.display()
             ));
         }
-        if let Some((parent, _)) = at.rsplit_once('/')
-            && !matches!(entries.get(parent), Some(Entry::Dir))
-        {
-            return Err(format!(
-                "the build's context holds no directory `{parent}` for {} to be mounted in: \
-                 mount it in a directory the context holds",
-                dir.display()
-            ));
+        for (end, _) in at.match_indices('/') {
+            let parent = &at[..end];
+            if !matches!(
+                entries.entry(parent.to_owned()).or_insert(Entry::Dir),
+                Entry::Dir
+            ) {
+                return Err(format!("cannot mount `{at}`: `{parent}` is a file"));
+            }
         }
-        read_dir(dir, &format!("{at}/"), &mut entries)?;
+        read_dir(dir, None, &format!("{at}/"), &mut entries)?;
         entries.insert(at.to_owned(), Entry::Dir);
     }
     Ok(entries)
@@ -548,8 +528,13 @@ fn set_build_time(path: &Path) -> Result<(), String> {
         .context(path.display())
 }
 
-fn read_dir(dir: &Path, prefix: &str, entries: &mut BTreeMap<String, Entry>) -> Result<(), String> {
-    for (path, input) in inputs::collect(dir, None)? {
+fn read_dir(
+    dir: &Path,
+    include: Option<&BTreeSet<RelativePath>>,
+    prefix: &str,
+    entries: &mut BTreeMap<String, Entry>,
+) -> Result<(), String> {
+    for (path, input) in inputs::collect(dir, include)? {
         let entry = match input {
             Input::Directory => Entry::Dir,
             Input::File | Input::Executable => {

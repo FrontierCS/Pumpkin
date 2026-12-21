@@ -140,7 +140,7 @@ lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target
 | --- | --- |
 | `workflow(*, name, roles, final, deadline_seconds)` | None |
 | `arg(name, type, *, default)` | `default` |
-| `image(recipe, *, context, mount, target, args, contexts)` | `context`, `mount`, `target`, `args`, `contexts` |
+| `image(recipe, *, context, include, mount, target, args, contexts)` | `context`, `include`, `mount`, `target`, `args`, `contexts` |
 | `package_name()` | None |
 
 <!-- endsnapshot -->
@@ -167,7 +167,15 @@ Give `image()` its Dockerfile's path within its build context. The context is th
 
 ### Build inputs
 
-Pumpkin reads the context and mounted directories recursively. Local builds and controller submissions use the same rules. Empty directories and executable files keep their meaning. Use regular files and directories with UTF-8 names free of whitespace and control characters. Symbolic links are refused.
+By default, `image()` takes the whole context directory. Use `include` to give the complete list of files and directories you want from it. For example, `image("Dockerfile", include = ["Cargo.toml", "Cargo.lock", ".cargo", "src"])` leaves out `target/` and other unlisted siblings.
+
+- Write exact paths relative to the context. Use the same path components as in [labels](#files-and-load). Globs, `//` labels and `..` are invalid.
+- A directory includes its contents recursively. A missing path fails `pumpkin check`.
+- The Dockerfile and all mounts are always included. Leave mounted paths out of `include`. Use `include = []` when you need only the Dockerfile and mounts.
+
+Each image sees its own selection. The controller receives the union of all declared images' inputs and the Starlark files needed to evaluate the task.
+
+Local builds and controller submissions use the same rules. Empty directories and executable files keep their meaning. Use regular files and directories with UTF-8 names free of whitespace and control characters. Symbolic links are refused.
 
 <!-- snapshot: reserved-inputs -->
 
@@ -178,7 +186,7 @@ Pumpkin reads the context and mounted directories recursively. Local builds and 
 
 <!-- endsnapshot -->
 
-Other hidden files and directories, including `.cargo/` and `.env`, are included. Pumpkin does not consult Git or read ignore rules. Keep secrets outside these directories.
+Other hidden files and directories follow the same selection rules as visible ones. For example, `.cargo/` and `.env` go into a build of the whole directory. Pumpkin does not consult Git or read ignore rules. Keep secrets out of your inputs.
 
 ## Handles
 

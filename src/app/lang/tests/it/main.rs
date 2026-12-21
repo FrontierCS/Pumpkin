@@ -384,6 +384,7 @@ fn stand_in(
             Recipe {
                 context,
                 recipe,
+                include: _,
                 mounts,
                 target,
                 args,
@@ -2441,6 +2442,11 @@ fn bounds() {
         steps,
         ..Bounds::WORKFLOW
     };
+    let shared_paths = r#"L = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+paths = ["src" for a in L for b in L]
+images = [image("Dockerfile", context = "app", include = paths) for n in L]"#;
+    let result = shown(steps(500), shared_paths);
+    assert!(result.contains("runs past 500 steps"), "{result}");
     // 11 steps make the list, and 116 the second line, 100 of them the comprehension's element.
     let counted = "L = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]\nfail(len([0 for a in L for b in L]))";
     check_within(
@@ -3913,12 +3919,14 @@ fail("A == B: {}, A == C: {}".format(int(A == B), int(A == C)))"#,
 I = "//images"
 TRAIN, ARG1, ARG2 = image("Dockerfile", context = I, target = "train"), image("Dockerfile", context = I, args = {"N": "1"}), image("Dockerfile", context = I, args = {"N": "2"})
 same = [
+    image("Dockerfile", context = I, include = ["src", ".cargo", "src"]) == image("Dockerfile", context = I, include = [".cargo", "src"]),
     TRAIN == image("Dockerfile", context = I, target = "train", args = {}),
     TRAIN == image("Dockerfile", context = I, target = "Train"),
     image("Dockerfile", context = I) == image("Dockerfile", context = I, target = None, contexts = {}),
     image("Dockerfile", context = I, contexts = {"a": ARG1, "b": ARG2}) == image("Dockerfile", context = I, contexts = {"b": ARG2, "a": ARG1}),
 ]
 other = [
+    image("Dockerfile", context = I) == image("Dockerfile", context = I, include = []),
     TRAIN == image("Dockerfile", context = I, target = "eval"),
     ARG1 == ARG2,
     image("Dockerfile", context = I, contexts = {"a": ARG1}) == image("Dockerfile", context = I, contexts = {"a": ARG2}),
@@ -3929,9 +3937,23 @@ fail("same: {}, other: {}".format(
     " ".join([str(int(each)) for each in other]),
 ))"#,
         &expect![[r#"
-            text.star:15:1: fail: same: 1 1 1 1, other: 0 0 0 0
-                15 | fail("same: {}, other: {}".format(
+            text.star:17:1: fail: same: 1 1 1 1 1, other: 0 0 0 0 0
+                17 | fail("same: {}, other: {}".format(
                    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"#]],
+    );
+    check(
+        r#"X = image("Dockerfile", context = "//images", include = "src")"#,
+        &expect![[r#"
+        text.star:1:57: `image`'s `include` expects a list of paths in the context
+            1 | X = image("Dockerfile", context = "//images", include = "src")
+              |                                                         ^^^^^"#]],
+    );
+    check(
+        r#"X = image("Dockerfile", context = "//images", include = ["../src"])"#,
+        &expect![[r#"
+        text.star:1:58: `../src` names no path in the context: write `/`-separated components of ASCII letters, digits, `.`, `_` and `-`, none of them empty, `.` or `..`
+            1 | X = image("Dockerfile", context = "//images", include = ["../src"])
+              |                                                          ^^^^^^^^"#]],
     );
     check(
         r#"X = image("Dockerfile", context = "//images", target = "train!")"#,
@@ -4141,7 +4163,7 @@ X = image("Dockerfile", context = "//images")"#,
     check(
         r#"X = image("Dockerfile", contxt = "//images")"#,
         &expect![[r#"
-            text.star:1:25: `contxt` is no parameter of `image`: expected one of `recipe`, `context`, `mount`, `target`, `args`, `contexts`
+            text.star:1:25: `contxt` is no parameter of `image`: expected one of `recipe`, `context`, `include`, `mount`, `target`, `args`, `contexts`
                 1 | X = image("Dockerfile", contxt = "//images")
                   |                         ^^^^^^"#]],
     );
