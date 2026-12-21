@@ -1,28 +1,57 @@
 # Administering a controller
 
-Install a controller, check its deployment and inspect IAM policies.
+Install a controller, manage member access and check the deployment.
 
-The [AWS](../deploy/aws/README.md) and [containerd](../deploy/containerd/README.md) deployments say how to make and change a controller.
+For setup and upgrades, follow the instructions for your host in the [AWS](../deploy/aws/README.md) or [containerd](../deploy/containerd/README.md) deployment guide.
 
 ## Installing
 
-`pumpkin-admin install` brings the controller host to its release: the `pumpkin` user, `pumpkin-admin` itself, `/etc/pumpkin/controller.toml`, the host file, which names the settings that `--settings` gives, the controller's systemd units, and sshd's member-only configuration. It copies the members' keys first, and changes nothing else if that copy fails. It writes a file only where it differs, reloads only what changed, and says each change, so a second run says nothing.
+Run `pumpkin-admin install <target> --settings <source>` as root on the controller host. The settings identify the members' list.
 
-Use `pumpkin-admin check-members <dir>` to check a directory of `<member>.pub` files before installing the keys. It reports the location of each invalid name or key.
+| Target       | `--settings`                                         | `members` in `[deployment]`       |
+| ------------ | ---------------------------------------------------- | --------------------------------- |
+| `ec2`        | ARN of the settings parameter in AWS Systems Manager | ARN of the members parameter      |
+| `containerd` | Absolute path to the settings file                   | Absolute path to the members file |
 
-The settings name the members' list in `[deployment] members`: an SSM parameter's ARN, or a file's absolute path. Each line of the list, but a blank one, is `<member> <key>`, the key being the line of the member's `~/.config/pumpkin/ssh/key.pub`. A list with any other line, or with a key twice, is refused whole.
+Each nonblank line of the members' list holds `<member> <key>`. The key is the line from that member's `~/.config/pumpkin/ssh/key.pub`. To check individual `<member>.pub` files before assembling the list, run `pumpkin-admin check-members <dir>`.
+
+The installer copies the members' keys first. If a line is invalid or a key appears twice, it rejects the whole list and leaves the installation unchanged. It then sets up the `pumpkin` user, `pumpkin-admin`, `/etc/pumpkin/controller.toml`, systemd units and SSH access for members. Repeating the installation prints only what changed.
 
 ## Checking a deployment
 
-`pumpkin-admin check` reads the deployment settings and inspects the resources they name. It asks IAM to simulate the policies of the [roles](#policies) it finds for the controller, the EC2 timer, sandbox instances and Modal image imports. It reports each problem and how to fix it. It also reports any public IPv4 address it couldn't check and any policy statements it couldn't simulate. If it has nothing to report, it prints nothing.
+From a member's task repository, run `./pumpkin ls --controller <name>` with the name from the [client configuration](configuration.md#examples). This checks whether the member can reach the controller and list jobs.
+
+### AWS
+
+On AWS, `ls` can start a stopped controller.
+
+The AWS-only command `pumpkin-admin check --settings <arn>` uses read-only calls to inspect the deployment. Give it the ARN of the controller's settings parameter. It checks the configured resources and asks IAM to simulate the [policies](#policies) of the roles it finds.
+
+The command reports each problem and how to fix it. It also lists checks it skipped. For example, it skips the public IPv4 address check when the instance is stopped and skips policy statements with missing placeholder values. Skipped checks alone don't cause a failing exit status. If there's nothing to report, the command prints nothing.
+
+### Containerd
+
+If installation fails before the controller opens SSH, inspect the installation log from the Compose directory:
+
+```sh
+nerdctl compose exec controller journalctl --unit=pumpkin-install
+```
+
+Follow the [containerd setup instructions](../deploy/containerd/README.md#set-up) to correct the configuration and restart the controller.
 
 ## The controller's own commands
 
-`pumpkin-admin install` sets up systemd timers for the recurring commands, so they seldom need running by hand. On EC2, `idle` powers off the controller after 30 minutes of inactivity. Before an upgrade, `active --wait` waits for the jobs to end, as [the AWS deployment](../deploy/aws/README.md) says.
+The installer sets up a systemd timer to refresh members' keys. Run `pumpkin-admin members` to refresh them immediately.
+
+If the deployment guide calls for draining the controller, enable draining first to prevent new jobs from starting. Then run `pumpkin-admin active --wait` as root to wait for active jobs to finish.
+
+### EC2 timers
+
+A timer runs `pumpkin-admin idle` periodically. It powers off the controller after 30 minutes without observing any jobs or SSH sessions. `pumpkin-admin release` updates it to the release pinned in the deployment settings.
 
 ## Policies
 
-`pumpkin-admin policy` prints a principal's policy as IAM's JSON: each statement that this build's calls need as that principal, and nothing else. Each value that only a deployment knows is a placeholder that Terraform's `templatefile` fills, `${name}` with a string and `${jsonencode(name)}` with a list.
+For an AWS deployment, `pumpkin-admin policy <principal>` prints the IAM policy for the calls this build makes as that principal. Terraform's `templatefile` fills in deployment-specific values. A placeholder such as `${name}` takes a string and `${jsonencode(name)}` takes a list.
 
 <!-- snapshot: policy-principals -->
 
