@@ -1,6 +1,8 @@
 # Models: routes, budgets, and prices
 
-This page is for task authors whose roles use models, and for operators who configure upstreams. A workflow's model route says which APIs and models a role can use. The operator configures the upstream that serves each model, its prices, and its key.
+Choose models, set budgets and configure upstreams and prices.
+
+A workflow's model route says which APIs and models a role can use. The operator configures the upstream that serves each model, its prices, and its key.
 
 ![The harness sends a request to sandboxd. The driver checks the model and budget, records the exchange, and sends the request upstream with the upstream's key.](figures/model-route.svg)
 

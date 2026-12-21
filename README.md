@@ -38,7 +38,21 @@ To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prin
 
 ## Documentation
 
-- **Write a task.** Adapt one of the [examples](docs/examples/README.md). Define [roles and grants](docs/workflows.md) in [Starlark](docs/language.md). Give a role access to models through a [route](docs/models.md#a-route).
-- **Run and inspect a task.** Configure [sandbox providers](docs/providers.md) and [model upstreams and prices](docs/models.md#upstreams-and-prices). [Start and follow a run](docs/running.md), then inspect its [record](docs/record.md).
+<!-- snapshot: guides -->
 
-The [glossary](docs/glossary.md) defines Pumpkin's terms.
+<!-- prettier-ignore -->
+| Guide | Description |
+| --- | --- |
+| [configuration](docs/configuration.md) | Configure providers, controllers and model upstreams in `pumpkin.toml`. |
+| [controller](docs/controller.md) | Install a controller, check its deployment and inspect IAM policies. |
+| [glossary](docs/glossary.md) | Look up the terms used in Pumpkin's commands and guides. |
+| [language](docs/language.md) | Write and format tasks in Pumpkin's subset of Starlark. |
+| [models](docs/models.md) | Choose models, set budgets and configure upstreams and prices. |
+| [providers](docs/providers.md) | Compare sandbox features, isolation and lifetimes, and submit work to a controller. |
+| [record](docs/record.md) | Inspect a run's files, outcome, model exchanges and costs. |
+| [running](docs/running.md) | Install Pumpkin, check a task, start a run and follow or stop it. |
+| [workflows](docs/workflows.md) | Define roles, grants, deadlines and the final call that returns a result. |
+
+<!-- endsnapshot -->
+
+[Examples](docs/examples/README.md) include complete tasks you can adapt.
