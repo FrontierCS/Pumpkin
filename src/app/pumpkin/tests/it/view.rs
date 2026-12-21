@@ -686,8 +686,7 @@ impl Piped {
     }
 
     fn ask(&mut self, target: &str, deflate: bool) -> (Value, Vec<u8>) {
-        let asking =
-            json!({ "type": "view", "target": target, "deflate": deflate, "controller": "alice" });
+        let asking = json!({ "type": "view", "target": target, "deflate": deflate, "controller": "alice", "program": "/client tools/pumpkin" });
         schema::frame::write(&mut self.stdin, &asking, &[]).unwrap();
         let (answer, _) = schema::frame::read::<Value>(&mut self.stdout)
             .unwrap()
@@ -799,7 +798,7 @@ fn answers_over_a_pipe() {
             /api/nothing: 404 Not Found
             /api/runs/<ended>: 200 OK, as `pumpkin view` answers but for its `again`, {"command":"pumpkin run --runs <scratch>/runs <scratch>/task.star"}
             /api/runs/<ended>/since?log=0: 200 OK, as `pumpkin view` answers but for its `again`, {"command":"pumpkin run --runs <scratch>/runs <scratch>/task.star"}
-            cancel: {"error":"the view on a controller answers no cancel: cancel run <live> from the page that `pumpkin view` serves, or run: pumpkin cancel --controller alice <live>"}
+            cancel: {"error":"the view on a controller answers no cancel: cancel run <live> from the page that `pumpkin view` serves, or run: '/client tools/pumpkin' cancel --controller alice <live>"}
             the live run, after a line more: live true, 1 record, from where the last poll ended
             once its standard input ends: exit status: 0"#]],
     );
@@ -851,11 +850,11 @@ fn lists_the_jobs_whose_runs_have_no_record() {
         &[],
         &expect![[r#"
             GET /api/runs, before any run's record: 200 OK
-              20261107-130200-2c9b0006 alice unstarted: its job ended before the run started: to see why: pumpkin wait --controller alice 20261107-130200-2c9b0006
+              20261107-130200-2c9b0006 alice unstarted: its job ended before the run started: to see why: '/client tools/pumpkin' wait --controller alice 20261107-130200-2c9b0006
               20261107-130100-2c9b0005 alice building: "building" ""
-              20261107-120000-1b8a0001 alice unstarted: its job ended before the run started: to see why: pumpkin wait --controller alice 20261107-120000-1b8a0001
+              20261107-120000-1b8a0001 alice unstarted: its job ended before the run started: to see why: '/client tools/pumpkin' wait --controller alice 20261107-120000-1b8a0001
             GET /api/runs, once 20261107-120000-1b8a0001's is begun: 200 OK
-              20261107-130200-2c9b0006 alice unstarted: its job ended before the run started: to see why: pumpkin wait --controller alice 20261107-130200-2c9b0006
+              20261107-130200-2c9b0006 alice unstarted: its job ended before the run started: to see why: '/client tools/pumpkin' wait --controller alice 20261107-130200-2c9b0006
               20261107-130100-2c9b0005 alice building: "building" ""
               20261107-120000-1b8a0001 alice finished: result [{"name":"score","value":7.0},{"name":"metrics","value":{"solved":3}}]"#]],
     );

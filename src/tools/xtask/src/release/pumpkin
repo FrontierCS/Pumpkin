@@ -140,4 +140,4 @@ if ! installed; then
 fi
 mkdir --parents "$workspace"
 [ -f "$workspace/.gitignore" ] || printf '*\n' > "$workspace/.gitignore"
-PUMPKIN_WORKSPACE="$workspace" exec "$entry/bin/pumpkin" "$@"
+PUMPKIN_LAUNCHER="$root/${0##*/}" PUMPKIN_WORKSPACE="$workspace" exec "$entry/bin/pumpkin" "$@"

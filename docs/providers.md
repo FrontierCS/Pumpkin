@@ -100,6 +100,8 @@ The controller keeps a run's record until its member copies it, which `wait` and
 
 Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `--runs`, and with the `--config` that `run` used, if any. The copies are in `.pumpkin/runs/<name>/`, where `<name>` is the controller's name, and `view --runs .pumpkin/runs/<name>` serves them.
 
+For `ls` and `view`, the client sends the controller the path to the local launcher or executable and any explicit configuration path. The controller uses them to print commands you can run on your machine.
+
 `ls` lists remote runs alongside local copies. `cancel` can stop a job before its run starts.
 
 A run that is live when the controller restarts is lost, and `ls` lists it as `lost`. Its sandboxes stay until a reap, or on EC2 and Modal until the run's [hard end](#how-long-a-sandbox-can-last): run `pumpkin reap` from a client with the build and provider configuration that started the run. The reap lists runs that need another build. If a provider can't confirm a deletion, remove what is left as [Stopping runs and cleaning up](running.md#stopping-runs-and-cleaning-up) says.

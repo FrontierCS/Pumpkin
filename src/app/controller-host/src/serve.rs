@@ -14,7 +14,7 @@ use controller_protocol::link::copy::CopiedRequest;
 use controller_protocol::link::store::{Missing, PutAnswer};
 use controller_protocol::link::{
     self, Ask, Health, HealthDrain, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest,
-    Listed, Owner, ViewRequest,
+    Listed, Owner,
 };
 use jobs::JOBS;
 use members::Member;
@@ -105,13 +105,12 @@ fn requests(
             }
             Ask::List(request) => link::answer(output, request, |request| listed(home, request)),
             Ask::View(request) => link::answer(output, request, |request| {
-                let ViewRequest {
-                    target,
-                    deflate,
-                    controller,
-                    config,
-                } = request;
-                Ok(view.answer(&target, deflate, controller.into(), config))
+                let at = next::At::Controller {
+                    program: request.program,
+                    config: request.config,
+                    name: request.controller.into(),
+                };
+                Ok(view.answer(&request.target, request.deflate, at))
             }),
         };
         if !delivered(written)? {
@@ -274,8 +273,10 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
         all,
         controller,
         config,
+        program,
     } = request;
     let at = &next::At::Controller {
+        program,
         config,
         name: controller.into(),
     };

@@ -16,7 +16,6 @@ use schema::frame;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Run};
 use tempfile::NamedTempFile;
-use voice::next;
 use workspace::Workspace;
 
 use crate::job;
@@ -52,13 +51,13 @@ fn cancelled(
         return Err(format!("there is no job {id} here"));
     }
     if !request.any_member {
-        let any = next::again("cancel", &["--any-member".to_owned()], &[id.to_owned()]);
+        let any = "repeat the cancel command with `--any-member`";
         match jobs::member(&dir) {
             Ok(owner) if owner == *member => {}
-            Ok(owner) => return Err(format!("run {id} is {owner}'s: to stop it: {any}")),
+            Ok(owner) => return Err(format!("run {id} is {owner}'s: {any}")),
             Err(error) => {
                 return Err(format!(
-                    "run {id} names a member that can't be read: {error}: to stop it: {any}"
+                    "run {id} names a member that can't be read: {error}: {any}"
                 ));
             }
         }

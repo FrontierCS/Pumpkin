@@ -64,6 +64,12 @@ fn noted(scratch: &Scratch) -> Vec<String> {
 fn check(scratch: &Scratch, text: &str, shown: &[(&str, &str)], expect: &Expect) {
     quiet(scratch);
     let mut text = text.replace(scratch.0.to_str().unwrap(), "<scratch>");
+    for dir in ["repo", "repo-bob"] {
+        text = text.replace(
+            &format!("<scratch>/{dir}/.pumpkin/{PINNED}/bin/pumpkin "),
+            "pumpkin ",
+        );
+    }
     text = text.replace(EMPTY_TREE, "<empty tree>");
     for (value, name) in shown {
         text = text.replace(value, name);
@@ -421,7 +427,8 @@ fn start_in(scratch: &Scratch, repo: &str, client: &[(String, String); 2]) -> (S
         Some(id.to_owned())
     });
     let id = id.unwrap_or_default();
-    let mut ran = report(invoked, &ran, &scratch.0, false);
+    let mut ran = report(invoked, &ran, &scratch.0, false)
+        .replace(run.get_program().to_str().unwrap(), "pumpkin");
     if !id.is_empty() {
         ran = ran.replace(&id, "<id>");
     }
@@ -2054,6 +2061,30 @@ fn ls_ran(scratch: &Scratch, client: &[(String, String); 2], args: &[&str]) -> S
     report(invoked.trim_end().to_owned(), &output, &scratch.0, false)
 }
 
+fn inspect_unstarted(scratch: &Scratch, client: &[(String, String); 2], listing: &str, id: &str) {
+    let (_, why) = listing
+        .lines()
+        .find_map(|line| line.split_once("to see why: "))
+        .unwrap();
+    assert!(
+        why.starts_with(client_bin(scratch).join("pumpkin").to_str().unwrap()),
+        "{why}"
+    );
+    let waited = scratch
+        .program("/bin/sh", &["-c", why])
+        .envs(client.iter().map(|(k, v)| (k, v)))
+        .current_dir(&scratch.0)
+        .output()
+        .unwrap();
+    let log = String::from_utf8(waited.stderr).unwrap();
+    assert!(
+        log.contains(&format!(
+            "run {id}'s job on controller `alice` ended before the run started"
+        )),
+        "{why}: {log}"
+    );
+}
+
 #[test]
 fn ls_answered_there() {
     let scratch = Scratch::new();
@@ -2088,8 +2119,9 @@ fn ls_answered_there() {
     move_runs(&scratch, "repo/.pumpkin/runs/alice");
     let config = "../client/.config/pumpkin/pumpkin.toml";
     let configured = ["--config", config, "20261107-1302"];
-    let steps =
-        [&[][..], &["20261106"], &configured].map(|args| masked(&ls_ran(&scratch, &client, args)));
+    let steps = [&[][..], &["20261106"], &configured].map(|args| ls_ran(&scratch, &client, args));
+    inspect_unstarted(&scratch, &client, &steps[2], unstarted[0]);
+    let steps = steps.map(|step| masked(&step));
     drop(driver);
     check(
         &scratch,
@@ -2518,7 +2550,7 @@ fn cancel_full_id_refused() {
             pumpkin: run <id> on controller `alice` is alice's: to stop it: pumpkin cancel --controller alice --any-member <id>
             exit status: 0
               {"type":"serving"}, and a body of 0 bytes
-              {"message":"run <id> is alice's: to stop it: pumpkin cancel --any-member <id>","type":"refused"}, and a body of 0 bytes
+              {"message":"run <id> is alice's: repeat the cancel command with `--any-member`","type":"refused"}, and a body of 0 bytes
             a unit stopped: false"#]],
     );
 }
@@ -2644,7 +2676,7 @@ fn member_unread() {
             pumpkin: run <unread> on controller `alice` names a member that can't be read: <scratch>/home/jobs/<unread>/member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter: to stop it: pumpkin cancel --controller alice --any-member <unread>
             exit status: 0
               {"type":"serving"}, and a body of 0 bytes
-              {"message":"run <unread> names a member that can't be read: <scratch>/home/jobs/<unread>/member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter: to stop it: pumpkin cancel --any-member <unread>","type":"refused"}, and a body of 0 bytes
+              {"message":"run <unread> names a member that can't be read: <scratch>/home/jobs/<unread>/member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter: repeat the cancel command with `--any-member`","type":"refused"}, and a body of 0 bytes
             $ pumpkin cancel --any-member <unread>
             exit status: Some(0)
             pumpkin: run <unread>'s job on controller `alice` is stopped, before the run started

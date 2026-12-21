@@ -46,7 +46,13 @@ const PUMPKIN: &str = env!("CARGO_BIN_EXE_pumpkin");
 
 const AWS_GUARD: &str = "no-aws";
 
-const UNSET: [&str; 4] = ["CLICOLOR_FORCE", "COLUMNS", "NO_COLOR", "PUMPKIN_WORKSPACE"];
+const UNSET: [&str; 5] = [
+    "CLICOLOR_FORCE",
+    "COLUMNS",
+    "NO_COLOR",
+    "PUMPKIN_LAUNCHER",
+    "PUMPKIN_WORKSPACE",
+];
 
 const SCORE: &str =
     r#"printf '{"raw_score": %s}' $(wc -c < /pumpkin/in/payload/raw) > /pumpkin/out/result.json"#;
@@ -295,6 +301,10 @@ fn check(
         })
         .collect();
     let mut text = ran.join("\n");
+    text = text.replace(
+        scratch.0.join(".pumpkin/bin/pumpkin").to_str().unwrap(),
+        "pumpkin",
+    );
     text = text.replace(scratch.0.to_str().unwrap(), "<scratch>");
     for (value, name) in shown {
         text = text.replace(value, name);
@@ -304,7 +314,8 @@ fn check(
 
 #[track_caller]
 fn assert_svg(path: &str, styled: &str) {
-    let svg = anstyle_svg::Term::new().render_svg(styled);
+    let styled = styled.replace("<scratch>/.pumpkin/bin/pumpkin", "pumpkin");
+    let svg = anstyle_svg::Term::new().render_svg(&styled);
     let expect = expect_file![path];
     if std::env::var_os("UPDATE_EXPECT").is_some() || expect.data() == svg {
         expect.assert_eq(&svg);

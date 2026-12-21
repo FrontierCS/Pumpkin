@@ -177,7 +177,10 @@ fn task_repository(dir: &str) -> Result<PathBuf> {
 
 fn pumpkin(repo: &Path) -> Command {
     let mut command = process::command(repo.join("pumpkin"), Environment::Cargo);
-    command.current_dir(repo).env_remove("PUMPKIN_WORKSPACE");
+    command
+        .current_dir(repo)
+        .env_remove("PUMPKIN_WORKSPACE")
+        .env_remove("PUMPKIN_LAUNCHER");
     command
 }
 

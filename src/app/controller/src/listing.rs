@@ -7,7 +7,7 @@ use progress::listing::{listed_in, printed_listing, said_beside};
 use progress::{Entry, Listing, Unlisted};
 use provider::UnixTime;
 use schema::words::counted;
-use voice::{Exit, say};
+use voice::{Exit, next, say};
 
 use super::linking::Build;
 use super::{Name, Reached};
@@ -69,6 +69,7 @@ fn answered(reached: &mut Reached, prefixes: &[String], all: bool) -> Result<Ans
                     all,
                     controller,
                     config,
+                    program: next::program(),
                 },
             )?;
             Ok((health, listed, asked))
