@@ -128,6 +128,17 @@ fn rust_problems(
     comments: &[Comment<'_>],
 ) -> Vec<String> {
     let mut found = Found::default();
+    if let Some(module) = path.strip_prefix("src/app/runtime/src/")
+        && module != "record.rs"
+        && !module.starts_with("record/")
+        && let Some(at) = filesystem_path(tokens.clone(), false)
+    {
+        found.banned.push((
+            at,
+            "direct filesystem access in the driver: add a typed operation to `runtime::record`"
+                .to_owned(),
+        ));
+    }
     for comment in comments {
         found.banned.extend(comment.problems(text));
     }
@@ -160,6 +171,30 @@ fn rust_problems(
     let mut found: Vec<(usize, String)> = docs.chain(banned).collect();
     found.sort_by_key(|(line, _)| *line);
     found.into_iter().map(|(_, problem)| problem).collect()
+}
+
+fn filesystem_path(tokens: TokenStream, mut importing: bool) -> Option<LineColumn> {
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        match token {
+            TokenTree::Ident(name) if name == "use" => importing = true,
+            TokenTree::Punct(p) if p.as_char() == ';' => importing = false,
+            TokenTree::Ident(name) if name == "fs" || name == "r#fs" => {
+                if importing
+                    || matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint)
+                {
+                    return Some(name.span().start());
+                }
+            }
+            TokenTree::Group(group) => {
+                if let Some(at) = filesystem_path(group.stream(), importing) {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The problems of `paths`: a file under a `tests/` directory that isn't Rust, but for

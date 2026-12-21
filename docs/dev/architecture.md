@@ -120,7 +120,9 @@ The core's hard end is when it abandons an unfinished run. If the driver dies, c
 
 ### The run record
 
-`log.jsonl` grows by whole lines of events, core actions, and sandbox activity. `ir.json`, `sources/`, and `provider.json` are written before it and never again, so a live reader follows only appended lines. Only the driver that holds `driver.pid`'s lock writes the record. Afterward only a reap writes it, marking a lost run failed. `ls`, `wait`, and `view` read only the record, so a run looks the same whichever provider ran it.
+Inside `runtime`, the `record` module owns the on-disk layout. Add a typed operation there when a new reader or writer needs data. State who consumes it and which failures it must survive. The repository check flags direct `fs` imports and paths elsewhere in `runtime/src`.
+
+The driver holds the `driver.pid` lock while writing the record. Readers follow complete lines of `log.jsonl` and can read the workflow and provider data once the log appears. After the driver exits, a reap can record a lost run's failure and add deletion receipts.
 
 ### Determinism and pinning
 
