@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::progress::{Sandbox, places};
 use super::{CallerName, Place};
 use crate::TokenPrices;
-use crate::read_error::{ReadError, read_optional};
+use crate::record::read_error::{ReadError, read_optional};
 
 /// What the IR and `provider.json` say of a run's roles: what the log's lines refer to by name.
 #[derive(Default)]

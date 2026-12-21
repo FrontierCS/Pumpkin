@@ -72,7 +72,7 @@ If callers could write the same shortcut with the public API alone, implement it
 
 Start with the nearest implementation and its tests. Extend an existing helper when it fits. Move a test helper into `src/tools/test-support` when a second crate needs it.
 
-Prefer a clean break to a bridge that keeps an old interface working. Interfaces inside one build, such as those between crates or between a client and the controller it installs its build on, change freely. A workflow or configuration file may break when the [review guide](review.md) shows its authors how to migrate. A run's record must stay readable by later builds, as the run's IR reader shows with older forms. [Older IR forms](../../src/app/runtime/src/log/roles.rs)
+Prefer a clean break to a bridge that keeps an old interface working. Interfaces inside one build, such as those between crates or between a client and the controller it installs its build on, change freely. A workflow or configuration file may break when the [review guide](review.md) shows its authors how to migrate. A run's record must stay readable by later builds, as the run's IR reader shows with older forms. [Older IR forms](../../src/app/runtime/src/record/log/roles.rs)
 
 Delete the code, docs and tests that a change makes obsolete, in that same change.
 

@@ -8,10 +8,8 @@
 
 use core::num::NonZeroU64;
 use std::collections::BTreeMap;
-use std::io::Read as _;
-use std::path::PathBuf;
+use std::io;
 use std::time::Duration;
-use std::{fs, io};
 
 use decision::{Event, JobId, PayloadRef};
 use gateway::{Process, Put, Session};
@@ -20,10 +18,8 @@ use schema::sandbox::op::{
     CommandEnd, CommandStatus, Last, LeaseStatusReply, RunnerOutput, SessionOp, TransferEnd,
     TransferStatus,
 };
-use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    ExitStatus, Launch, RESULT_MAX_BYTES, RelativePath, Root, command_env, dir_mode, file_mode,
-    log_dir, out_dir, pumpkin_dir,
+    ExitStatus, Launch, RelativePath, Root, command_env, dir_mode, file_mode, pumpkin_dir,
 };
 use schema::workflow::body::Target;
 use schema::workflow::{self, Final, JobFunction, TargetId};
@@ -33,9 +29,8 @@ use stdx::time::Clock as _;
 
 use crate::child::{Child, Report};
 use crate::lease::command_dir;
-use crate::record::{Stored, reference};
+use crate::record::{CommandLog, Part, Stored, reference};
 use crate::relay::{Relay, SessionEnd, Waited};
-use crate::sandbox::{collect, collect_as};
 use crate::scoped::Waiting;
 use crate::{Clock, Entry, Host, Targeted};
 
@@ -75,12 +70,6 @@ pub trait Bodies: Sync {
         target: &mut dyn Target,
     ) -> Result<Vec<(Name, Value)>, String>;
 }
-
-/// What a body gets from its target: one file, of at most [`RESULT_MAX_BYTES`].
-const GOT: Limits = Limits {
-    bytes: RESULT_MAX_BYTES,
-    entries: 1,
-};
 
 /// A call of a body on a target that its child has started.
 pub struct Call<'c> {
@@ -156,7 +145,6 @@ pub fn evaluate<H: Host>(
         running: None,
         stdin,
         runs_count: 0,
-        gets_count: 0,
     };
     let ready = if resident {
         target.going().map(drop)
@@ -285,8 +273,6 @@ struct OnTarget<'a, 'c, 'r, H: Host> {
     stdin: &'a mut Stdin,
     /// The commands run so far.
     runs_count: u64,
-    /// The files got so far, which number their directories in the record.
-    gets_count: u64,
 }
 
 impl<H: Host> OnTarget<'_, '_, '_, H> {
@@ -386,20 +372,18 @@ impl<H: Host> OnTarget<'_, '_, '_, H> {
         self.child.log(Entry::Target(self.call.job, targeted, at));
     }
 
-    /// The recorded output directory, only once the whole command log has arrived.
-    fn collect_output(&mut self, command: u64, by: Duration) -> Result<PathBuf, String> {
+    fn collect_output(&mut self, command: u64, by: Duration) -> Result<CommandLog, String> {
         let dir = self.output_dir(command);
-        let logs = self.child.dir.join(log_dir().as_str());
-        let into = self.child.dir.join(command_dir(command).as_str());
-        let collected = fs::create_dir_all(&logs)
-            .context(logs.display())
-            .and_then(|()| collect_as(self.session, &dir, &into, by));
+        let collected = self.child.files.job_command(command).and_then(|output| {
+            output.collect(self.session, &dir, by)?;
+            Ok(output)
+        });
         if let Err(error) = &collected {
             let job = self.call.job.0;
             self.child
                 .note(format!("job {job}'s {dir} is incomplete: {error}"));
         }
-        collected.map(|_| into)
+        collected
     }
 
     /// Stops and accounts for the active client before releasing this shared sandbox to another
@@ -465,7 +449,7 @@ impl<H: Host> OnTarget<'_, '_, '_, H> {
         {
             let _ = self.collect_output(command, by);
         }
-        if let Err(error) = collect(self.session, &out_dir(), &self.child.dir, by) {
+        if let Err(error) = self.child.files.collect_part(self.session, &Part::Out, by) {
             (self.child).note(format!("job {job}'s out is incomplete: {error}"));
         }
     }
@@ -698,17 +682,7 @@ impl<H: Host> Target for OnTarget<'_, '_, '_, H> {
                 return Err(format!("command {command} ended by signal {signal}"));
             }
         }
-        let stdout = self.timely(log)?.join("command.stdout");
-        let file = fs::File::open(&stdout).context(stdout.display())?;
-        let mut bytes = Vec::new();
-        file.take(RESULT_MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .context(format_args!("reading command {command}'s stdout failed"))?;
-        if bytes.len() as u64 > RESULT_MAX_BYTES {
-            return Err(format!(
-                "command {command}'s stdout exceeds the capture limit of {RESULT_MAX_BYTES} bytes"
-            ));
-        }
+        let bytes = self.timely(log)?.stdout()?;
         let text = String::from_utf8(bytes)
             .map_err(|_| format!("command {command}'s stdout is not UTF-8 text"))?;
         self.going()?;
@@ -717,17 +691,10 @@ impl<H: Host> Target for OnTarget<'_, '_, '_, H> {
 
     fn get(&mut self, path: &AbsolutePath) -> Result<String, String> {
         let by = self.going()?;
-        let Some((_, name)) = path.split_last() else {
-            return Err("`/` is the sandbox's root: name a file's path".to_owned());
-        };
-        self.gets_count += 1;
-        let gets = self.child.dir.join("got");
-        fs::create_dir_all(&gets).context(gets.display())?;
-        let into = gets.join(self.gets_count.to_string());
-        let collected = self.session.collect(path, &into, GOT, by);
-        self.timely(collected.context(format_args!("getting {path} failed")))?;
-        let got = into.join(name.as_str());
-        let bytes = fs::read(&got).context(format_args!("getting {path} failed"))?;
+        let get = self.child.files.get(path)?;
+        let collected = get.collect(self.session, by);
+        self.timely(collected)?;
+        let bytes = get.read()?;
         let got = reference(&bytes);
         self.log(Targeted::Get {
             path: path.clone(),

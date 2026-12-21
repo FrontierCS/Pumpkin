@@ -8,31 +8,23 @@
 //! transfer goes to the session of the container that it names ([`held_by`]). The end of any
 //! session fails the lease.
 
-use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::fmt;
 use std::num::NonZeroU64;
-use std::path::Path;
 use std::time::Duration;
-use std::{fmt, iter};
 
 use decision::{Direction, Event, LeaseId};
 use gateway::{Arrival, Process, Put, Session, Trees};
 use schema::ir::{AbsolutePath, Argv, Container, Env};
-use schema::sandbox::op::{self, CommandEnd, OUTPUT_TAIL_BYTES, TransferEnd};
-use schema::sandbox::tree::Limits;
-use schema::sandbox::{
-    Entry, Launch, RelativePath, Root, command_env, dir_mode, log_dir, out_dir, pumpkin_dir,
-};
+use schema::sandbox::op::{CommandEnd, TransferEnd};
+use schema::sandbox::{Launch, RelativePath, command_env, dir_mode, log_dir, pumpkin_dir};
 use schema::workflow::{ContainerId, Runner};
 use stdx::Context;
 use stdx::time::Clock as _;
 
 use super::child::{Child, End, Message};
-use super::sandbox::{ENTRIES, Sessions, collect};
+use super::record::Part;
+use super::sandbox::Sessions;
 use super::{Clock, Host, Inbox};
-
-/// The directory of a lease's record that holds the tree a transfer moves, while it does.
-const STAGING: &str = "transfer";
 
 pub enum Order {
     Run(Run),
@@ -150,7 +142,7 @@ fn drive<H: Host>(
     if let Some((container, reason)) = early {
         return failed(ended(runner, container, &reason));
     }
-    if let Err(error) = std::fs::create_dir(child.dir.join(log_dir().as_str())) {
+    if let Err(error) = child.files.begin_lease_log() {
         return failed(format!(
             "the lease's log can't be made in the record: {error}"
         ));
@@ -175,11 +167,16 @@ fn drive<H: Host>(
                 (session.freeze(by)).context(freezing(&runner.companion(id).name))
             }
         };
-        if let Err(error) = frozen.and_then(|()| collect(session, &dir, &child.dir, by)) {
+        if let Err(error) = frozen.and_then(|()| {
+            child
+                .files
+                .lease_command(running.command)
+                .collect(session, &dir, by)
+        }) {
             child.note(format!("lease {}'s {dir} is incomplete: {error}", lease.0));
         }
     }
-    if let Err(error) = collect(&mut sessions.main, &out_dir(), &child.dir, by) {
+    if let Err(error) = child.files.collect_part(&mut sessions.main, &Part::Out, by) {
         child.note(format!("lease {}'s out is incomplete: {error}", lease.0));
     }
     served.map_or_else(failed, |()| Event::LeaseEnded { lease })
@@ -344,42 +341,23 @@ fn outputs<H: Host>(
     required: bool,
 ) -> Result<(String, String), String> {
     let (dir, by) = (command_dir(command), child.deadlines.collect);
-    if let Err(error) = collect(session, &dir, &child.dir, by) {
+    let output = child.files.lease_command(command);
+    if let Err(error) = output.collect(session, &dir, by) {
         let reason = format!("command {command}'s output is incomplete: {error}");
         if required {
             return Err(reason);
         }
         child.note(reason);
     }
-    let collected = child.dir.join(dir.as_str());
-    let tail = |name: &str| {
-        let path = collected.join(name);
-        match tail(&path) {
-            Ok(text) => Ok(text),
-            Err(error) if !required && error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-            Err(error) => {
-                let reason = format!("{} can't be read: {error}", path.display());
-                if required {
-                    return Err(reason);
-                }
-                child.note(reason);
-                Ok(String::new())
-            }
-        }
-    };
-    Ok((tail("command.stdout")?, tail("command.stderr")?))
+    output.tails(required, |reason| child.note(reason))
 }
 
-/// Copies the tree that `order` names between its holder's sandbox and its container of the
-/// runner's, whose trees are `runner`, through [`STAGING`], which it removes, and returns how it
-/// ended. It is cut short once anything reaches the lease's inbox, which it keeps in `held`.
 fn transfer<H: Host>(
     child: &mut Child<'_, H, Order>,
     runner: &Trees,
     order: &Transfer,
     held: &mut Option<Message<Order>>,
 ) -> TransferEnd {
-    let staging = child.dir.join(STAGING);
     let mut stopped = || {
         if held.is_none() {
             *held = child.inbox.take();
@@ -387,13 +365,16 @@ fn transfer<H: Host>(
         held.is_some()
     };
     let by = (&child.clock, child.deadlines.collect);
-    let moved = staged_move(runner, order, &staging, by, &mut stopped);
+    let mut warning = None;
+    let moved = child
+        .files
+        .transfer(runner, order, by, &mut stopped, |message| {
+            warning = Some(message);
+        });
     // The core's stop; the runner's session's end says itself why the transfer failed.
     let cut = matches!(held, Some(Message::Stop));
-    if let Err(error) = fs::remove_dir_all(&staging)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        child.note(format!("{} can't be removed: {error}", staging.display()));
+    if let Some(message) = warning {
+        child.note(message);
     }
     match moved {
         Ok((entries, bytes)) => TransferEnd::Moved { entries, bytes },
@@ -401,85 +382,6 @@ fn transfer<H: Host>(
             TransferEnd::Failed(format!("the lease's end cut the transfer short: {reason}"))
         }
         Err(reason) => TransferEnd::Failed(reason),
-    }
-}
-
-/// Copies the tree that `order` names into `staging`, then out of it, by `by`, as [`transfer`]
-/// does, and returns its entries and its files' bytes.
-fn staged_move(
-    runner: &Trees,
-    order: &Transfer,
-    staging: &Path,
-    by: (&impl Clock, Duration),
-    stopped: &mut dyn FnMut() -> bool,
-) -> Result<(u64, u64), String> {
-    // Where the tree goes, and the rule that a failed put restates.
-    let (source, from, sink, to, root, rule) = match &order.direction {
-        Direction::Put {
-            tree,
-            to,
-            replace: false,
-        } => {
-            let rule = ", which must not exist: give `--replace` to replace it";
-            (&order.holder, tree, runner, to, Root::New, rule)
-        }
-        Direction::Put {
-            tree,
-            to,
-            replace: true,
-        } => (&order.holder, tree, runner, to, Root::Replaced, ""),
-        Direction::Get { from, to } => {
-            let rule = ", which must not exist";
-            (runner, from, &order.holder, to, Root::New, rule)
-        }
-    };
-    let to_where = match &order.direction {
-        Direction::Put { .. } => "in the runner",
-        Direction::Get { .. } => "here",
-    };
-    let limits = Limits {
-        bytes: order.max_bytes.get(),
-        entries: ENTRIES,
-    };
-    let collected = source.collect(from, staging, limits, by, stopped);
-    let listed = collected.context(format_args!("collecting {from} failed"))?;
-    let entries = listed.len() as u64;
-    let bytes = (listed.iter())
-        .map(|entry| match entry {
-            Entry::Dir { .. } => 0,
-            Entry::File { size, .. } => *size,
-        })
-        .sum();
-    // Why the put went short, if it did: a file that couldn't be opened, or the lease's end.
-    let mut cut = None;
-    let mut listed = listed.into_iter();
-    let puts = iter::from_fn(|| {
-        if stopped() {
-            cut = Some(format!("{to} holds only part of the tree"));
-            return None;
-        }
-        // Each entry with the mode its source sent, which the host's umask may have narrowed in
-        // `staging`.
-        match listed.next()? {
-            Entry::Dir { path, mode } => Some(Put::Dir(path, mode)),
-            Entry::File { path, mode, .. } => match File::open(staging.join(path.as_str())) {
-                Ok(file) => Some(Put::Read(path, mode, file)),
-                Err(error) => {
-                    cut = Some(format!("{path} can't be read back on the host: {error}"));
-                    None
-                }
-            },
-        }
-    });
-    let put = sink.put(to, root, puts, by).map_err(|error| {
-        format!(
-            "putting the tree at {to} {to_where} failed: {error}: the tree's root becomes \
-             {to}{rule}"
-        )
-    });
-    match cut {
-        Some(cut) => Err(cut),
-        None => put.map(|()| (entries, bytes)),
     }
 }
 
@@ -497,15 +399,4 @@ fn command_ended(lease: LeaseId, command: u64, ended: (CommandEnd, String, Strin
 /// `log/<command>`, the directory of the `command`th command's output of a lease's, or of a body's.
 pub fn command_dir(command: u64) -> RelativePath {
     log_dir().join(&RelativePath::from(command))
-}
-
-/// The end of the output in the file at `path`, as [`op::output_tail`] gives it.
-fn tail(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let size = file.metadata()?.len();
-    let most = OUTPUT_TAIL_BYTES as u64;
-    file.seek(SeekFrom::Start(size.saturating_sub(most)))?;
-    let mut bytes = Vec::with_capacity(OUTPUT_TAIL_BYTES);
-    file.take(most).read_to_end(&mut bytes)?;
-    Ok(op::output_tail(&bytes))
 }

@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, Scope};
 use std::time::Duration;
@@ -13,15 +12,14 @@ use gateway::{IncomingOp, Process, Put, RefusedOp, Session, Trees};
 use provider::UnixTime;
 use schema::ir::{AbsolutePath, Dir, File};
 use schema::sandbox::op::OpReply;
-use schema::sandbox::{
-    ExitStatus, Launch, command_stdin, file_mode, log_dir, out_dir, pumpkin_dir,
-};
+use schema::sandbox::{ExitStatus, Launch, command_stdin, file_mode, pumpkin_dir};
 use schema::workflow::{self, AgentId, TargetId};
 use stdx::Context;
 use stdx::time::Clock as _;
 
 use super::log::Entry;
-use super::sandbox::{Sandboxes, Started, Unstarted, Which, collect, launch};
+use super::record::{Part, SandboxFiles};
+use super::sandbox::{Sandboxes, Started, Unstarted, Which, launch};
 use super::{Clock, Host, Inbox, Input, Report, Runtime};
 
 /// The agent's sandbox, from when it starts until it is deleted.
@@ -109,17 +107,24 @@ impl<C: Clock> Agent<C> {
         self.sandbox.sessions.main.refuse(refused, by)
     }
 
-    fn freeze_and_collect(&mut self, dir: &Path, by: Duration, role: &str, log: impl Fn(Entry)) {
+    fn freeze_and_collect(
+        &mut self,
+        files: &SandboxFiles,
+        by: Duration,
+        role: &str,
+        log: impl Fn(Entry),
+    ) {
         let session = &mut self.sandbox.sessions.main;
         if let Err(error) = session.freeze(by) {
             log(Entry::Note(format!(
                 "freezing the agent's sandbox failed: {error}"
             )));
         }
-        let parts = [out_dir(), log_dir()].map(|part| {
-            let entries = match collect(session, &part, dir, by) {
+        let parts = [Part::Out, Part::Log].map(|part| {
+            let name = part.path();
+            let entries = match files.collect_part(session, &part, by) {
                 Ok(entries) => entries,
-                Err(error) => return format!("{part} is incomplete: {error}"),
+                Err(error) => return format!("{name} is incomplete: {error}"),
             };
             let (mut files, mut bytes) = (0, 0);
             for entry in entries {
@@ -129,7 +134,7 @@ impl<C: Clock> Agent<C> {
                 }
             }
             let noun = if files == 1 { "file" } else { "files" };
-            format!("{part}, {files} {noun} of {bytes} bytes")
+            format!("{name}, {files} {noun} of {bytes} bytes")
         });
         log(Entry::Note(format!(
             "collected from agent `{role}`'s sandbox: {}",
@@ -186,7 +191,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 "the agent's sandbox never started: nothing was collected".to_owned(),
             ));
         };
-        let dir = self.dir.join(Which::Agent(id).record_dir(self.workflow()));
+        let files = self.record.sandbox(Which::Agent(id), self.workflow());
         let by = self.teardown_due;
         let sandboxes = self.sandboxes;
         let sender = self.inbox.sender();
@@ -197,7 +202,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                     let _ = sender.send(Input::Logged(entry));
                 };
                 let role = &sandboxes.workflow().sandbox(id.role()).name;
-                agent.freeze_and_collect(&dir, by, role.as_str(), log);
+                agent.freeze_and_collect(&files, by, role.as_str(), log);
                 log(Entry::AgentCollected(id));
                 let (logged, result) = sandboxes.delete(agent.sandbox);
                 for entry in logged {

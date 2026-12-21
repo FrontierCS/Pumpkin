@@ -15,7 +15,8 @@ use stdx::time::Clock as _;
 
 use crate::budget::Budget;
 use crate::log::{Entry, ModelAnswer};
-use crate::model::{Exchange, Served};
+use crate::model::Served;
+use crate::record::Exchange;
 use crate::{Host, Inbox, Input, Runtime, Stopped};
 
 impl<'r, H: Host + 'r> Runtime<'r, H> {
@@ -74,7 +75,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         };
         let reports = self.inbox.sender();
         let clock = self.clock.clone();
-        let exchange = Exchange::new(self.dir, number, clock.clone());
+        let exchange = Exchange::new(self.record, number, clock.clone());
         // A request stays in flight until its thread writes its response's end, the thread's last
         // step, so the session's bound on the requests in flight, `MAX_MODEL_REQUESTS_IN_FLIGHT`,
         // bounds these threads too, but for those writing that end.

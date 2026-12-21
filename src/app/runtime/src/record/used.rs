@@ -6,7 +6,7 @@ use super::Record;
 use super::ending::read_outcome;
 use crate::DriverUse;
 use crate::log::{self, Used};
-use crate::read_error::{ReadError, form};
+use crate::record::read_error::{ReadError, form};
 
 impl Record {
     /// What the run used, as its `outcome.json` records it. `None` while it has none, or if it has

@@ -2,7 +2,6 @@
 //! runner.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::sync::mpsc::Sender;
 use std::thread::{self, Scope};
 use std::time::Duration;
@@ -234,16 +233,14 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         which: Which,
         deadlines: Deadlines,
     ) -> Result<Child<'r, H, O>, String> {
-        let dir = self.dir.join(which.record_dir(self.workflow()));
-        let parent = dir.parent().unwrap_or(self.dir);
-        fs::create_dir_all(parent).context(parent.display())?;
-        fs::create_dir(&dir).context(dir.display())?;
+        let files = self.record.sandbox(which, self.workflow());
+        files.create()?;
         let inbox = self.clock.inbox();
         Ok(Child {
             which,
             deadlines,
             hard_end: self.unix_at(deadlines.collect),
-            dir,
+            files,
             sandboxes: self.sandboxes,
             clock: self.clock.clone(),
             inbox,

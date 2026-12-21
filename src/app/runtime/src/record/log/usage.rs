@@ -7,7 +7,6 @@
 //! for more than it covers.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::time::Duration;
 
 use decision::Outcome;
@@ -27,7 +26,11 @@ pub struct Report {
 }
 
 impl<C: Clock> Log<C> {
-    pub fn finish(mut self, dir: &Path, outcome: Result<Outcome, Stopped>) -> Report {
+    pub fn finish(
+        mut self,
+        record: &crate::record::Active,
+        outcome: Result<Outcome, Stopped>,
+    ) -> Report {
         // An interruption is already recorded when the loop observes it.
         let noted = match &outcome {
             Err(failed @ Stopped::Failed(_)) if !self.incomplete() => {
@@ -36,7 +39,7 @@ impl<C: Clock> Log<C> {
             _ => Ok(()),
         };
         let outcome = failed_also(outcome, noted);
-        match super::progress(dir) {
+        match super::progress(&record.dir) {
             Ok(readout) => {
                 let partial = self.incomplete() || !readout.unread.is_empty();
                 let usage = readout.progress.as_ref().map(|p| usage_of(p, partial));

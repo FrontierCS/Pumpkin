@@ -17,17 +17,14 @@ use std::time::{Duration, SystemTime};
 
 use carrier::{Dialer, Listener, Sockets};
 use decision::{JobId, LeaseId};
-use gateway::{Arrival, Session};
+use gateway::Arrival;
 use placement::{ByProvider, Placed};
 use provider::{
     Create, Created, ImageRef, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef, Sweep,
     Undeleted, UnixTime,
 };
 use schema::ir::{Command, Image, JsonPointer, Name};
-use schema::sandbox::tree::Limits;
-use schema::sandbox::{
-    Launch, PUMPKIN_BYTES, RelativePath, command_env, command_stderr, command_stdout, pumpkin_dir,
-};
+use schema::sandbox::{Launch, command_env, command_stderr, command_stdout, pumpkin_dir};
 use schema::workflow::{
     AgentId, At, ByRole, ContainerId, OpPayloadLimit, ParseError, ParseErrors, RoleId, RunnerId,
     TargetId, Workflow,
@@ -44,18 +41,6 @@ mod meets;
 use assets::{Holding, holding};
 pub use meets::Sessions;
 use meets::{Listening, Meets, Registrations, WithCompanions, listening};
-
-/// The most entries, files and directories, that the host collects from a sandbox in one tree.
-pub const ENTRIES: u64 = 100_000;
-
-// An asset holds no more files than the host collects from a sandbox in one tree.
-const _: () = assert!(ENTRIES >= schema::ir::MAX_ASSET_FILES as u64);
-
-// What a sandbox's `/pumpkin` holds at most: anything collected from below it fits.
-const PUMPKIN: Limits = Limits {
-    bytes: PUMPKIN_BYTES,
-    entries: ENTRIES,
-};
 
 /// Each phase's roles on `provider`, as the provider reserves them.
 pub fn phases(placed: &Placed, provider: &Name) -> Vec<Vec<Role>> {
@@ -146,7 +131,7 @@ pub struct Sandboxes<'p, H: Host> {
     assets: assets::Held,
     companions: BTreeMap<RunnerId, WithCompanions<'p>>,
     sockets: Sockets,
-    record: &'p Path,
+    record: &'p record::Active,
     logged: Sender<Input<H::Clock>>,
     // Every sandbox created, which tells a delete where the record keeps it. Shared by the
     // threads that start and delete sandboxes: the loop's and each child's.
@@ -199,17 +184,6 @@ impl Which {
         match self {
             Self::Agent(_) | Self::Shared(_) => 0,
             Self::Call(_, _, instance) | Self::Lease(_, _, instance) => instance,
-        }
-    }
-
-    pub fn record_dir(self, workflow: &Workflow) -> String {
-        match self {
-            Self::Agent(agent) => {
-                format!("agents/{}", workflow.sandbox(agent.role()).name)
-            }
-            Self::Shared(target) => format!("shared/{}", workflow.sandbox(target.role()).name),
-            Self::Call(job, ..) => format!("jobs/{}", job.0),
-            Self::Lease(lease, ..) => format!("leases/{}", lease.0),
         }
     }
 
@@ -332,7 +306,7 @@ impl<'p> Published<'p> {
         capable: &Capable<'p>,
         sandboxd: &Path,
         (private, dialer): (Option<&'p Listener>, &'p Dialer),
-        record: &Path,
+        record: &record::Active,
     ) -> Result<(Self, Vec<log::AssetPublished>), Stopped> {
         let workflow = placed.workflow();
         let providers = placed.by_provider(|name| {
@@ -383,11 +357,7 @@ impl<'p> Published<'p> {
         })?;
         let listening = &capable.listening;
         let companions = meets::publish_companions(placed, &providers, listening, dialer)?;
-        // In the record, so that they go where it goes: `record::create` made it, and checked the
-        // path to it, so that no other user may rename entries in it, or above it, as
-        // `Sockets::create` needs.
-        let sockets =
-            Sockets::create(record::sockets(record)).map_err(|error| error.to_string())?;
+        let sockets = record.sockets().map_err(|error| error.to_string())?;
         let published = Self {
             providers,
             images,
@@ -404,7 +374,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         published: Published<'p>,
         run: RunTag,
         placed: &'p Placed,
-        record: &'p Path,
+        record: &'p record::Active,
         logged: Sender<Input<H::Clock>>,
     ) -> Self {
         let Published {
@@ -605,8 +575,9 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         deleted: Option<Result<(), &str>>,
     ) -> Result<(), String> {
         let Made { on, id, which, .. } = made;
-        let dir = self.record.join(which.record_dir(self.workflow()));
-        record::write_sandbox(&dir, on, id, deleted)
+        self.record
+            .sandbox(*which, self.workflow())
+            .report(on, id, deleted)
     }
 
     // Writes how `deleted` went for each of `ids` into its record, if this run created it. Returns
@@ -833,28 +804,4 @@ pub fn launch(command: &Command) -> Launch {
         stdout: pumpkin_dir().join(&command_stdout()),
         stderr: pumpkin_dir().join(&command_stderr()),
     }
-}
-
-/// Collects `dir` of the sandbox's `.pumpkin` directory into the same path under `record`, a new
-/// directory there, within the `PUMPKIN` limits, by `by`. After a failure it holds what arrived
-/// before.
-pub fn collect(
-    session: &mut Session<impl Clock>,
-    dir: &RelativePath,
-    record: &Path,
-    by: Duration,
-) -> Result<Vec<schema::sandbox::Entry>, String> {
-    collect_as(session, dir, &record.join(dir.as_str()), by)
-}
-
-pub fn collect_as(
-    session: &mut Session<impl Clock>,
-    dir: &RelativePath,
-    into: &Path,
-    by: Duration,
-) -> Result<Vec<schema::sandbox::Entry>, String> {
-    let from = pumpkin_dir().join(dir);
-    session
-        .collect(&from, into, PUMPKIN, by)
-        .context(format_args!("collecting {from} failed"))
 }

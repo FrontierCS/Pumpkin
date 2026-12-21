@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::Stopped;
 use crate::log::{self, outcome};
-use crate::read_error::{ReadError, form, read_optional};
+use crate::record::read_error::{ReadError, form, read_optional};
 
 /// Whether a run finished, failed or was interrupted, as its `outcome.json` says, and nothing of
 /// how.
