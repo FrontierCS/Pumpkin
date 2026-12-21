@@ -1,4 +1,4 @@
-use crate::{Repo, write};
+use crate::write;
 
 mod examples {
     include!("../../src/doc_examples.rs");
@@ -229,42 +229,40 @@ fn an_include_requires_a_tracked_regular_file() {
 fn provider_run_tags() {
     use std::fmt::Write as _;
 
-    let repo = Repo {
-        root: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(3)
-            .unwrap(),
+    let rust_key = |source, name: &str| {
+        let file = syn::parse_file(source).unwrap();
+        for item in file.items {
+            if let syn::Item::Const(item) = item
+                && item.ident == name
+                && let syn::Expr::Lit(expr) = *item.expr
+                && let syn::Lit::Str(key) = expr.lit
+            {
+                return key.value();
+            }
+        }
+        panic!("expected a string constant named {name}")
     };
+    let local = include_str!("../../../../providers/containerd-provider/src/lib.rs");
+    let ec2 = include_str!("../../../../providers/ec2/src/launch.rs");
+    let modal = include_str!("../../../../providers/modal/helper/pumpkin-modal.py");
+    let modal_key = modal
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim_end() == "RUN_TAG")
+                .then(|| serde_json::from_str::<String>(value.trim()).unwrap())
+        })
+        .unwrap();
     let mut table = String::from("| Provider | Resource | Run tag |\n| --- | --- | --- |\n");
-    for (provider, resource, path, declaration) in [
+    for (provider, resource, key) in [
         (
             "Containerd",
             "Container label",
-            "src/providers/containerd-provider/src/lib.rs",
-            "const RUN_LABEL: &str",
+            rust_key(local, "RUN_LABEL"),
         ),
-        (
-            "EC2",
-            "Instance tag",
-            "src/providers/ec2/src/launch.rs",
-            "pub const RUN_TAG: &str",
-        ),
-        (
-            "Modal",
-            "Sandbox tag",
-            "src/providers/modal/helper/pumpkin-modal.py",
-            "RUN_TAG",
-        ),
+        ("EC2", "Instance tag", rust_key(ec2, "RUN_TAG")),
+        ("Modal", "Sandbox tag", modal_key),
     ] {
-        let source = repo.read(path).unwrap();
-        let value = source
-            .lines()
-            .find_map(|line| {
-                let (name, literal) = line.split_once(" = ")?;
-                (name == declaration).then_some(literal.trim_end_matches(';'))
-            })
-            .unwrap_or_else(|| panic!("{path}: expected {declaration}"));
-        let key: String = serde_json::from_str(value).unwrap();
         writeln!(table, "| {provider} | {resource} | `{key}=<id>` |").unwrap();
     }
     guide::assert_snapshot("docs/running.md", "run-tags", &table);

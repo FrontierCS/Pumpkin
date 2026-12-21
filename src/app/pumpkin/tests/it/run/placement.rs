@@ -90,6 +90,46 @@ const CPU: &str =
     "classes.cpu = { cpu_millis = 1000, memory_bytes = 536870912, startup_seconds = 60 }";
 
 #[test]
+fn provider_capabilities() {
+    use std::collections::BTreeSet;
+    use std::fmt::Write as _;
+    use std::num::NonZeroU64;
+
+    use schema::workflow::Offers;
+
+    let mut table =
+        String::from("| Provider | GPUs | Assets | Companions |\n| --- | --- | --- | --- |\n");
+    let mut row = |name, offers: &[Offers]| {
+        let any = |has: fn(&Offers) -> bool| {
+            if offers.iter().any(has) { "yes" } else { "no" }
+        };
+        let gpu = any(|o| o.gpu.is_some());
+        let assets = any(|o| o.assets);
+        let companions = any(|o| o.companions);
+        writeln!(table, "| {name} | {gpu} | {assets} | {companions} |").unwrap();
+    };
+    let local = containerd_provider::HOST.offers(NonZeroU64::MIN, NonZeroU64::MIN, BTreeSet::new());
+    row("Containerd", &[local]);
+
+    for example in [EC2, A100] {
+        let text = format!("{BUILDKIT}\n{example}");
+        let config = config::parse(Path::new("pumpkin.toml"), &text).unwrap();
+        let config::Execution::Remote { providers, .. } = config.execution else {
+            panic!("expected remote providers");
+        };
+        for provider in providers.by_name().values() {
+            let (name, classes) = match provider {
+                config::RemoteKind::Ec2 { settings, .. } => ("EC2", settings.classes()),
+                config::RemoteKind::Modal { settings, .. } => ("Modal", settings.classes()),
+            };
+            let offers: Vec<_> = classes.into_values().map(|class| class.offers).collect();
+            row(name, &offers);
+        }
+    }
+    guide::assert_snapshot("docs/providers.md", "provider-capabilities", &table);
+}
+
+#[test]
 fn private_gateway() {
     let scratch = Scratch::new();
     write_hello(&scratch, "test=placement");

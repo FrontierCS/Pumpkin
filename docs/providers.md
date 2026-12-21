@@ -1,16 +1,29 @@
 # Providers and the controller
 
-A provider creates the sandboxes that run a workflow's roles. Pumpkin's providers are containerd, EC2, and Modal. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
+A provider creates a sandbox for each instance of a role. Choose [providers](configuration.md#keys) on the machine or [controller](glossary.md#controller) that runs the workflow. All providers use BuildKit to build images. Both `buildctl` and its daemon must be BuildKit 0.11 or newer.
 
-The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images for every provider. Both `buildctl` and its daemon must be BuildKit 0.11 or newer. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
+A provider can support a feature that only some of its [classes](#placing-a-run) offer.
 
-| Provider   | A sandbox is                    | Its network reaches                 | GPUs | Assets | Companions | If the driver dies, it ends |
-| ---------- | ------------------------------- | ----------------------------------- | ---- | ------ | ---------- | --------------------------- |
-| Containerd | a local containerd container    | loopback only                       | no   | yes    | no         | when the driver exits       |
-| EC2        | a container on its own instance | the gateway only                    | no   | no     | no         | by the hard end             |
-| Modal      | a Modal sandbox                 | its containers; DNS from companions | yes  | yes    | yes        | by the hard end             |
+<!-- snapshot: provider-capabilities -->
 
-Containerd and EC2 containers run on their host's kernel, and Modal sandboxes under gVisor. [`sandboxd`](glossary.md#sandboxd) is not a boundary inside its container, because it runs as the container's user.
+<!-- prettier-ignore -->
+| Provider | GPUs | Assets | Companions |
+| --- | --- | --- | --- |
+| Containerd | no | yes | no |
+| EC2 | no | no | no |
+| Modal | yes | yes | yes |
+
+<!-- endsnapshot -->
+
+## Sandbox isolation
+
+| Provider                               | Where a role runs                                        | Outbound network access                                   | If the driver dies                                                     |
+| -------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------- |
+| [Containerd](#the-containerd-provider) | Local container sharing the host kernel                  | Loopback only                                             | Containers stop when the driver exits                                  |
+| [EC2](#the-ec2-provider)               | Container sharing the kernel of a dedicated EC2 instance | Driver gateway only                                       | Shutdown is scheduled for the [hard end](#how-long-a-sandbox-can-last) |
+| [Modal](#the-modal-provider)           | Sandbox with the gVisor runtime                          | Other containers in the sandbox, plus DNS from companions | Sandbox expires by the [hard end](#how-long-a-sandbox-can-last)        |
+
+[`sandboxd`](glossary.md#sandboxd) runs as the container's user. It provides no isolation between processes inside that container.
 
 ## Placing a run
 
@@ -24,9 +37,9 @@ Pumpkin chooses the smallest fitting class for each role.
 
 ## The containerd provider
 
-The containerd provider runs confined containers on local `containerd`. Containers share the host kernel, so an escape reaches the machine and its keys. The driver fetches each asset's files, checks each one's size and SHA-256, and keeps them for the repository's runs to share.
+A container escape reaches the host and its keys. The driver fetches each asset's files, checks each one's size and SHA-256, and keeps them for the repository's runs to share.
 
-Each run reserves whole cores until it ends.
+Each run reserves whole cores until it ends. The provider sets no timer, so a hung driver keeps its containers running.
 
 ## The EC2 provider
 
@@ -48,7 +61,7 @@ The containers share sandbox memory, so exhausting it can end one companion or t
 
 ## How long a sandbox can last
 
-A run's [hard end](glossary.md#hard-end) is the latest time any of its sandboxes may exist, so it bounds what they cost. Counted from the run's start, after its images are published, it is the sum of:
+A run's [hard end](glossary.md#hard-end) sets the deadline for stopping its remote sandboxes. Shutdown can take longer. Counted from the run's start, after its images are published, it is the sum of:
 
 - twice the longest `startup_seconds` among the classes of its agents and work targets;
 - the workflow's `deadline_seconds`;
@@ -56,8 +69,6 @@ A run's [hard end](glossary.md#hard-end) is the latest time any of its sandboxes
 - the final call's `timeout_seconds` and its class's `startup_seconds`.
 
 The bounds on a workflow's deadline and on a class's `startup_seconds` keep a hard end within the providers' timers.
-
-The containerd provider sets no timer, so a hung driver keeps its containers running.
 
 ## The controller
 
