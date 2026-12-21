@@ -11,11 +11,10 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, LineColumn, Spacing, TokenStream, TokenTree};
 
+use crate::Result;
 use crate::repo::Repo;
 use crate::tidy::{document_paths, files, listed, retired, split, stem, under_tests};
-use crate::{Result, markdown};
 
-mod anchors;
 mod audience;
 mod ceilings;
 mod figures;

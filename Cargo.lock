@@ -777,6 +777,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "markdown"
+version = "0.0.0"
+
+[[package]]
 name = "members"
 version = "0.0.0"
 dependencies = [
@@ -1778,6 +1782,7 @@ dependencies = [
  "expect-test",
  "guide",
  "install",
+ "markdown",
  "proc-macro2",
  "route",
  "runtime",

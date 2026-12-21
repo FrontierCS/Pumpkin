@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::markdown::{attribute, code_spans, item, prose_lines, unquoted};
+use crate::{attribute, code_spans, item, offset, prose_lines, unquoted};
 
 /// The anchors of a Markdown document: those GitHub gives its headings, and the `id` or `name`
 /// of each `<a>` tag.
@@ -37,13 +37,34 @@ impl Anchors {
 }
 
 pub fn anchors(text: &str) -> Anchors {
+    index(text, |_, _| {})
+}
+
+/// Includes the heading and its subsections, up to the next heading of the same or higher rank.
+/// Only headings with an unambiguous ASCII slug can be selected.
+pub fn section<'a>(text: &'a str, anchor: &str) -> Option<&'a str> {
+    let mut found = None;
+    let mut end = text.len();
+    index(text, |heading, name| {
+        if let Some((_, level)) = found {
+            if heading.level <= level {
+                end = end.min(heading.start);
+            }
+        } else if name == Some(anchor) {
+            found = Some((heading.start, heading.level));
+        }
+    });
+    found.map(|(start, _)| &text[start..end])
+}
+
+fn index(text: &str, mut visit: impl FnMut(&Heading, Option<&str>)) -> Anchors {
     // The number of headings so far with each anchor, as github-slugger counts them:
     // https://github.com/Flet/github-slugger/blob/3461c4350868329c8530904d170358bca1d31448/index.js#L34-L47
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut bases = BTreeSet::new();
     let mut unsure = Vec::new();
     for heading in headings(text) {
-        let slugged = slugged(&heading);
+        let slugged = slugged(&heading.title);
         let Some(base) = (slugged.iter())
             .map(|part| match part {
                 Slugged::Kept(c) => Some(*c),
@@ -51,6 +72,7 @@ pub fn anchors(text: &str) -> Anchors {
             })
             .collect::<Option<String>>()
         else {
+            visit(&heading, None);
             unsure.push(slugged);
             continue;
         };
@@ -60,6 +82,7 @@ pub fn anchors(text: &str) -> Anchors {
             *count += 1;
             anchor = format!("{base}-{count}");
         }
+        visit(&heading, Some(&anchor));
         seen.insert(anchor, 0);
         bases.insert(base);
     }
@@ -130,34 +153,50 @@ fn may_slug(heading: &[Slugged], anchor: &str) -> bool {
     reached[anchor.len()]
 }
 
-/// The text of each heading of `text`, ATX or setext, as GitHub renders it.
-fn headings(text: &str) -> Vec<String> {
+struct Heading {
+    start: usize,
+    level: usize,
+    title: String,
+}
+
+fn headings(text: &str) -> Vec<Heading> {
     let mut headings = Vec::new();
     // The lines of the paragraph so far, which a setext underline makes a heading.
     let mut paragraph: Vec<&str> = Vec::new();
     // Whether the paragraph can be one: a list item, a table or HTML can't.
     let mut plain = true;
     let mut last = 0;
+    let mut start = 0;
     for (number, line) in prose_lines(text) {
         if number != last + 1 {
             paragraph.clear();
         }
         last = number;
+        let at = offset(text, line);
         let line = unquoted(line);
         let underline = !line.is_empty()
             && (line.bytes().all(|b| b == b'=') || line.bytes().all(|b| b == b'-'));
         if line.is_empty() {
             paragraph.clear();
-        } else if let Some(content) = atx(line) {
-            headings.push(rendered(content));
+        } else if let Some((level, content)) = atx(line) {
+            headings.push(Heading {
+                start: at,
+                level,
+                title: rendered(content),
+            });
             paragraph.clear();
         } else if underline {
             if plain && !paragraph.is_empty() {
-                headings.push(rendered(&paragraph.join("\n")));
+                headings.push(Heading {
+                    start,
+                    level: if line.starts_with('=') { 1 } else { 2 },
+                    title: rendered(&paragraph.join("\n")),
+                });
             }
             paragraph.clear();
         } else {
             if paragraph.is_empty() {
+                start = at;
                 plain = !(item(line) || line.starts_with(['|', '<']));
             }
             paragraph.push(line);
@@ -167,7 +206,7 @@ fn headings(text: &str) -> Vec<String> {
 }
 
 /// The content of `line` if it is an ATX heading, `## Content ##`, without its indentation.
-fn atx(line: &str) -> Option<&str> {
+fn atx(line: &str) -> Option<(usize, &str)> {
     let hashes = line.len() - line.trim_start_matches('#').len();
     let rest = &line[hashes..];
     if !(1..=6).contains(&hashes) || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
@@ -180,7 +219,7 @@ fn atx(line: &str) -> Option<&str> {
     } else {
         rest
     };
-    Some(content.trim())
+    Some((hashes, content.trim()))
 }
 
 /// The text that `content`, a heading's inline Markdown, renders: code spans' code, links'

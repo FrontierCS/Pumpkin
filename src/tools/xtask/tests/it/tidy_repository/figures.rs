@@ -4,11 +4,11 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use markdown::{attribute, resolved};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::{split, word};
 use crate::Result;
-use crate::markdown::{attribute, resolved};
 use crate::repo::Repo;
 
 /// Where the figures that documents embed are, from the repository's root, for users and for

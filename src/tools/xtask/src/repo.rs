@@ -9,6 +9,9 @@ use stdx::process::{self, Bound, Echo, Environment, Run, printed};
 
 use crate::Result;
 
+pub const SHIPPED: [&str; 2] = ["README.md", "docs"];
+pub const UNSHIPPED: [&str; 1] = ["docs/dev"];
+
 /// The bound of each command that xtask runs as a step, such as a check or a download, which
 /// takes seconds or minutes. One that outlasts it counts as hung, and xtask kills it.
 // TigerBeetle's default bound of each command that its scripts run:

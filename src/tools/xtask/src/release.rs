@@ -6,11 +6,11 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::process::Command;
 
+use markdown::Link;
 use stdx::Context as _;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 
-use crate::markdown::{self, Link, SHIPPED, UNSHIPPED};
-use crate::repo::{Repo, STEP_TIMEOUT};
+use crate::repo::{Repo, SHIPPED, STEP_TIMEOUT, UNSHIPPED};
 use crate::{Result, build, embedded, ran, read, root, step, tools};
 
 const LAUNCHER: &str = "src/tools/xtask/src/release/pumpkin";
