@@ -8,10 +8,10 @@ Admit only members who trust one another. Every member's jobs run as the control
 
 ## Cost
 
-- The controller, an `m7i.4xlarge` by default, is billed while it runs. It stops itself once it has had no jobs or SSH sessions for the time that `pumpkin-admin idle --help` gives.
+- The controller, an `m7i.4xlarge` by default, is billed while it runs. The [idle timer](../../docs/controller.md#ec2-timers) stops it after a period without jobs or SSH sessions.
 - Its volumes are billed whether or not it runs.
 - A class without `usd_per_hour` is left out of the costs in `ls` and run summaries. To count a class's sandboxes, give it its price.
-- Not included: sandbox instances (each ended by its run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last)), ECR storage, AMI snapshots, and Modal.
+- Not included: sandbox instances (shutdown scheduled for the run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last)), ECR storage, AMI snapshots, and Modal.
 
 ## Set up
 

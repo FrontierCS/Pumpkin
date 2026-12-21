@@ -63,7 +63,7 @@ Use `./pumpkin docs` and `./pumpkin examples` to list the guides and examples in
 | Guide | Description |
 | --- | --- |
 | [configuration](docs/configuration.md) | Configure providers, controllers and model upstreams in `pumpkin.toml`. |
-| [controller](docs/controller.md) | Install a controller, check its deployment and inspect IAM policies. |
+| [controller](docs/controller.md) | Install a controller, manage member access and check the deployment. |
 | [glossary](docs/glossary.md) | Look up the terms used in Pumpkin's commands and guides. |
 | [language](docs/language.md) | Write and format tasks in Pumpkin's subset of Starlark. |
 | [models](docs/models.md) | Choose models, set budgets and configure upstreams and prices. |
