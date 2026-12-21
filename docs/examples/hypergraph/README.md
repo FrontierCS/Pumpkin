@@ -7,7 +7,7 @@ One Codex agent computes a core number for every vertex in [graph.json](graph.js
 Give a Responses API model that supports Codex's native tools, from a configuration with its upstream, as [the examples' guide](../README.md) says:
 
 ```sh
-./pumpkin run docs/examples/hypergraph/task.star --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait
+./pumpkin run "$(./pumpkin examples --path hypergraph)" --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait
 ```
 
 The run ends with `score=1` only for the exact vector.

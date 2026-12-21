@@ -10,18 +10,35 @@ Pumpkin provides abstraction and orchestration for workflows of agents: one or m
 
 ## Start
 
-Run the [Hello workflow](docs/examples/hello/task.star) on Linux x86-64 with local containerd and BuildKit:
+Try the [Hello workflow](docs/examples/hello/task.star) on Linux x86-64. If you can run `./pumpkin examples --path hello` from your task repository and it prints a path, skip the download. Otherwise, install the latest release in a new directory:
 
-```console
-$ git clone https://github.com/FrontierCS/Pumpkin && cd Pumpkin
-$ curl --fail --location --output .pumpkinversion https://github.com/FrontierCS/Pumpkin/releases/latest/download/pumpkinversion
-$ read -r tag _ < .pumpkinversion && git checkout --quiet "$tag"
-$ curl --fail --location --remote-name "https://github.com/FrontierCS/Pumpkin/releases/download/$tag/pumpkin"
-$ chmod +x pumpkin
-$ ./pumpkin run docs/examples/hello/task.star --config docs/examples/containerd.toml --wait
+```sh
+mkdir pumpkin-hello && cd pumpkin-hello && sh -eu -c '
+    releases=https://github.com/FrontierCS/Pumpkin/releases
+    curl --fail --location --proto "=https" --output .pumpkinversion "$releases/latest/download/pumpkinversion"
+    read -r tag _ < .pumpkinversion
+    curl --fail --location --proto "=https" --output pumpkin "$releases/download/$tag/pumpkin"
+    chmod +x pumpkin
+    ./pumpkin --version
+'
 ```
 
-It needs a containerd daemon and BuildKit, whose version [Providers](docs/providers.md) gives, with `buildctl` on `PATH` and a BuildKit daemon configured with `[worker.containerd]` in the namespace that the configuration names. If your daemons listen elsewhere, adjust `docs/examples/containerd.toml` as [Configuration](docs/configuration.md#keys) says.
+These instructions require a release with `./pumpkin examples`. If your release lacks that command, follow the README at the tag in `.pumpkinversion`. With the bundled [local configuration](docs/examples/containerd.toml), you can check Hello without starting any containers:
+
+<!-- snapshot: hello-check -->
+
+<!-- prettier-ignore -->
+```sh
+./pumpkin check "$(./pumpkin examples --path hello)" --config "$(./pumpkin examples --path containerd.toml)"
+```
+
+<!-- endsnapshot -->
+
+To run it, start local containerd and [BuildKit](docs/providers.md) with its containerd worker in the `pumpkin` namespace. Put `buildctl` on `PATH`. If your daemons use other sockets, copy the configuration into your repository, edit the copy and pass its path to `--config`.
+
+```sh
+./pumpkin run "$(./pumpkin examples --path hello)" --config "$(./pumpkin examples --path containerd.toml)" --wait
+```
 
 The run's summary includes this line, where the ID and record path vary:
 
@@ -37,6 +54,8 @@ pumpkin: run <id> finished with a result (bytes=6 lines=1); its record is <path>
 To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, pin a release in a repository of their own, as [Installing](docs/running.md#installing) says.
 
 ## Documentation
+
+Use `./pumpkin docs` and `./pumpkin examples` to list the guides and examples in your release. Try `./pumpkin docs workflows#roles` to read a section or `./pumpkin examples hello` to read the task.
 
 <!-- snapshot: guides -->
 

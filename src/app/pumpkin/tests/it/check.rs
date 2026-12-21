@@ -1002,26 +1002,22 @@ fn guides_expressions_pass_check() {
     );
 }
 
-// The task and configuration that the README's Start runs, from the repository's root as the
-// reader runs them.
 #[test]
 fn readme_start() {
     let scratch = Scratch::new();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let mut command = scratch.pumpkin(&[
-        "check",
-        "docs/examples/hello/task.star",
-        "--config",
-        "docs/examples/containerd.toml",
-    ]);
-    command.current_dir(root);
-    check(
-        &scratch,
-        [command],
-        false,
-        &[],
-        &expect![[r#"
-            $ pumpkin check docs/examples/hello/task.star --config docs/examples/containerd.toml
-            exit status: Some(0)"#]],
+    let executable = super::install(&scratch, "a release/bin");
+    scratch.write("a release/commit", "");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/examples");
+    copy_tree(&examples, &scratch.0.join("a release/docs/examples"));
+    symlink(executable, scratch.0.join("pumpkin")).unwrap();
+    let check = r#"./pumpkin check "$(./pumpkin examples --path hello)" --config "$(./pumpkin examples --path containerd.toml)""#;
+    let output = scratch
+        .program("/bin/sh", &["-eu", "-c", check])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty() && output.stdout.is_empty(),
+        "{output:?}"
     );
+    guide::assert_snapshot("README.md", "hello-check", &format!("{check}\n"));
 }

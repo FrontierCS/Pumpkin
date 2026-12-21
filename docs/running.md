@@ -2,7 +2,7 @@
 
 Install Pumpkin, check a task, start a run and follow or stop it.
 
-A [task repository](glossary.md#task-repository) is a Git repository of tasks that pins one Pumpkin release in its `.pumpkinversion` file. Its [launcher](glossary.md#launcher), `./pumpkin`, runs that release. In this guide, `pumpkin` stands for `./pumpkin`, or for `.pumpkin/bin/pumpkin` in a Pumpkin checkout built with `cargo xtask build`. Run `pumpkin --help` for the commands.
+A [task repository](glossary.md#task-repository) is a Git repository of tasks that pins one Pumpkin release in its `.pumpkinversion` file. Its [launcher](glossary.md#launcher), `./pumpkin`, runs that release. In this guide, `pumpkin` stands for `./pumpkin`. Run `./pumpkin --help` for the commands.
 
 ## Guides and examples
 
@@ -24,22 +24,22 @@ A section includes its subheadings. Use the part after `#` in a link to the guid
 
 ## Installing
 
-To install or upgrade Pumpkin in a task repository, choose a tag from the [published releases](https://github.com/FrontierCS/Pumpkin/releases). The new launcher checks its release in a temporary directory, so a failed step leaves the existing launcher and pin in place. Replace `<tag>` below with that tag and run the commands from the repository root on Linux x86-64:
+To install or upgrade Pumpkin in a task repository, choose a tag from the [published releases](https://github.com/FrontierCS/Pumpkin/releases). The new launcher checks its release in a temporary directory, so a download or verification failure leaves the existing launcher and pin in place. Replace `<tag>` below with that tag and run the commands from the repository root on Linux x86-64:
 
 ```sh
-(
-    set -o errexit
-    tag='<tag>'
+sh -eu -c '
+    tag="<tag>"
     url="https://github.com/FrontierCS/Pumpkin/releases/download/$tag"
     install_dir=$(mktemp --directory "$PWD/.pumpkin-install.XXXXXXXX")
-    trap 'rm --recursive --force "$install_dir"' EXIT
+    cleanup() { rm --recursive --force "$install_dir"; }
+    trap cleanup EXIT
     cd "$install_dir"
-    curl --fail --location --proto '=https' --output pumpkin "$url/pumpkin"
-    curl --fail --location --proto '=https' --output .pumpkinversion "$url/pumpkinversion"
+    curl --fail --location --proto "=https" --output pumpkin "$url/pumpkin"
+    curl --fail --location --proto "=https" --output .pumpkinversion "$url/pumpkinversion"
     chmod +x pumpkin
     ./pumpkin --version
     mv --target-directory .. pumpkin .pumpkinversion
-)
+'
 ```
 
 Commit `pumpkin` and `.pumpkinversion` together, along with any task changes that `pumpkin check` then asks for. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share one install in the user's cache directory. `pumpkin help` names the directory of the release's docs.
@@ -72,7 +72,7 @@ pumpkin ls --runs .pumpkin/runs
 pumpkin view --runs .pumpkin/runs
 ```
 
-For `wait` or `cancel`, use a unique prefix of the run ID or its random digits, or a record path containing a slash. Use `wait --outcome` to print the outcome on standard output.
+For `wait` or `cancel`, give a unique prefix of the run ID or its random digits. For a local record you can also give its path containing a slash. Omit `--controller` and `--config` when using a path. Use `wait --outcome` to print the outcome on standard output.
 
 By default, `ls` shows live runs and the newest 5 runs that ended in the last 24 hours. Give one or more ID prefixes to select matching runs of any age, or use `--all` without prefixes to show everything. With `--json`, `runs` contains the selected rows in full, newest first. The default time window still applies, but the row limit does not. `older` lists the IDs outside the window and `unlisted` describes runs Pumpkin could not read.
 

@@ -31,8 +31,8 @@ For a $0.25 budget per agent, add `--arg budget_microusd=250000`, as [model budg
 The prompt asks Alice to implement the definition directly and Bob to use an incidence-list peeling algorithm. It asks each to save source once it compiles, exchange a test, send drafts to `eval`, and select its best evaluated source. `eval` compiles and scores drafts in fresh runners.
 
 ```sh
-./pumpkin run docs/examples/team/codex.star --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait --outcome |
-python3 docs/examples/team/verify.py
+./pumpkin run "$(./pumpkin examples --path team/codex)" --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait --outcome |
+python3 "$(./pumpkin examples --path)/team/verify.py"
 ```
 
 The checker prints each role's status and score, and the best score. Find each source by its SHA-256 digest in the record's `payloads/` directory.
@@ -42,8 +42,8 @@ The checker prints each role's status and score, and the best score. Find each s
 This version uses the same board and final call without a model. Run it with:
 
 ```sh
-./pumpkin run docs/examples/team/task.star --config docs/examples/containerd.toml --wait --outcome |
-python3 docs/examples/team/verify.py
+./pumpkin run "$(./pumpkin examples --path team)" --config "$(./pumpkin examples --path containerd.toml)" --wait --outcome |
+python3 "$(./pumpkin examples --path)/team/verify.py"
 ```
 
 Alice returns each vertex's initial degree and solves one graph. Bob accounts for edges lost when vertices are removed and solves both. The team receives the higher score.
