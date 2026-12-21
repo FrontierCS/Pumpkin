@@ -1537,13 +1537,19 @@ fn wait_uses_the_submitted_command_before_and_after_copying() {
         "args": ["--config", "/jobs/config.toml", "/trees/task.star"],
         "operator_args": ["--config", "/client/config.toml", "--controller", "alice", "--arg", "n=2", "/examples/hello/task.star"]
     }));
+    let mut wait = on_client(&scratch, &client, &["wait", &id]);
+    let program = Path::new(wait.get_program()).display();
+    let expected = format!(
+        "{program} run --config /client/config.toml --controller alice --arg n=2 /examples/hello/task.star"
+    );
     for _ in 0..2 {
-        let wait = on_client(&scratch, &client, &["wait", &id])
-            .output()
-            .unwrap();
-        let said = String::from_utf8(wait.stderr).unwrap();
-        assert!(wait.status.success(), "{said}");
-        assert!(said.contains("pumpkin run --config /client/config.toml --controller alice --arg n=2 /examples/hello/task.star"), "{said}");
+        let output = wait.output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{said}");
+        let again = said
+            .lines()
+            .find_map(|line| line.strip_prefix("pumpkin: to run it again: "));
+        assert_eq!(again, Some(expected.as_str()), "{said}");
     }
 }
 
