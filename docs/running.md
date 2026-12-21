@@ -1,6 +1,6 @@
 # Running workflows
 
-This page is for the [operator](glossary.md#operator): whoever runs workflows with `pumpkin` and holds the machine's configuration and keys. It covers installing Pumpkin and starting, following, and cleaning up runs. [Providers](providers.md) says where sandboxes run, and [records](record.md) how to read a run's record.
+Install Pumpkin, check a task, start a run and follow or stop it.
 
 A [task repository](glossary.md#task-repository) is a Git repository of tasks that pins one Pumpkin release in its `.pumpkinversion` file. Its [launcher](glossary.md#launcher), `./pumpkin`, runs that release. In this guide, `pumpkin` stands for `./pumpkin`, or for `.pumpkin/bin/pumpkin` in a Pumpkin checkout built with `cargo xtask build`. Run `pumpkin --help` for the commands.
 

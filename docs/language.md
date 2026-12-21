@@ -1,6 +1,8 @@
 # The workflow language
 
-A task is written in a subset of [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a Python-like language, with optional type annotations. Its entry file declares the [workflow](workflows.md), and the files it loads define [bodies](glossary.md#body), the functions that calls run. This page is for task authors. It says how those files are written and evaluated.
+Write and format tasks in Pumpkin's subset of Starlark.
+
+A task is written in a subset of [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a Python-like language, with optional type annotations. Its entry file declares the [workflow](workflows.md), and the files it loads define [bodies](glossary.md#body), the functions that calls run.
 
 In [Hello](examples/hello/task.star), the agent calls the job function `count`, which runs this body on a fresh sandbox of the `counter` target. The target counts the lines and bytes in the agent's file.
 

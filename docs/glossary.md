@@ -1,6 +1,8 @@
 # Glossary
 
-This page defines the terms of Pumpkin's guides, help, and code, once each. An entry says what kind of thing a term names and links to where it is explained. **Not** names a word to avoid for that thing, and gives that word's own meaning, if any.
+Look up the terms used in Pumpkin's commands and guides.
+
+An entry says what kind of thing a term names and links to where it is explained. **Not** names a word to avoid for that thing, and gives that word's own meaning, if any.
 
 ### Action
 

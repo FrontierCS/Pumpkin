@@ -1,6 +1,6 @@
 # Configuration
 
-This page is for the operator. It gives the keys of the [machine's configuration](running.md#the-machines-configuration), with examples.
+Configure providers, controllers and model upstreams in `pumpkin.toml`.
 
 A configuration takes one of three forms, and each may add `[upstreams.<name>]`:
 

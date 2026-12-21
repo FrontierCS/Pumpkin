@@ -1,5 +1,7 @@
 # Providers and the controller
 
+Compare sandbox features, isolation and lifetimes, and submit work to a controller.
+
 A provider creates a sandbox for each instance of a role. Choose [providers](configuration.md#keys) on the machine or [controller](glossary.md#controller) that runs the workflow. All providers use BuildKit to build images. Both `buildctl` and its daemon must be BuildKit 0.11 or newer.
 
 A provider can support a feature that only some of its [classes](#placing-a-run) offer.

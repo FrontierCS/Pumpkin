@@ -1,6 +1,8 @@
 # Writing workflows
 
-A workflow sets out the roles, their grants, the work deadline, and the final call that receives the agents' outputs and returns the run's result. A task's entry file declares it with one `workflow()` call. This page is for task authors. It says how those parts fit together, and [the workflow language](language.md) covers their Starlark. [`examples/hello`](examples/hello/task.star) is a complete workflow that needs no model.
+Define roles, grants, deadlines and the final call that returns a result.
+
+A workflow sets out the roles, their grants, the work deadline, and the final call that receives the agents' outputs and returns the run's result. A task's entry file declares it with one `workflow()` call. See the [workflow language](language.md) and the [Hello example](examples/hello/task.star).
 
 [Keys](#keys) gives what each key of a workflow means. Tasks may rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON.
 

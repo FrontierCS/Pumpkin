@@ -1,6 +1,8 @@
 # Administering a controller
 
-This page is for a controller's administrator. It says what `pumpkin-admin`'s commands do beyond the lines that `pumpkin-admin --help` gives them. The [AWS](../deploy/aws/README.md) and [containerd](../deploy/containerd/README.md) deployments say how to make and change a controller.
+Install a controller, check its deployment and inspect IAM policies.
+
+The [AWS](../deploy/aws/README.md) and [containerd](../deploy/containerd/README.md) deployments say how to make and change a controller.
 
 ## Installing
 

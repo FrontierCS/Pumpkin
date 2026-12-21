@@ -10,6 +10,7 @@ use std::path::Path;
 
 use expect_test::expect;
 use test_support::BUSYBOX;
+use workspace::guides::Collection;
 
 use super::{Scratch, Step, check, copy_tree, ran};
 
@@ -844,93 +845,120 @@ fn library_labels_never_read_task_files() {
     );
 }
 
-/// The `--arg`s that [`examples`] checks an example with, by its entry file below `docs/examples/`.
-/// An entry file not listed here needs no argument.
-const EXAMPLE_ARGS: &[(&str, &[&str])] = &[
-    ("agy/task.star", &["--arg", "model=gemini-4-hydrogen"]),
-    ("claude_code/task.star", &["--arg", "model=model-a"]),
-    ("codex/task.star", &["--arg", "model=model-a"]),
-    ("hypergraph/task.star", &["--arg", "model=model-a"]),
-    ("pi/task.star", &["--arg", "model=model-a"]),
-    ("qwen_code/task.star", &["--arg", "model=model-a"]),
-    ("team/codex.star", &["--arg", "model=model-a"]),
-    ("zcode/task.star", &["--arg", "model=model-a"]),
-    // So that the GPU runner, which the smoke adds only for a GPU's model, is checked too.
-    ("smoke/task.star", &["--arg", "gpu_model=gpu-a"]),
+#[derive(Clone, Copy)]
+enum Needs {
+    Local,
+    Assets,
+    Companions,
+    Gemini,
+    Messages,
+    Responses,
+    Chat,
+}
+
+impl Needs {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Local => "Nothing more",
+            Self::Assets => "Containerd or Modal",
+            Self::Companions => "Modal",
+            Self::Gemini => "A Gemini API model that [agy](harness/agy/agy.star) names",
+            Self::Messages => "A Messages API model",
+            Self::Responses => "A Responses API model",
+            Self::Chat => "A Chat Completions model",
+        }
+    }
+
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Local | Self::Assets | Self::Companions => &[],
+            Self::Gemini => &["--arg", "model=gemini-4-hydrogen"],
+            Self::Messages | Self::Responses | Self::Chat => &["--arg", "model=model-a"],
+        }
+    }
+}
+
+const EXAMPLES: &[(&str, Needs)] = &[
+    ("agy", Needs::Gemini),
+    ("assets", Needs::Assets),
+    ("claude_code", Needs::Messages),
+    ("codex", Needs::Responses),
+    ("companions", Needs::Companions),
+    ("hello", Needs::Local),
+    ("hypergraph", Needs::Responses),
+    ("pi", Needs::Chat),
+    ("qwen_code", Needs::Chat),
+    ("team", Needs::Local),
+    ("team/codex", Needs::Responses),
+    ("zcode", Needs::Chat),
 ];
+
+#[test]
+fn guide_indexes() {
+    use std::fmt::Write as _;
+
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
+    let mut guides = String::from("| Guide | Description |\n| --- | --- |\n");
+    for entry in Collection::Docs.entries(&docs).unwrap() {
+        writeln!(
+            guides,
+            "| [{}](docs/{}) | {} |",
+            entry.name,
+            entry.file,
+            entry.description.replace('|', "\\|")
+        )
+        .unwrap();
+    }
+    guide::assert_snapshot("README.md", "guides", &guides);
+
+    let mut examples = String::from("| Entry file | Workflow | Needs |\n| --- | --- | --- |\n");
+    let entries = Collection::Examples
+        .entries(&docs.join("examples"))
+        .unwrap();
+    let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(
+        names,
+        EXAMPLES.iter().map(|(name, _)| *name).collect::<Vec<_>>()
+    );
+    for (entry, (_, needs)) in entries.iter().zip(EXAMPLES) {
+        let needs = needs.description();
+        writeln!(
+            examples,
+            "| [{0}]({0}) | {1} | {needs} |",
+            entry.file,
+            entry.description.replace('|', "\\|")
+        )
+        .unwrap();
+    }
+    guide::assert_snapshot("docs/examples/README.md", "examples", &examples);
+}
 
 #[test]
 fn examples() {
     let scratch = Scratch::new();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/examples");
-    let mut names = Vec::new();
     let root = scratch.0.join("examples");
-    fs::create_dir(&root).unwrap();
-    for entry in fs::read_dir(examples).unwrap() {
-        let entry = entry.unwrap();
-        let dest = root.join(entry.file_name());
-        if entry.file_name() == "harness" {
-            copy_tree(&entry.path(), &dest);
-        } else if entry.path().join("task.star").is_file() {
-            copy_tree(&entry.path(), &dest);
-            names.push(format!(
-                "{}/task.star",
-                entry.file_name().into_string().unwrap()
-            ));
-        } else if entry.path().is_file() {
-            fs::copy(entry.path(), dest).unwrap();
-        }
-    }
+    copy_tree(&examples, &root);
+    let entries = Collection::Examples.entries(&root).unwrap();
     let smoke = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/xtask/src/live/smoke");
     copy_tree(&smoke, &root.join("smoke"));
-    names.extend(["smoke/task.star".into(), "team/codex.star".into()]);
-    names.sort();
-    for (example, _) in EXAMPLE_ARGS {
+    let check_entry = |file: &str, args: &[&str]| {
+        let mut command = scratch.pumpkin(&["check", file]);
+        command.current_dir(&root).args(args);
+        let output = command.output().unwrap();
         assert!(
-            names.iter().any(|name| name == example),
-            "{example} is no example"
+            output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
+            "{command:?}: {output:?}"
         );
+    };
+    for entry in entries {
+        let (_, needs) = EXAMPLES
+            .iter()
+            .find(|(name, _)| *name == entry.name)
+            .unwrap();
+        check_entry(&entry.file, needs.args());
     }
-    let steps = names.iter().map(|name| {
-        let args = EXAMPLE_ARGS.iter().find(|(example, _)| example == name);
-        let mut command = scratch.pumpkin(&["check", name]);
-        command.args(args.map_or(&[][..], |(_, args)| args));
-        command.current_dir(&root);
-        Step::from(command)
-    });
-    check(
-        &scratch,
-        steps,
-        false,
-        &[],
-        &expect![[r#"
-            $ pumpkin check agy/task.star --arg model=gemini-4-hydrogen
-            exit status: Some(0)
-            $ pumpkin check assets/task.star
-            exit status: Some(0)
-            $ pumpkin check claude_code/task.star --arg model=model-a
-            exit status: Some(0)
-            $ pumpkin check codex/task.star --arg model=model-a
-            exit status: Some(0)
-            $ pumpkin check companions/task.star
-            exit status: Some(0)
-            $ pumpkin check hello/task.star
-            exit status: Some(0)
-            $ pumpkin check hypergraph/task.star --arg model=model-a
-            exit status: Some(0)
-            $ pumpkin check pi/task.star --arg model=model-a
-            exit status: Some(0)
-            $ pumpkin check qwen_code/task.star --arg model=model-a
-            exit status: Some(0)
-            $ pumpkin check smoke/task.star --arg gpu_model=gpu-a
-            exit status: Some(0)
-            $ pumpkin check team/codex.star --arg model=model-a
-            exit status: Some(0)
-            $ pumpkin check team/task.star
-            exit status: Some(0)
-            $ pumpkin check zcode/task.star --arg model=model-a
-            exit status: Some(0)"#]],
-    );
+    check_entry("smoke/task.star", &["--arg", "gpu_model=gpu-a"]);
 }
 
 #[test]
