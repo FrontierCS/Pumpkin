@@ -182,7 +182,8 @@ pub fn put(
     io::copy(&mut body.by_ref().take(overlap), &mut io::sink()).context(path.display())?;
     io::copy(body, &mut file).context(path.display())?;
     file.rewind().context(path.display())?;
-    let matches = manifest::hash_reader(&file).context(path.display())? == (digest.clone(), size);
+    let (hash, bytes) = stdx::sha256::read(&file).context(path.display())?;
+    let matches = bytes == size && Sha256Digest::from(hash) == *digest;
     let _held = lock(store)?;
     // An operator or a recovery tool may replace the partial. The rename would then admit a file
     // whose bytes the digest check never read.

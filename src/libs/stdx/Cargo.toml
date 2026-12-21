@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 libc.workspace = true
 rustix = { workspace = true, features = ["event", "net", "process", "rand", "time"] }
+sha2.workspace = true
 simple-dns.workspace = true
 tempfile.workspace = true
 

@@ -1333,6 +1333,7 @@ dependencies = [
  "expect-test",
  "libc",
  "rustix",
+ "sha2",
  "simple-dns",
  "tempfile",
 ]

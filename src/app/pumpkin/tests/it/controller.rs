@@ -964,21 +964,8 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 fn file_sha256(path: &Path) -> (String, u64) {
-    use sha2::Digest as _;
-    let mut file = File::open(path).unwrap();
-    let mut sha256 = sha2::Sha256::new();
-    let mut buffer = vec![0; 1 << 16];
-    let mut size_bytes = 0;
-    loop {
-        let read = file.read(&mut buffer).unwrap();
-        if read == 0 {
-            break;
-        }
-        sha256.update(&buffer[..read]);
-        size_bytes += read as u64;
-    }
-    let digest = <[u8; 32]>::from(sha256.finalize());
-    (Sha256Digest::from(digest).hex().to_owned(), size_bytes)
+    let (digest, size) = stdx::sha256::read(File::open(path).unwrap()).unwrap();
+    (Sha256Digest::from(digest).hex().to_owned(), size)
 }
 
 fn walked(dir: &Path, skipped: &[&str]) -> Vec<PathBuf> {

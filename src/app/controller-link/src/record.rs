@@ -131,20 +131,12 @@ impl Revision {
         &self,
         mut open: impl FnMut(&Path) -> Result<Option<R>, String>,
     ) -> Result<bool, String> {
-        let mut buffer = [0; 8192];
         let mut actual = Self::default();
         for file in Mutable::ALL {
             let name = file.name();
-            *actual.digest(file) = if let Some(mut file) = open(Path::new(name))? {
-                let mut hash = Sha256::new();
-                loop {
-                    let n = file.read(&mut buffer).context(name)?;
-                    if n == 0 {
-                        break;
-                    }
-                    hash.update(&buffer[..n]);
-                }
-                Some(Sha256Digest::from(<[u8; 32]>::from(hash.finalize())))
+            *actual.digest(file) = if let Some(file) = open(Path::new(name))? {
+                let (hash, _) = stdx::sha256::read(file).context(name)?;
+                Some(Sha256Digest::from(hash))
             } else {
                 None
             };

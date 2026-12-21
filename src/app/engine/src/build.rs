@@ -470,10 +470,10 @@ impl Inputs {
     }
 
     fn tag(&self) -> Tag {
-        let mut hasher = Hasher(Sha256::new());
+        let mut hasher = stdx::sha256::Writer::new(io::sink());
         write!(hasher, "{self}")
             .unwrap_or_else(|error| unreachable!("a hash takes every byte: {error}"));
-        let digest = Sha256Digest::from(<[u8; 32]>::from(hasher.0.finalize()));
+        let digest = Sha256Digest::from(hasher.finish());
         Tag::from(&digest)
     }
 }
@@ -576,23 +576,7 @@ fn ambiguous(name: &str) -> bool {
 }
 
 fn file_sha256(path: &Path) -> io::Result<[u8; 32]> {
-    let mut hasher = Hasher(Sha256::new());
-    io::copy(&mut File::open(path)?, &mut hasher)?;
-    let Hasher(sha256) = hasher;
-    Ok(sha256.finalize().into())
-}
-
-struct Hasher(Sha256);
-
-impl io::Write for Hasher {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+    stdx::sha256::read(File::open(path)?).map(|(hash, _)| hash)
 }
 
 fn hex(sha256: [u8; 32]) -> String {

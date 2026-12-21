@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, Permissions};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,7 +12,6 @@ use http_client::live::{Body, send};
 use http_client::redirect;
 use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
 use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
-use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -89,10 +88,7 @@ impl AssetCache {
             |error: &dyn std::fmt::Display| format!("fetching `{path}` from {url} failed: {error}");
         let body = self.get(url.as_str(), by).map_err(|error| failed(&error))?;
         let mut written = File::create_new(&to).context(to.display())?;
-        let mut hashed = Hashed {
-            to: &mut written,
-            sha256: Sha256::new(),
-        };
+        let mut hashed = stdx::sha256::Writer::new(&mut written);
         // Read one extra byte to detect oversized responses.
         let fetched = body
             .copy_to(&mut hashed, size.saturating_add(1))
@@ -107,7 +103,7 @@ impl AssetCache {
                 "`{path}` from {url} {held}: give the size of the file that the URL serves"
             ));
         }
-        let found = Sha256Digest::from(<[u8; 32]>::from(hashed.sha256.finalize()));
+        let found = Sha256Digest::from(hashed.finish());
         if found != *sha256 {
             return Err(format!(
                 "`{path}` from {url} has the SHA-256 {found}, not the pinned {sha256}: give the \
@@ -232,23 +228,6 @@ fn remove(root: &Path) -> io::Result<()> {
 fn sync(dir: &Path) -> Result<(), String> {
     let synced = File::open(dir).and_then(|dir| dir.sync_all());
     synced.context(format_args!("syncing {}", dir.display()))
-}
-
-struct Hashed<'f> {
-    to: &'f mut File,
-    sha256: Sha256,
-}
-
-impl Write for Hashed<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = self.to.write(bytes)?;
-        self.sha256.update(&bytes[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.to.flush()
-    }
 }
 
 #[cfg(test)]
