@@ -7,8 +7,6 @@ use std::collections::BTreeSet;
 
 use proc_macro2::{TokenStream, TokenTree};
 
-use crate::markdown;
-
 /// Adds to `literals` the text of each string literal in `tokens` and the groups in them.
 pub fn literals(tokens: TokenStream, literals: &mut BTreeSet<String>) {
     for token in tokens {
@@ -33,13 +31,14 @@ pub fn literals(tokens: TokenStream, literals: &mut BTreeSet<String>) {
 pub fn unclaimed(documents: &[(String, String)], literals: &BTreeSet<String>) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, text) in documents {
-        for (line, content) in markdown::prose_lines(text) {
-            let Some(name) = content
-                .strip_prefix("<!-- snapshot: ")
-                .and_then(|rest| rest.strip_suffix(" -->"))
-            else {
+        let snapshots = match guide::snapshots(text) {
+            Ok(snapshots) => snapshots,
+            Err(error) => {
+                problems.push(format!("{path}: {error}"));
                 continue;
-            };
+            }
+        };
+        for (line, name) in snapshots {
             if !literals.contains(name) {
                 problems.push(format!(
                     "{path}:{line}: no test asserts snapshot `{name}`, as no Rust file spells \

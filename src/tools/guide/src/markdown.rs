@@ -11,6 +11,7 @@ pub enum Kind {
 pub struct Block<'a> {
     pub kind: Kind,
     pub name: &'a str,
+    pub line: usize,
     pub region: Region,
 }
 
@@ -58,16 +59,16 @@ pub fn blocks(text: &str) -> Result<Vec<Block<'_>>, String> {
                     .and_then(|s| s.strip_suffix(" -->"))
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| format!("line {number}: malformed {keyword} marker"))?;
-                if let Some((_, previous, _)) = opening {
+                if let Some((_, previous, _, _)) = opening {
                     return Err(format!(
                         "line {number}: close `{previous}` before opening `{name}`"
                     ));
                 }
-                opening = Some((kind, name, offset));
+                opening = Some((kind, name, offset, number));
                 break;
             }
             if trimmed.starts_with(&format!("<!-- end{keyword}")) {
-                let Some((opened, name, from)) = opening.take() else {
+                let Some((opened, name, from, line)) = opening.take() else {
                     return Err(format!("line {number}: end{keyword} has no opening marker"));
                 };
                 if opened != kind || marker != format!("<!-- end{keyword} -->") {
@@ -85,12 +86,17 @@ pub fn blocks(text: &str) -> Result<Vec<Block<'_>>, String> {
                 {
                     return Err(format!("line {number}: duplicate snapshot `{name}`"));
                 }
-                blocks.push(Block { kind, name, region });
+                blocks.push(Block {
+                    kind,
+                    name,
+                    line,
+                    region,
+                });
                 break;
             }
         }
     }
-    if let Some((_, name, _)) = opening {
+    if let Some((_, name, _, _)) = opening {
         return Err(format!("missing closing marker for `{name}`"));
     }
     Ok(blocks)

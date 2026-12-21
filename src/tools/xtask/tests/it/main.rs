@@ -439,7 +439,7 @@ fn relative_links() {
                  <!-- [Commented](gone.md) --> and [after a comment](gone-after.md).\n\
                  <!--\n[In a comment block](gone.md)\n\n[Still in it](gone.md)\n-->\n\n\
                  \x20   [Indented code](gone.md)\n\n- An item\n\n    [In the item](gone-item.md)\n\n\
-                 <!-- include: src/main.rs -->\n\n[Between markers](gone-between.md)\n\n\
+                 <!-- include: src/main.rs -->\n\n| Link |\n| --- |\n| [Between markers](gone-between.md) |\n\n\
                  <!-- endinclude -->\n\n\
                  [Spaced](my%20file.md), [spaced gone](gone%20file.md), [accented](other.md#caf%C3%A9),\n\
                  [circled](other.md#step--of-two), [pinned](other.md#pinned), [named](other.md#old-name).\n"
@@ -479,8 +479,8 @@ fn relative_links() {
             docs/guide.md:36:18: a link to `#fenced-heading`, but `docs/guide.md` has no heading whose anchor is `fenced-heading`: link a heading by the anchor GitHub derives from its text, or remove the anchor
             docs/guide.md:38:53: a link to `gone-after.md`, but Git tracks no `docs/gone-after.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
             docs/guide.md:49:19: a link to `gone-item.md`, but Git tracks no `docs/gone-item.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
-            docs/guide.md:53:19: a link to `gone-between.md`, but Git tracks no `docs/gone-between.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
-            docs/guide.md:57:39: a link to `gone%20file.md`, but Git tracks no `docs/gone file.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:55:21: a link to `gone-between.md`, but Git tracks no `docs/gone-between.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:59:39: a link to `gone%20file.md`, but Git tracks no `docs/gone file.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
             docs/guide.md:19:13: a link to `../src/`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it
             docs/guide.md:19:42: a link to `../src/main.rs#L1`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it"#]],
     );
@@ -496,7 +496,7 @@ fn snapshot_blocks() {
         )
     };
     let guide = format!(
-        "# Guide\n\n{}\n{}\n````markdown\n{}````\n",
+        "# Guide\n\n{}\n    ```\n\n{}\n````markdown\n{}````\n",
         block("claimed"),
         block("unclaimed"),
         block("shown")
@@ -509,7 +509,7 @@ fn snapshot_blocks() {
         ],
         tidy,
         &expect![[
-            r#"docs/guide.md:12: no test asserts snapshot `unclaimed`, as no Rust file spells "unclaimed": pass that name to `guide::assert_snapshot` in the test whose output the block shows, or remove the block"#
+            r#"docs/guide.md:14: no test asserts snapshot `unclaimed`, as no Rust file spells "unclaimed": pass that name to `guide::assert_snapshot` in the test whose output the block shows, or remove the block"#
         ]],
     );
 }

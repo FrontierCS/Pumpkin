@@ -16,3 +16,10 @@ mod snapshot;
 pub use edit::edit;
 pub use include::refresh_includes;
 pub use snapshot::{assert_containerd_snapshot, assert_snapshot, read_snapshot};
+
+pub fn snapshots(text: &str) -> Result<impl Iterator<Item = (usize, &str)>, String> {
+    Ok(markdown::blocks(text)?
+        .into_iter()
+        .filter(|block| block.kind == markdown::Kind::Snapshot)
+        .map(|block| (block.line, block.name)))
+}
