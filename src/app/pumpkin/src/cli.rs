@@ -1,6 +1,7 @@
+#[macro_use]
+mod help;
 pub mod admin;
 mod flags;
-mod help;
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
@@ -13,7 +14,8 @@ use provider::RunTag;
 use schema::ir::Sha256Digest;
 use task::Entry;
 
-use self::help::{PUMPKIN, Page, Program};
+use self::flags::PROGRAM as PUMPKIN;
+use self::help::{Page, Program};
 use crate::{Reader, guides};
 
 /// What a `pumpkin` or `pumpkin-admin` command line asks for.
@@ -412,7 +414,7 @@ impl Asked {
         let first = args
             .iter()
             .position(|arg| !arg.as_bytes().starts_with(b"-"));
-        let command = first.and_then(|at| program.command(&args[at]));
+        let command = first.and_then(|at| program.top.action(&args[at]));
         let next = first.and_then(|at| args.get(at + 1));
         let action = command
             .zip(next)
@@ -469,40 +471,38 @@ fn named(program: &Program, args: &[OsString], asked: &Asked) -> Result<(), Stri
 /// names, for `-h` or `--help` before `--`, or the version, for `-V` or `--version` before the
 /// command.
 fn printed(program: &Program, args: &[OsString], asked: &Asked) -> Option<Command> {
-    let bare = match (args.len(), asked.command) {
-        (0, _) => Some(program.top),
-        (1, Some(command)) if command.has_actions() => Some(command),
-        _ => None,
-    };
-    if let Some(page) = bare {
-        return Some(Command::Usage(page.render()));
+    if args.is_empty() {
+        return Some(Command::Usage(program.render(&[])));
+    }
+    if args.len() == 1
+        && let Some(page) = asked.command
+        && !page.actions.is_empty()
+    {
+        return Some(Command::Usage(program.render(&[page])));
     }
     let mut options = args.iter().take_while(|arg| *arg != "--");
     if options.any(|arg| arg == "-h" || arg == "--help") {
-        return Some(match asked.action.or(asked.command) {
-            Some(page) => help(page),
-            None => top_help(program),
+        return Some(match (asked.command, asked.action) {
+            (Some(command), Some(action)) => Command::Print(program.render(&[command, action])),
+            (Some(command), None) => Command::Print(program.render(&[command])),
+            (None, _) => top_help(program),
         });
     }
     let before = &args[..asked.first.unwrap_or(args.len())];
     if before.iter().any(|arg| arg == "-V" || arg == "--version") {
         return Some(Command::Print(format!(
             "{} {}\n",
-            program.name,
+            program.top.name,
             runtime::BUILD
         )));
     }
     None
 }
 
-fn help(page: &Page) -> Command {
-    Command::Print(page.render())
-}
-
 fn top_help(program: &Program) -> Command {
-    let text = program.top.render();
+    let text = program.render(&[]);
     match workspace::shipped_docs() {
-        Ok(Some(docs)) if program.shipped_docs => Command::Print(format!(
+        Ok(Some(docs)) => Command::Print(format!(
             "{text}\nThe docs are in this directory:\n  {}\n",
             docs.display()
         )),
@@ -587,8 +587,8 @@ fn help_of(program: &Program, name: Option<String>) -> Result<Command, String> {
     let Some(name) = name else {
         return Ok(top_help(program));
     };
-    if let Some(page) = program.command(OsStr::new(&name)) {
-        return Ok(help(page));
+    if let Some(page) = program.top.action(OsStr::new(&name)) {
+        return Ok(Command::Print(program.render(&[page])));
     }
     let page = (program.config_docs.filter(|_| name == "config")).unwrap_or(program.top.docs);
     Err(format!(

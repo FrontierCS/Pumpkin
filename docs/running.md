@@ -56,6 +56,8 @@ Run `pumpkin check` before `run`: it needs no daemon or network, and prints noth
 
 ## Running
 
+Use `--arg name=value` once per task argument. To follow the run, add `--wait`. To also print [the outcome](record.md#reading-the-outcome) on standard output, give both `--wait` and `--outcome`.
+
 For a local run, `pumpkin run` starts a [driver](glossary.md#driver). Exiting `run` before the run starts also ends the driver. Once `run` prints the run ID, the driver continues on its own and writes its output to `driver.log` in the record. With a controller, `run` prints the ID as soon as it submits the job, and the controller builds the images and runs the workflow.
 
 For a local run to survive logout, `containerd` and the driver must keep running. If logind kills session processes (`KillUserProcesses`), start `run` under `systemd-run --user --scope` with lingering enabled (`loginctl enable-linger`).
@@ -70,7 +72,11 @@ pumpkin ls --runs .pumpkin/runs
 pumpkin view --runs .pumpkin/runs
 ```
 
-These commands only read the record, so closing one does not stop the run. [The page](record.md#the-page) says what `view` shows.
+For `wait` or `cancel`, use a unique prefix of the run ID or its random digits, or a record path containing a slash. Use `wait --outcome` to print the outcome on standard output.
+
+By default, `ls` shows live runs and the newest 5 runs that ended in the last 24 hours. Give one or more ID prefixes to select matching runs of any age, or use `--all` without prefixes to show everything. With `--json`, `runs` contains the selected rows in full, newest first. The default time window still applies, but the row limit does not. `older` lists the IDs outside the window and `unlisted` describes runs Pumpkin could not read.
+
+Closing `wait`, `ls` or `view` does not stop the run. [The page](record.md#the-page) says what `view` shows.
 
 ## Stopping runs and cleaning up
 

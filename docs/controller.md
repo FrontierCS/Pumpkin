@@ -8,6 +8,8 @@ The [AWS](../deploy/aws/README.md) and [containerd](../deploy/containerd/README.
 
 `pumpkin-admin install` brings the controller host to its release: the `pumpkin` user, `pumpkin-admin` itself, `/etc/pumpkin/controller.toml`, the host file, which names the settings that `--settings` gives, the controller's systemd units, and sshd's member-only configuration. It copies the members' keys first, and changes nothing else if that copy fails. It writes a file only where it differs, reloads only what changed, and says each change, so a second run says nothing.
 
+Use `pumpkin-admin check-members <dir>` to check a directory of `<member>.pub` files before installing the keys. It reports the location of each invalid name or key.
+
 The settings name the members' list in `[deployment] members`: an SSM parameter's ARN, or a file's absolute path. Each line of the list, but a blank one, is `<member> <key>`, the key being the line of the member's `~/.config/pumpkin/ssh/key.pub`. A list with any other line, or with a key twice, is refused whole.
 
 ## Checking a deployment
@@ -16,7 +18,7 @@ The settings name the members' list in `[deployment] members`: an SSM parameter'
 
 ## The controller's own commands
 
-`pumpkin-admin install` sets up systemd timers for the recurring commands, so they seldom need running by hand. Before an upgrade, `active --wait` waits for the jobs to end, as [the AWS deployment](../deploy/aws/README.md) says.
+`pumpkin-admin install` sets up systemd timers for the recurring commands, so they seldom need running by hand. On EC2, `idle` powers off the controller after 30 minutes of inactivity. Before an upgrade, `active --wait` waits for the jobs to end, as [the AWS deployment](../deploy/aws/README.md) says.
 
 ## Policies
 
