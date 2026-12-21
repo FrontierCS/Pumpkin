@@ -84,7 +84,7 @@ A role's permission to call a [job function](#job-function), save or lock its [o
 
 ### Hard end
 
-The latest time any sandbox of a [run](#run) may exist, counted from its start ([sandbox lifetimes](providers.md#how-long-a-sandbox-can-last)).
+The deadline for stopping a [run](#run)'s remote sandboxes, counted from its start ([sandbox lifetimes](providers.md#how-long-a-sandbox-can-last)).
 
 ### Harness
 
