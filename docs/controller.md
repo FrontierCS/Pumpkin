@@ -10,7 +10,7 @@ The settings name the members' list in `[deployment] members`: an SSM parameter'
 
 ## Checking a deployment
 
-`pumpkin-admin check` reads the settings, what they name, and the controller's instance, and asks IAM's policy simulator about the policies of the `controller`, `timer`, `sandbox` and `modal-pull` principals. It can't see what only a running controller shows, and it says so. It says each problem on a line of its own, with the resource, what is wrong and what to fix, and nothing when there is none.
+`pumpkin-admin check` reads the deployment settings and inspects the resources they name. It asks IAM to simulate the policies of the [roles](#policies) it finds for the controller, the EC2 timer, sandbox instances and Modal image imports. It reports each problem and how to fix it. It also reports any public IPv4 address it couldn't check and any policy statements it couldn't simulate. If it has nothing to report, it prints nothing.
 
 ## The controller's own commands
 
@@ -20,12 +20,19 @@ The settings name the members' list in `[deployment] members`: an SSM parameter'
 
 `pumpkin-admin policy` prints a principal's policy as IAM's JSON: each statement that this build's calls need as that principal, and nothing else. Each value that only a deployment knows is a placeholder that Terraform's `templatefile` fills, `${name}` with a string and `${jsonencode(name)}` with a list.
 
-- `controller`: the controller's role, which its jobs' providers use.
-- `timer`: the role of the EC2 timer, which terminates instances.
-- `sandbox`: the EC2 provider's instances' role, which pulls their images.
-- `modal-pull`: the role that Modal assumes to import the roles' images.
-- `client`: what a machine whose configuration names `[controllers.<name>.<kind>]` needs.
-- `check`: what `pumpkin-admin check` needs to read the deployment.
+<!-- snapshot: policy-principals -->
+
+<!-- prettier-ignore -->
+| Principal | Who needs the policy |
+| --- | --- |
+| `controller` | The controller and the providers its jobs use. |
+| `timer` | The EC2 timer that terminates sandbox instances. |
+| `sandbox` | EC2 sandbox instances that pull their images. |
+| `modal-pull` | The role Modal assumes to import sandbox images. |
+| `client` | A machine configured with `[controllers.<name>.aws]`. |
+| `check` | `pumpkin-admin check` when it reads the deployment. |
+
+<!-- endsnapshot -->
 
 <!-- snapshot: policy-placeholders -->
 
