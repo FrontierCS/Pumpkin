@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read, Write};
 use std::path::Path;
 
 use schema::ir::Sha256Digest;
@@ -55,31 +54,6 @@ pub fn sha256(bytes: &[u8]) -> Sha256Digest {
 
 pub fn file_sha256(path: &Path) -> Result<(Sha256Digest, u64), String> {
     let file = File::open(path).context(path.display())?;
-    read_sha256(file).context(path.display())
-}
-
-/// The SHA-256 of what `file` reads to its end, and how many bytes that is.
-pub fn hash_reader(file: impl Read) -> io::Result<(Sha256Digest, u64)> {
-    read_sha256(file)
-}
-
-fn read_sha256(mut file: impl Read) -> io::Result<(Sha256Digest, u64)> {
-    let mut hasher = Hasher(Sha256::new());
-    let copied = io::copy(&mut file, &mut hasher)?;
-    let Hasher(sha256) = hasher;
-    let digest = Sha256Digest::from(<[u8; 32]>::from(sha256.finalize()));
-    Ok((digest, copied))
-}
-
-struct Hasher(Sha256);
-
-impl Write for Hasher {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+    let (hash, size) = stdx::sha256::read(file).context(path.display())?;
+    Ok((Sha256Digest::from(hash), size))
 }

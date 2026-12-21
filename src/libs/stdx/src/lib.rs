@@ -9,6 +9,7 @@ pub mod env;
 pub mod net;
 pub mod process;
 pub mod reactor;
+pub mod sha256;
 pub mod signal;
 pub mod slots;
 pub mod terminal;
