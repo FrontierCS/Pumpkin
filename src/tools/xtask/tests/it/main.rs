@@ -245,6 +245,38 @@ fn unreachable() {
 }
 
 #[test]
+fn runtime_filesystem_access() {
+    use Standing::Tracked;
+    let direct = "fn read() { std::fs::read(\"payload\"); }\n";
+    check(
+        &[
+            ("src/app/runtime/src/body.rs", direct.to_owned(), Tracked),
+            (
+                "src/app/runtime/src/lease.rs",
+                "use std::{fs as disk, io};\n".to_owned(),
+                Tracked,
+            ),
+            ("src/app/runtime/src/record.rs", direct.to_owned(), Tracked),
+            (
+                "src/app/runtime/src/record/log.rs",
+                direct.to_owned(),
+                Tracked,
+            ),
+            ("src/app/runtime/tests/it.rs", direct.to_owned(), Tracked),
+            (
+                "src/app/runtime/src/lib.rs",
+                "const S: &str = \"std::fs::read\";\n".to_owned(),
+                Tracked,
+            ),
+        ],
+        tidy,
+        &expect![[r#"
+            src/app/runtime/src/body.rs:1:18: direct filesystem access in the driver: add a typed operation to `runtime::record`
+            src/app/runtime/src/lease.rs:1:11: direct filesystem access in the driver: add a typed operation to `runtime::record`"#]],
+    );
+}
+
+#[test]
 fn restricted_visibility() {
     use Standing::Tracked;
     let code = "pub(crate) fn a() {}\npub(super) struct B;\nstruct C {\n    pub(self) c: u8,\n}\n\
