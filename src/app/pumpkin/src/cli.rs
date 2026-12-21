@@ -14,7 +14,7 @@ use schema::ir::Sha256Digest;
 use task::Entry;
 
 use self::help::{PUMPKIN, Page, Program};
-use crate::Reader;
+use crate::{Reader, guides};
 
 /// What a `pumpkin` or `pumpkin-admin` command line asks for.
 pub enum Command {
@@ -36,6 +36,7 @@ pub enum Command {
     Active { wait: bool },
     CheckMembers(PathBuf),
     Serve(Member),
+    Guide(guides::Request),
     Print(String),
     Usage(String),
 }
@@ -62,6 +63,7 @@ impl Command {
             | Self::Active { .. }
             | Self::CheckMembers(_)
             | Self::Serve(_)
+            | Self::Guide(_)
             | Self::Print(_)
             | Self::Usage(_) => None,
         }
@@ -500,7 +502,7 @@ fn help(page: &Page) -> Command {
 fn top_help(program: &Program) -> Command {
     let text = program.top.render();
     match workspace::shipped_docs() {
-        Some(docs) if program.shipped_docs => Command::Print(format!(
+        Ok(Some(docs)) if program.shipped_docs => Command::Print(format!(
             "{text}\nThe docs are in this directory:\n  {}\n",
             docs.display()
         )),
@@ -545,6 +547,8 @@ fn command_of(command: flags::PumpkinCmd) -> Result<Command, String> {
             reader: one_of("<reader>", &Reader::ALL, Reader::word, Some(driver.reader))?,
             run: driver.command,
         }),
+        Cmd::Docs(flags) => Command::Guide(guides::Request::docs(flags.topic, flags.path)),
+        Cmd::Examples(flags) => Command::Guide(guides::Request::examples(flags.name, flags.path)),
         Cmd::Help(topic) => help_of(&PUMPKIN, topic.command)?,
     })
 }

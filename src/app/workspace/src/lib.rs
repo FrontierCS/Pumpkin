@@ -21,20 +21,54 @@ pub fn exe(expected: &str) -> Result<PathBuf, String> {
     exe.map_err(|error| format!("this `pumpkin`'s executable can't be found ({error}): {expected}"))
 }
 
-/// The docs that ship with this `pumpkin`: its release's, or its checkout's in a development
-/// build.
-pub fn shipped_docs() -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
-    let root = exe
+pub fn shipped_docs() -> Result<Option<PathBuf>, String> {
+    docs_dir()
+}
+
+fn docs_dir() -> Result<Option<PathBuf>, String> {
+    let exe = env::current_exe().context("locating the installed documentation")?;
+    let Some(root) = exe
         .parent()
-        .filter(|bin| bin.file_name() == Some("bin".as_ref()))?
-        .parent()?;
-    let docs = match root.file_name() == Some(DIR.as_ref()) {
-        true => root.parent()?.join("docs"),
-        false if root.join("commit").is_file() => root.join("docs"),
-        false => return None,
+        .filter(|bin| bin.file_name() == Some("bin".as_ref()))
+        .and_then(Path::parent)
+    else {
+        return Ok(None);
     };
-    docs.is_dir().then_some(docs)
+    let docs = if root.file_name() == Some(DIR.as_ref()) {
+        let Some(checkout) = root.parent() else {
+            return Ok(None);
+        };
+        let docs = checkout.join("docs");
+        if !docs.try_exists().context(docs.display())? {
+            return Ok(None);
+        }
+        docs
+    } else if root.join("commit").is_file() {
+        root.join("docs")
+    } else {
+        return Ok(None);
+    };
+    directory(&docs).map(Some)
+}
+
+fn directory(path: &Path) -> Result<PathBuf, String> {
+    let meta = fs::symlink_metadata(path).context(path.display())?;
+    if !meta.is_dir() {
+        return Err(format!("{}: expected a directory", path.display()));
+    }
+    path.canonicalize().context(path.display())
+}
+
+fn regular(dir: &Path, path: &Path) -> Result<PathBuf, String> {
+    let file = path.canonicalize().context(path.display())?;
+    if !file.starts_with(dir) || !file.is_file() {
+        return Err(format!(
+            "{}: expected a regular file under {}",
+            path.display(),
+            dir.display()
+        ));
+    }
+    Ok(file)
 }
 
 /// Where `page` of the docs, and the section that it may name after `#`, is: in the docs that ship
@@ -44,9 +78,13 @@ pub fn docs(page: &str) -> String {
         Some((file, section)) => (file, Some(section)),
         None => (page, None),
     };
-    let path = match shipped_docs() {
-        Some(docs) => docs.join(file).display().to_string(),
-        None => format!("docs/{file}"),
+    let path = match docs_dir() {
+        Ok(Some(dir)) => match regular(&dir, &dir.join(file)) {
+            Ok(file) => file.display().to_string(),
+            Err(error) => return format!("documentation unavailable ({error})"),
+        },
+        Ok(None) => format!("docs/{file}"),
+        Err(error) => return format!("documentation unavailable ({error})"),
     };
     match section {
         Some(section) => format!("{path} (#{section})"),

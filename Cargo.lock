@@ -1020,6 +1020,7 @@ dependencies = [
  "jiff",
  "lang",
  "libc",
+ "markdown",
  "members",
  "mimalloc",
  "miniz_oxide",

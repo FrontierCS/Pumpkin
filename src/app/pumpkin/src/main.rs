@@ -15,6 +15,7 @@ use workspace::Workspace;
 
 mod cli;
 mod driver;
+mod guides;
 mod keydir;
 mod run;
 
@@ -67,6 +68,7 @@ fn main() -> Exit {
         Ok(cli::Command::CheckMembers(dir)) => keydir::check(&dir),
         Ok(cli::Command::Idle) => aws_host::idle(),
         Ok(cli::Command::Serve(member)) => controller_host::serve(&member),
+        Ok(cli::Command::Guide(request)) => request.render().and_then(|text| printed(&text)),
         Ok(cli::Command::Print(text)) => printed(&text),
         Ok(cli::Command::Usage(usage)) => {
             show(&Text::escaped(&usage));

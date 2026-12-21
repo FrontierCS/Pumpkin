@@ -43,14 +43,16 @@ fn pumpkin_help() {
             Usage: pumpkin <command>
 
             Commands:
-              check   Check tasks without building or running them
-              fmt     Format `.star` files, going on past one that fails
-              run     Build a task and start a run of it
-              wait    Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
-              ls      List runs and their states
-              cancel  Stop a run and remove what it left; ending `cancel` doesn't end the stop
-              view    Serve the runs to this machine's browser until a signal stops it
-              help    Print the help of a command
+              check     Check tasks without building or running them
+              fmt       Format `.star` files, going on past one that fails
+              run       Build a task and start a run of it
+              wait      Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
+              ls        List runs and their states
+              cancel    Stop a run and remove what it left; ending `cancel` doesn't end the stop
+              view      Serve the runs to this machine's browser until a signal stops it
+              docs      List guides or read a guide or section
+              examples  List examples or read an entry file
+              help      Print the help of a command
 
             Options:
               -V, --version  Print version
@@ -75,6 +77,11 @@ fn pumpkin_help_names_the_docs_that_ship() {
     fs::write(release.join("commit"), "").unwrap();
     let docs = release.join("docs");
     fs::create_dir(&docs).unwrap();
+    fs::write(
+        docs.join("configuration.md"),
+        "# Configuration\n\nSettings.\n",
+    )
+    .unwrap();
     let output = (scratch
         .program(release.join("bin/pumpkin"), &["help"])
         .output())
@@ -91,6 +98,7 @@ fn pumpkin_help_names_the_docs_that_ship() {
     let checkout = scratch.0.join("checkout");
     fs::create_dir_all(checkout.join(".pumpkin/bin")).unwrap();
     fs::create_dir(checkout.join("docs")).unwrap();
+    fs::write(checkout.join("docs/configuration.md"), "").unwrap();
     fs::hard_link(PUMPKIN, checkout.join(".pumpkin/bin/pumpkin")).unwrap();
     let output = (scratch.program(checkout.join(".pumpkin/bin/pumpkin"), &["help", "config"]))
         .output()
@@ -101,6 +109,66 @@ fn pumpkin_help_names_the_docs_that_ship() {
         checkout.join("docs/configuration.md").display()
     );
     assert!(refused.contains(&page), "{refused}");
+}
+
+#[test]
+fn bundled_guides_and_examples() {
+    use std::path::Path;
+
+    let scratch = Scratch::new();
+    let release = scratch.0.join("a release");
+    let bin = super::install(&scratch, "a release/bin");
+    fs::write(release.join("commit"), "").unwrap();
+    let docs = release.join("docs");
+    super::copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs"),
+        &docs,
+    );
+    let read = |args: &[&str]| {
+        let output = scratch.program(&bin, args).output().unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{args:?}: {output:?}"
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let file = |path: &str| fs::read_to_string(docs.join(path)).unwrap();
+    let path = |relative: &str| format!("{}\n", docs.join(relative).display());
+    assert!(read(&["docs"]).contains("Define roles, grants"));
+    assert_eq!(read(&["docs", "--path"]), format!("{}\n", docs.display()));
+    assert_eq!(read(&["docs", "workflows"]), file("workflows.md"));
+    assert_eq!(
+        read(&["docs", "--path", "workflows#roles"]),
+        path("workflows.md")
+    );
+    let roles = read(&["docs", "workflows#roles"]);
+    assert!(roles.starts_with("## Roles\n") && !roles.contains("## Grants"));
+    assert!(read(&["examples"]).contains("team/codex"));
+    assert_eq!(read(&["examples", "--path"]), path("examples"));
+    for (name, entry) in [
+        ("hello", "hello/task.star"),
+        ("team/codex", "team/codex.star"),
+        ("containerd.toml", "containerd.toml"),
+    ] {
+        let relative = format!("examples/{entry}");
+        assert_eq!(read(&["examples", name]), file(&relative));
+        assert_eq!(read(&["examples", name, "--path"]), path(&relative));
+    }
+    let error = |args: &[&str]| {
+        let output = scratch.program(&bin, args).output().unwrap();
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(error(&["docs", "workflows#missing"]).contains("#missing"));
+    assert!(error(&["examples", "../workflows"]).contains("invalid name"));
+    std::os::unix::fs::symlink(release.join("commit"), docs.join("outside.md")).unwrap();
+    assert!(error(&["docs", "--path", "outside"]).contains("expected a regular file"));
+    fs::rename(&docs, release.join("missing")).unwrap();
+    assert!(error(&["docs", "--path"]).contains(&docs.display().to_string()));
+    assert!(read(&["check", "--help"]).contains("documentation unavailable"));
 }
 
 #[test]
