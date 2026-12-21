@@ -23,7 +23,7 @@ use provider::{
     Create, Created, ImageRef, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef, Sweep,
     Undeleted, UnixTime,
 };
-use schema::ir::{Command, GpuModel, Image, JsonPointer, Name};
+use schema::ir::{Command, Image, JsonPointer, Name};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
     Launch, PUMPKIN_BYTES, RelativePath, command_env, command_stderr, command_stdout, pumpkin_dir,
@@ -168,7 +168,6 @@ struct Made<'p> {
     id: SandboxId,
     which: Which,
     deleted: bool,
-    gpus: Option<Vec<GpuModel>>,
 }
 
 struct Hosting<'p> {
@@ -484,7 +483,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             id: id.clone(),
             which,
             deleted: false,
-            gpus: None,
         };
         let recorded = self.write_sandbox(&made, None);
         // Listed before the write's failure is looked at, as `unstarted` finds it there.
@@ -537,31 +535,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             at: clock.now(),
         }]);
         Ok((id, registrations))
-    }
-
-    fn saw(&self, which: Which, id: &SandboxId, gpus: &[GpuModel]) -> Result<(), String> {
-        let on = self.on(which);
-        let mut inventory = stdx::unpoisoned(self.inventory.lock());
-        let made = (inventory.created.iter_mut()).filter(|made| made.on == on && made.id == *id);
-        let made: Vec<Made<'_>> = made
-            .map(|made| {
-                made.gpus = Some(gpus.to_vec());
-                made.clone()
-            })
-            .collect();
-        // Written once the lock is let go, so that no other thread waits on the record's writes.
-        drop(inventory);
-        let saw = log::Entry::Gpus(which.name(), gpus.to_vec());
-        // The loop's inbox outlives every thread that starts a sandbox.
-        let _ = self.logged.send(Input::Logged(saw));
-        let failures: Vec<String> = (made.iter())
-            .filter_map(|made| self.write_sandbox(made, None).err())
-            .collect();
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("; "))
-        }
     }
 
     // A list leaves a sandbox out only once it is deleted, or has ended and been freed
@@ -631,15 +604,9 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         made: &Made<'_>,
         deleted: Option<Result<(), &str>>,
     ) -> Result<(), String> {
-        let Made {
-            on,
-            id,
-            which,
-            gpus,
-            ..
-        } = made;
+        let Made { on, id, which, .. } = made;
         let dir = self.record.join(which.record_dir(self.workflow()));
-        record::write_sandbox(&dir, on, id, gpus.as_deref(), deleted)
+        record::write_sandbox(&dir, on, id, deleted)
     }
 
     // Writes how `deleted` went for each of `ids` into its record, if this run created it. Returns
