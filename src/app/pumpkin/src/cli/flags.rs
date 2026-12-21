@@ -60,6 +60,14 @@ xflags::xflags! {
             optional --controller name: OsString
             optional --port port: u16
         }
+        cmd docs {
+            optional topic: String
+            optional --path
+        }
+        cmd examples {
+            optional name: String
+            optional --path
+        }
         cmd help {
             optional command: String
         }
@@ -104,6 +112,8 @@ pub enum PumpkinCmd {
     Ls(Ls),
     Cancel(Cancel),
     View(View),
+    Docs(Docs),
+    Examples(Examples),
     Help(Help),
     Reap(Reap),
     Controller(Controller),
@@ -174,6 +184,20 @@ pub struct View {
     pub config: Option<OsString>,
     pub controller: Option<OsString>,
     pub port: Option<u16>,
+}
+
+#[derive(Debug)]
+pub struct Docs {
+    pub topic: Option<String>,
+
+    pub path: bool,
+}
+
+#[derive(Debug)]
+pub struct Examples {
+    pub name: Option<String>,
+
+    pub path: bool,
 }
 
 #[derive(Debug)]

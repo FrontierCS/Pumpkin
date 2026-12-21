@@ -133,14 +133,16 @@ fn usage() {
             Usage: pumpkin <command>
 
             Commands:
-              check   Check tasks without building or running them
-              fmt     Format `.star` files, going on past one that fails
-              run     Build a task and start a run of it
-              wait    Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
-              ls      List runs and their states
-              cancel  Stop a run and remove what it left; ending `cancel` doesn't end the stop
-              view    Serve the runs to this machine's browser until a signal stops it
-              help    Print the help of a command
+              check     Check tasks without building or running them
+              fmt       Format `.star` files, going on past one that fails
+              run       Build a task and start a run of it
+              wait      Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
+              ls        List runs and their states
+              cancel    Stop a run and remove what it left; ending `cancel` doesn't end the stop
+              view      Serve the runs to this machine's browser until a signal stops it
+              docs      List guides or read a guide or section
+              examples  List examples or read an entry file
+              help      Print the help of a command
 
             Options:
               -V, --version  Print version
@@ -154,7 +156,7 @@ fn usage() {
               docs/running.md
             $ pumpkin bogus
             exit status: Some(2)
-            pumpkin: `bogus` is no command: name one of `check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `help`, `reap`, `controller`
+            pumpkin: `bogus` is no command: name one of `check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `docs`, `examples`, `help`, `reap`, `controller`
             pumpkin: to read how to use it: pumpkin help
             $ pumpkin --bogus run
             exit status: Some(2)
@@ -257,7 +259,7 @@ fn usage() {
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin help bogus
             exit status: Some(2)
-            pumpkin: there is no help for `bogus`: name a command (`check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `help`, `reap`, `controller`), or read the docs at docs/running.md
+            pumpkin: there is no help for `bogus`: name a command (`check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `docs`, `examples`, `help`, `reap`, `controller`), or read the docs at docs/running.md
             pumpkin: to read how to use it: pumpkin help help
             $ pumpkin help controller
             does what `pumpkin controller --help` does: true

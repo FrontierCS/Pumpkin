@@ -60,6 +60,8 @@ pub static PUMPKIN: Program = Program {
         &LS,
         &CANCEL,
         &VIEW,
+        &DOCS,
+        &EXAMPLES,
         &HELP,
         &REAP,
         &CONTROLLER,
@@ -96,14 +98,16 @@ Run workflows of agents in sandboxes
 Usage: pumpkin <command>
 
 Commands:
-  check   Check tasks without building or running them
-  fmt     Format `.star` files, going on past one that fails
-  run     Build a task and start a run of it
-  wait    Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
-  ls      List runs and their states
-  cancel  Stop a run and remove what it left; ending `cancel` doesn't end the stop
-  view    Serve the runs to this machine's browser until a signal stops it
-  help    Print the help of a command
+  check     Check tasks without building or running them
+  fmt       Format `.star` files, going on past one that fails
+  run       Build a task and start a run of it
+  wait      Wait for a run's end: its milestones on stderr, then its summary and how to rerun it
+  ls        List runs and their states
+  cancel    Stop a run and remove what it left; ending `cancel` doesn't end the stop
+  view      Serve the runs to this machine's browser until a signal stops it
+  docs      List guides or read a guide or section
+  examples  List examples or read an entry file
+  help      Print the help of a command
 
 Options:
   -V, --version  Print version
@@ -264,6 +268,42 @@ Options:
   -h, --help               Print help
 ",
     docs: "record.md#the-page",
+    actions: &[],
+};
+
+static DOCS: Page = Page {
+    name: "docs",
+    text: "\
+List guides or print a guide or section as Markdown
+
+Usage: pumpkin docs [topic] [--path]
+
+Arguments:
+  [topic]  A guide or section, such as workflows or workflows#roles
+
+Options:
+  --path      Print the absolute path to the guide or, without a topic, the docs directory
+  -h, --help  Print help
+",
+    docs: "running.md#guides-and-examples",
+    actions: &[],
+};
+
+static EXAMPLES: Page = Page {
+    name: "examples",
+    text: "\
+List examples or print an example's entry file
+
+Usage: pumpkin examples [name] [--path]
+
+Arguments:
+  [name]  An example such as hello or team/codex, or the local configuration containerd.toml
+
+Options:
+  --path      Print the absolute path to the file or, without a name, the examples directory
+  -h, --help  Print help
+",
+    docs: "running.md#guides-and-examples",
     actions: &[],
 };
 

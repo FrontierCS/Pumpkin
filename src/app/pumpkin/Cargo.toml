@@ -21,6 +21,7 @@ embedded.workspace = true
 engine.workspace = true
 install.workspace = true
 lang.workspace = true
+markdown.workspace = true
 members.workspace = true
 modal.workspace = true
 placement.workspace = true

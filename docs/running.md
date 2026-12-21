@@ -4,6 +4,24 @@ Install Pumpkin, check a task, start a run and follow or stop it.
 
 A [task repository](glossary.md#task-repository) is a Git repository of tasks that pins one Pumpkin release in its `.pumpkinversion` file. Its [launcher](glossary.md#launcher), `./pumpkin`, runs that release. In this guide, `pumpkin` stands for `./pumpkin`, or for `.pumpkin/bin/pumpkin` in a Pumpkin checkout built with `cargo xtask build`. Run `pumpkin --help` for the commands.
 
+## Guides and examples
+
+Use `./pumpkin docs` and `./pumpkin examples` to list the guides and examples for the pinned release. Read a guide, one of its sections or an example's source by name:
+
+```sh
+./pumpkin docs workflows
+./pumpkin docs workflows#roles
+./pumpkin examples hello
+```
+
+A section includes its subheadings. Use the part after `#` in a link to the guide. Add `--path` to print the absolute path of the containing file. With no name, `--path` prints the directory. The examples directory also holds the [local configuration](examples/containerd.toml).
+
+```sh
+./pumpkin docs --path
+./pumpkin examples --path hello
+./pumpkin examples --path containerd.toml
+```
+
 ## Installing
 
 To install or upgrade Pumpkin in a task repository, choose a tag from the [published releases](https://github.com/FrontierCS/Pumpkin/releases). The new launcher checks its release in a temporary directory, so a failed step leaves the existing launcher and pin in place. Replace `<tag>` below with that tag and run the commands from the repository root on Linux x86-64:
