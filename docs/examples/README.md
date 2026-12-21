@@ -22,13 +22,13 @@ These tasks show Pumpkin's features. Start with Hello, which the README's [Start
 
 <!-- endsnapshot -->
 
-Run the commands from a directory that holds these examples in `docs/examples/`: a Pumpkin checkout, or a task repository with a copy of them from the release's [install](../running.md#installing). There, `./pumpkin` is the launcher that the Start or [Installing](../running.md#installing) downloads. Each command names its [configuration](../running.md#the-machines-configuration) with `--config`, so that it never [acts on a controller](../running.md#following-and-listing-runs) that your default configuration names. The [example containerd configuration](containerd.toml) runs tasks on local containerd and BuildKit.
+Run these commands beside the [launcher](../running.md#installing). Use `./pumpkin examples` to list the examples and `./pumpkin examples --path` to find their directory. Each command names a [configuration](../running.md#the-machines-configuration) explicitly so it won't use a controller from your default configuration.
 
 ```sh
-./pumpkin run docs/examples/team/task.star --config docs/examples/containerd.toml --wait
+./pumpkin run "$(./pumpkin examples --path team)" --config "$(./pumpkin examples --path containerd.toml)" --wait
 ```
 
-For a task that uses a model, copy `docs/examples/containerd.toml` to `~/.config/pumpkin/examples.toml` and add an [upstream](../models.md#upstreams-and-prices) that serves the model, with the [keys](../configuration.md#keys) that it takes:
+For a task that uses a model, copy the file named by `./pumpkin examples --path containerd.toml` to `~/.config/pumpkin/examples.toml` and add an [upstream](../models.md#upstreams-and-prices) that serves the model, with the [keys](../configuration.md#keys) that it takes:
 
 ```toml
 [upstreams.gateway]
@@ -43,7 +43,7 @@ upstream_name = "provider/model-a"
 Then name the model with `--arg model`. For Codex, give a Responses API model that supports Codex's native tools:
 
 ```sh
-./pumpkin run docs/examples/codex/task.star --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait
+./pumpkin run "$(./pumpkin examples --path codex)" --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait
 ```
 
 Model spending is uncapped unless you set a budget. For example, `--arg budget_microusd=500000` gives each agent of a task that loads [budget.star](budget.star) a $0.50 [model budget](../models.md#a-budget), which needs the model priced in the configuration.

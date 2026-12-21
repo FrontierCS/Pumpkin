@@ -4,7 +4,7 @@ Inspect a run's files, outcome, model exchanges and costs.
 
 Every run has a record: a directory that the run's driver writes as the run goes. No sandbox can alter it. `pumpkin wait`, `pumpkin ls`, and the page that `pumpkin view` serves read only the record, so they agree about a run wherever it ran.
 
-A local run's record is `.pumpkin/runs/<id>/`, unless `--runs` names another directory. A controller run's copy, which [its member makes](providers.md#following-controller-runs), is `.pumpkin/runs/<name>/<id>/`, where `<name>` is the controller's name. `pumpkin wait` and `pumpkin run --wait` print the record's path when the run ends. As in [running workflows](running.md), `pumpkin` stands for the launcher or a checkout's `.pumpkin/bin/pumpkin`.
+A local run's record is `.pumpkin/runs/<id>/`, unless `--runs` names another directory. A controller run's copy, which [its member makes](providers.md#following-controller-runs), is `.pumpkin/runs/<name>/<id>/`, where `<name>` is the controller's name. `pumpkin wait` and `pumpkin run --wait` print the record's path when the run ends. As in [running workflows](running.md), `pumpkin` stands for `./pumpkin`.
 
 ## What a record holds
 
@@ -52,10 +52,10 @@ A finished `outcome.json` has `state: "finished"`. Its `agents` array lists ever
 
 The `verdict` records the final call. If its `kind` is `returned`, the result holds the values in the order the final body returned them. If it is `no_result`, `failure` records a timeout or an error and its reason. A run that did not finish records `state: "failed"` with a reason, or `state: "interrupted"` with the signal.
 
-After the README's [Hello run](../README.md#start), set `run_id` to the ID it printed, and show the verdict from the Pumpkin checkout:
+After the README's [Hello run](../README.md#start), replace `<run-id>` with the ID it printed. From the same directory, show the verdict:
 
 ```sh
-./pumpkin wait --runs .pumpkin/runs --outcome "${run_id:?set run_id to the Hello run ID}" | jq '.verdict'
+./pumpkin wait --runs .pumpkin/runs --outcome '<run-id>' | jq '.verdict'
 ```
 
 <!-- snapshot: hello-outcome -->
