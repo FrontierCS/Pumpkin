@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use crate::markdown::{Link, SHIPPED, UNSHIPPED, external, links, resolved};
+use markdown::{Link, external, links, resolved};
+
+use crate::repo::{SHIPPED, UNSHIPPED};
 
 const DEPLOY: &str = "deploy";
 

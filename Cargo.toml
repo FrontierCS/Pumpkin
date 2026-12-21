@@ -29,6 +29,7 @@ http-client = { path = "src/libs/http-client" }
 install = { path = "src/app/install" }
 jobs = { path = "src/app/jobs" }
 lang = { path = "src/app/lang" }
+markdown = { path = "src/libs/markdown" }
 members = { path = "src/app/members" }
 modal = { path = "src/providers/modal" }
 placement = { path = "src/app/placement" }

@@ -1,0 +1,11 @@
+[package]
+name = "markdown"
+description = "Finds links and sections in Pumpkin's Markdown guides."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[lints]
+workspace = true

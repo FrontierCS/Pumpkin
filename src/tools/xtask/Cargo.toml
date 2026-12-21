@@ -10,6 +10,7 @@ test = false
 [dependencies]
 guide.workspace = true
 install.workspace = true
+markdown.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 stdx.workspace = true

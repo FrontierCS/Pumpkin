@@ -5,10 +5,10 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use markdown::{Anchors, Link, anchors, decoded, external, links, resolved};
+
 use super::SOURCES;
-use super::anchors::{Anchors, anchors};
 use crate::Result;
-use crate::markdown::{Link, decoded, external, links, resolved};
 use crate::repo::Repo;
 use crate::tidy::links::in_text;
 

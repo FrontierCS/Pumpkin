@@ -6,9 +6,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-pub const SHIPPED: [&str; 2] = ["README.md", "docs"];
-
-pub const UNSHIPPED: [&str; 1] = ["docs/dev"];
+mod anchors;
+pub use anchors::{Anchors, anchors, section};
 
 /// A link's target as the document writes it.
 pub struct Link<'a> {
@@ -143,13 +142,13 @@ pub fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// `line` without its indentation and blockquote markers, or its trailing whitespace.
-pub fn unquoted(line: &str) -> &str {
+fn unquoted(line: &str) -> &str {
     line.trim_start_matches(|c: char| c == '>' || c.is_whitespace())
         .trim_end()
 }
 
 /// Whether `line`, without its indentation, starts a list item.
-pub fn item(line: &str) -> bool {
+fn item(line: &str) -> bool {
     let after_number = line.trim_start_matches(|c: char| c.is_ascii_digit());
     let rest = if after_number.len() < line.len() {
         after_number.strip_prefix(['.', ')'])
@@ -212,7 +211,7 @@ fn definition(line: &str) -> Option<&str> {
 
 /// The byte ranges of `line`'s code spans, backticks included: a run of backticks to the next
 /// run of as many.
-pub fn code_spans(line: &str) -> Vec<Range<usize>> {
+fn code_spans(line: &str) -> Vec<Range<usize>> {
     let run = |at: usize| line.len() - line[at..].trim_start_matches('`').len() - at;
     let mut spans = Vec::new();
     let mut at = 0;
@@ -320,7 +319,7 @@ fn comments(line: &str, spans: &[Range<usize>], open: &mut Option<bool>) -> Vec<
 
 /// The lines of `text` outside its front matter and fenced code blocks, each with its number
 /// from 1.
-pub fn prose_lines(text: &str) -> Vec<(usize, &str)> {
+fn prose_lines(text: &str) -> Vec<(usize, &str)> {
     let lines: Vec<&str> = text.lines().collect();
     // GitHub shows front matter, between two `---` lines at the top, as a table.
     let front = (lines.first() == Some(&"---"))

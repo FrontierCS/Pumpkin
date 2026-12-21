@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use crate::Result;
 use crate::repo::Repo;
 use crate::tidy::listed as files_of;
-use crate::{Result, markdown};
 
 const GUIDE: &str = "docs/dev/architecture.md";
 
