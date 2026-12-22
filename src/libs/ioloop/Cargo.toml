@@ -1,0 +1,17 @@
+[package]
+name = "ioloop"
+description = "Performs a program's I/O on one thread, on this machine or a simulated one."
+edition.workspace = true
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+rustix = { workspace = true, features = ["event", "net", "process", "time"] }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

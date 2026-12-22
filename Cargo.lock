@@ -668,6 +668,13 @@ name = "install"
 version = "0.0.0"
 
 [[package]]
+name = "ioloop"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

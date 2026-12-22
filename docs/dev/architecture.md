@@ -29,6 +29,7 @@ Each crate lives under `src/`, in the directory of its kind: `src/libs/` holds t
 | --- | --- | --- |
 | `aws` | `src/libs/aws` | Runs AWS's command line for the calls that Pumpkin declares. |
 | `http-client` | `src/libs/http-client` | Makes HTTP/1.1 requests on a connection that its caller owns. |
+| `ioloop` | `src/libs/ioloop` | Performs a program's I/O on one thread, on this machine or a simulated one. |
 | `markdown` | `src/libs/markdown` | Finds links and sections in Pumpkin's Markdown guides. |
 | `recipe` | `src/libs/recipe` | Checks that a Dockerfile's instructions name only pinned images and sources. |
 | `stdx` | `src/libs/stdx` | Extends the standard library for every Pumpkin crate. |
