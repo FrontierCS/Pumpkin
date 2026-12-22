@@ -29,7 +29,8 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
     let star = report.record(star::files(repo));
     let mut nextest = report.record(tools::fetched(tools::NEXTEST));
 
-    let mut runs = Runs::default();
+    let mut runs = Runs::new()
+        .map_err(|error| format!("making the loop that follows the checks failed: {error}"))?;
     if let Some(tf) = &terraform {
         Check::TerraformFmt(tf).start(&mut runs, tf.fmt());
     }

@@ -156,6 +156,11 @@ impl Deadline {
         }
     }
 
+    /// The time that it is at, unless it is never reached.
+    pub fn instant(self) -> Option<Instant> {
+        self.0
+    }
+
     /// The time left, which is never zero: `None` once the deadline has passed, and
     /// [`Duration::MAX`] if it is never reached.
     pub fn remaining(self) -> Option<Duration> {

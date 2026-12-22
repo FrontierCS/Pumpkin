@@ -103,6 +103,10 @@ A provider's sweep touches only sandboxes with the run's tag, so runs sharing a 
 
 The crates that `pumpkin` calls take values rather than flags, so none depends on `xflags` or on `pumpkin`. No host's crate depends on `controller-host`, so what both use is in `host`. `install`, `members` and `retention` do no I/O, so their tests pin each rule on values. `view` and `ls` read records only through the runtime's readers, so they agree on a run, and `ls`, `wait`, and `view` share `progress`, so they describe a run alike. Only tests depend on `test-support`.
 
+### I/O
+
+Code that is generic over `ioloop::Io` does no I/O by itself, so a simulated machine can decide the order, the time and the failures that it sees. The interface says when a child has exited. Starting, killing and reaping one stay outside it, because none waits for the child. `stdx::process` runs commands on it, but starts real processes, so code that runs one needs a stand-in for that on a simulated machine.
+
 ### Security model
 
 Whatever a sandbox runs is untrusted. A sandbox reaches the host only through its sessions, so the session is the boundary. Containerd sandboxes have only loopback, and EC2 sandboxes reach only the gateway's address and port. Modal containers reach each other, and a [Modal companion](../providers.md#the-modal-provider) resolves public names. Ops go to the core and model requests to the closed route. Agents never reach the final call's target.

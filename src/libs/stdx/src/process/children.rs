@@ -7,8 +7,15 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
 use super::command::name;
-use super::{FIRST_PAUSE, MAX_PAUSE, failure};
+use super::failure;
 use crate::Deadline;
+
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+
+// The longest pause between checks that a command has ended. A command that starts a process of
+// its own takes milliseconds at least, so ending up to 10 ms after it is noise beside it, and the
+// checks wake this thread at most 100 times a second.
+const MAX_PAUSE: Duration = Duration::from_millis(10);
 
 /// Start a child without a deadline. The caller is responsible for waiting for it.
 pub fn spawn(

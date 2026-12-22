@@ -26,6 +26,7 @@ gateway = { path = "src/app/gateway" }
 guide = { path = "src/tools/guide" }
 host = { path = "src/app/host" }
 http-client = { path = "src/libs/http-client" }
+ioloop = { path = "src/libs/ioloop" }
 install = { path = "src/app/install" }
 jobs = { path = "src/app/jobs" }
 lang = { path = "src/app/lang" }

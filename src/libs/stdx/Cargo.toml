@@ -4,6 +4,7 @@ description = "Extends the standard library for every Pumpkin crate."
 edition.workspace = true
 
 [dependencies]
+ioloop.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["event", "net", "process", "rand", "time"] }
 sha2.workspace = true

@@ -6,6 +6,7 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::ErrorKind::{PermissionDenied, Unsupported};
 use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
@@ -13,14 +14,15 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
-use std::process::{Child, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use expect_test::{Expect, expect};
+use ioloop::{Machine, Uring};
 use rustix::net::sockopt;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use stdx::Deadline;
-use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
+use stdx::process::{Bound, Echo, Environment, Failure, Run, Runs, Stream, Tag};
 use stdx::terminal::{Relay, Text};
 
 /// How long a stand-in that hangs first runs before its bound, which [`check`] doubles until the
@@ -39,6 +41,30 @@ fn unix_deadlines_outside_the_clock_range() {
         Deadline::at_unix(Duration::MAX).remaining(),
         Some(Duration::MAX)
     );
+}
+
+type Way = fn(&mut Command, Run<'_>) -> Result<Output, Failure>;
+
+/// The ways to run a command to its end, which a test holds to the same expectation.
+const WAYS: [Way; 2] = [stdx::process::run, |command, how| match Uring::new() {
+    // A container's seccomp profile or a sysctl may refuse it, which is no fault of the code.
+    Err(error) if matches!(error.kind(), PermissionDenied | Unsupported) => {
+        stdx::process::run(command, how)
+    }
+    made => only(made.unwrap(), command, how),
+}];
+
+/// Runs `command` as the only one of a set.
+fn only(
+    io: impl Machine<Tag = Tag>,
+    command: &mut Command,
+    how: Run<'_>,
+) -> Result<Output, Failure> {
+    let mut runs = Runs::on(io);
+    runs.start((), command, how);
+    let ((), ran) = runs.next().unwrap();
+    assert!(runs.next().is_none());
+    ran
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +98,22 @@ fn scratch() -> tempfile::TempDir {
 /// command with `exec`: a shell killed while it waits for a child can reap that process before
 /// this one does. A process still running once the run has ended is ended by SIGTERM.
 fn check(script: &str, caller: Caller<'_>, expect: &Expect) {
+    for way in WAYS {
+        checked(
+            |script, dir, how| way(&mut shell(script, dir), how),
+            script,
+            caller,
+            expect,
+        );
+    }
+}
+
+fn checked(
+    run: impl Fn(&str, &Path, Run<'_>) -> Result<Output, Failure>,
+    script: &str,
+    caller: Caller<'_>,
+    expect: &Expect,
+) {
     // Adopted, a process the script left can be waited for.
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
     let dir = scratch();
@@ -112,10 +154,10 @@ fn check(script: &str, caller: Caller<'_>, expect: &Expect) {
     ));
 }
 
-fn run(script: &str, dir: &Path, how: Run<'_>) -> Result<Output, Failure> {
+fn shell(script: &str, dir: &Path) -> Command {
     let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
     command.args(["-c", script]).current_dir(dir);
-    stdx::process::run(&mut command, how)
+    command
 }
 
 fn ended(ran: &Result<Output, Failure>) -> String {
@@ -202,11 +244,7 @@ fn captures() {
 #[test]
 fn a_completion_starts_work_while_another_child_waits() {
     let dir = scratch();
-    let shell = |script: &str| {
-        let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
-        command.args(["-c", script]).current_dir(dir.path());
-        command
-    };
+    let shell = |script: &str| shell(script, dir.path());
     // Both write more than a pipe holds. The first can finish only after the successor runs.
     let mut first = shell(
         "head --bytes=200000 /dev/zero; touch first; while test ! -e successor; do sleep 0.01; done; cat",
@@ -218,7 +256,7 @@ fn a_completion_starts_work_while_another_child_waits() {
     let how = Run::new(LONG_BOUND, Echo::Silent);
     let brief =
         Run::new(Bound::Within(Duration::from_millis(10)), Echo::Silent).stderr(Stream::Inherited);
-    let mut runs = stdx::process::Runs::default();
+    let mut runs = Runs::new().unwrap();
     runs.start("first", &mut first, how.input(b"hello"));
     runs.start("absent", &mut absent, how);
     runs.start("hanging", &mut shell("exec sleep 60"), brief);
@@ -260,17 +298,16 @@ fn a_child_that_exited_after_its_bound_times_out_when_next_polled() {
     let mut healthy = stdx::process::command("true", Environment::Only(&["PATH"]));
     let brief = Run::new(Bound::Within(Duration::from_millis(10)), Echo::Silent);
     let how = Run::new(LONG_BOUND, Echo::Silent);
-    let mut runs = stdx::process::Runs::default();
+    let mut runs = Runs::new().unwrap();
     runs.start("late", &mut late, brief);
     runs.start("healthy", &mut healthy, how);
 
     // Leave the late child's exit waiting for the set to observe and reap.
-    let output = run(
+    let mut wait = shell(
         "while test ! -s pid; do sleep 0.01; done; cat pid",
         dir.path(),
-        how,
-    )
-    .unwrap();
+    );
+    let output = stdx::process::run(&mut wait, how).unwrap();
     let pid = stdx::process::printed(output).unwrap().parse().unwrap();
     let pid = Pid::from_raw(pid).unwrap();
     rustix::process::waitid(
@@ -301,7 +338,7 @@ fn dropping_the_set_reaps_a_running_child() {
     ready
         .current_dir(dir.path())
         .args(["-c", "while test ! -s pid; do sleep 0.01; done"]);
-    let mut runs = stdx::process::Runs::default();
+    let mut runs = Runs::new().unwrap();
     let how = Run::new(LONG_BOUND, Echo::Silent);
     runs.start("waiting", &mut waiting, how);
     runs.start("ready", &mut ready, how);
@@ -317,6 +354,38 @@ fn dropping_the_set_reaps_a_running_child() {
     ));
 }
 
+// The command stops this process, as Ctrl-Z does, and ends before another lets this one go on, once
+// the bound has passed.
+#[test]
+fn ends_while_this_process_is_stopped() {
+    let mut limit = Duration::from_millis(100);
+    loop {
+        let dir = scratch();
+        let wake = format!(
+            "while test ! -e stopping; do sleep 0.01; done; sleep {}; kill -CONT $PPID",
+            limit.as_secs_f64()
+        );
+        let mut waking = stdx::process::spawn_group(
+            &mut shell(&wake, dir.path()),
+            Stdio::null(),
+            Stdio::null(),
+            Stdio::null(),
+        )
+        .unwrap();
+        let stop = "touch stopping; kill -STOP $PPID; echo answer; touch stopped";
+        let how = Run::new(Bound::Within(limit), Echo::Silent);
+        let ran = stdx::process::run(&mut shell(stop, dir.path()), how);
+        fs::write(dir.path().join("stopping"), "").unwrap();
+        waking.wait().unwrap();
+        if dir.path().join("stopped").exists() {
+            assert_eq!(ran.unwrap().stdout, b"answer\n");
+            break;
+        }
+        // Killed before it got that far.
+        limit = limit.saturating_mul(2);
+    }
+}
+
 /// Set for a process of [`leaves_the_group_it_led`] that is the command it runs.
 const LEAVES: &str = "PUMPKIN_TEST_LEAVES";
 
@@ -329,24 +398,26 @@ fn leaves_the_group_it_led() {
         fs::write("left", "").unwrap();
         std::thread::sleep(Duration::from_secs(60));
     }
-    let dir = scratch();
-    let mut limit = Duration::from_millis(100);
-    loop {
-        let itself = env::current_exe().unwrap();
-        let mut command = stdx::process::command(itself, Environment::Only(&["PATH"]));
-        command
-            .args(["--exact", "leaves_the_group_it_led"])
-            .env(LEAVES, "1")
-            .current_dir(dir.path());
-        let started = std::time::Instant::now();
-        let how = Run::new(Bound::Within(limit), Echo::Silent);
-        let ran = stdx::process::run(&mut command, how);
-        assert!(matches!(ran, Err(Failure::Unended { started: true, .. })));
-        assert!(started.elapsed() < limit + Duration::from_secs(2));
-        if dir.path().join("left").exists() {
-            break;
+    for way in WAYS {
+        let dir = scratch();
+        let mut limit = Duration::from_millis(100);
+        loop {
+            let itself = env::current_exe().unwrap();
+            let mut command = stdx::process::command(itself, Environment::Only(&["PATH"]));
+            command
+                .args(["--exact", "leaves_the_group_it_led"])
+                .env(LEAVES, "1")
+                .current_dir(dir.path());
+            let started = std::time::Instant::now();
+            let how = Run::new(Bound::Within(limit), Echo::Silent);
+            let ran = way(&mut command, how);
+            assert!(matches!(ran, Err(Failure::Unended { started: true, .. })));
+            assert!(started.elapsed() < limit + Duration::from_secs(2));
+            if dir.path().join("left").exists() {
+                break;
+            }
+            limit = limit.saturating_mul(2);
         }
-        limit = limit.saturating_mul(2);
     }
 }
 
@@ -413,12 +484,12 @@ fn unended_by() {
 #[test]
 fn unended_fed() {
     let input = vec![b'x'; 1 << 20];
-    let how = Run::new(Bound::Within(Duration::from_millis(500)), Echo::Silent).input(&input);
+    let how = Run::new(Bound::Within(Duration::from_millis(100)), Echo::Silent).input(&input);
     check(
         "exec 3<&0; sleep 5 <&3 >/dev/null 2>&1 3<&- & exit 0",
         Caller::Runs(how),
         &expect![[r#"
-            `sh` didn't end within 0.5 s, so it was killed: expected it to end by then
+            `sh` didn't end within 0.1 s, so it was killed: expected it to end by then
             the processes it started: []"#]],
     );
 }

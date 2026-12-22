@@ -1,18 +1,21 @@
 //! Commands run to their ends within the bounds that their callers state, each killed at its
 //! bound, or once a captured stream passes what a run holds: with what it started, where it has a
-//! process group of its own.
+//! process group of its own. A command outlives this process if this one dies.
 //!
-//! [`run`] waits for one command. [`Runs`] watches several at once on the calling thread and hands
-//! back each as it ends, so that the caller can start what depends on it while the rest run on.
+//! [`run`] waits for one command. [`Runs`](super::Runs) runs several at once on one thread and
+//! hands back each as it ends, so that the caller can start what depends on it while the rest run
+//! on.
 
-use std::collections::VecDeque;
 use std::io;
 use std::os::unix::process::CommandExt as _;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use rustix::process::{Pid, Signal};
+
+use super::children::signal_group;
 use super::command::{name, shown};
-use super::watch::{Group, Waited, Watched, wait_one};
+use super::runs::one;
 use super::{Failure, failure};
 use crate::Deadline;
 use crate::terminal::{self, Text};
@@ -52,9 +55,9 @@ pub enum Echo {
 pub enum Stream {
     /// Into the [`Output`] that the run gives, up to 128 MiB, past which the command is killed.
     Captured,
-    /// To this process's own.
+    /// To this process's own, and not into the [`Output`].
     Inherited,
-    /// To `/dev/null`.
+    /// To `/dev/null`, and not into the [`Output`].
     Discarded,
 }
 
@@ -125,119 +128,87 @@ impl<'a> Run<'a> {
 /// Runs `command` to its end as `how` says, and gives its output if it exits with 0.
 ///
 /// The command is killed at its bound, or once a captured stream passes 128 MiB, with what it
-/// started where [`Stream`] says; a stream not captured is empty in the output. A command whose
-/// bound leaves it no time neither starts nor echoes, and one outlives this process if it dies.
+/// started where [`Stream`] says. One that ended while this process was stopped, as by Ctrl-Z, has
+/// ended in time. One whose bound leaves it no time neither starts nor echoes.
 ///
 /// # Panics
 ///
 /// Panics if `how`'s bound is never reached, as one past what the clock can hold is.
 pub fn run(command: &mut Command, how: Run<'_>) -> Result<Output, Failure> {
-    let mut running = [start(command, how, how.input.unwrap_or_default())?];
-    let (_, waited) = wait_one(&mut running);
-    let [(report, child)] = running;
-    report.finish(child, waited)
+    let Some(((), ran)) = one(command, how)?.next() else {
+        unreachable!("the set gives how the command it was given ended")
+    };
+    ran
 }
 
-/// Concurrent bounded commands, each identified by its caller's tag.
-///
-/// Call [`next`](Iterator::next) to drain pipes, check deadlines and receive a completion.
-/// A command times out unless the set observes its exit and closed pipes by its deadline, even
-/// if it exited between calls. Dropping the set kills and reaps its unfinished commands under
-/// the rules for [`Stream`].
-pub struct Runs<T> {
-    active: Vec<(Completion<T>, Watched<Vec<u8>>)>,
-    unstarted: VecDeque<(T, Failure)>,
+/// Whose process group a run's child is in, which says what its end kills.
+#[derive(Clone, Copy)]
+pub enum Group {
+    /// One that the child leads, killed whole.
+    Own,
+    /// This process's, in which the child alone is killed, and only at the bound.
+    Callers,
 }
 
-impl<T> Default for Runs<T> {
-    fn default() -> Self {
-        Self {
-            active: Vec::new(),
-            unstarted: VecDeque::new(),
-        }
+impl Group {
+    /// Kills what the group says of `child`'s, which is unreaped.
+    pub fn kill(self, child: &mut Child) -> io::Result<()> {
+        // Its group is killed while the child, unreaped, leads it, so its ID names no other.
+        let group = match self {
+            Self::Own => signal_group(Pid::from_child(child), Signal::KILL),
+            Self::Callers => Ok(()),
+        };
+        // Even one that leads a group of its own may have left it.
+        child.kill().and(group)
     }
 }
 
-impl<T> Runs<T> {
-    /// Starts a command and returns while it runs. [`next`](Iterator::next) reports start failures.
-    /// The set owns the input until the child has taken it.
-    ///
-    /// # Panics
-    ///
-    /// Panics for the same invalid bound as [`run`].
-    pub fn start(&mut self, tag: T, command: &mut Command, how: Run<'_>) {
-        match start(command, how, how.input.unwrap_or_default().to_owned()) {
-            Ok((report, child)) => self.active.push((Completion { tag, report }, child)),
-            Err(error) => self.unstarted.push_back((tag, error)),
-        }
-    }
+/// A command that runs, and what its caller asked of it.
+pub struct Started<'a> {
+    pub report: Report,
+    pub child: Child,
+    pub group: Group,
+    pub by: Deadline,
+    pub input: &'a [u8],
 }
 
-impl<T> Iterator for Runs<T> {
-    type Item = (T, Result<Output, Failure>);
-
-    /// Waits for any command to finish while servicing the pipes and deadlines of all of them.
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some((tag, error)) = self.unstarted.pop_front() {
-            return Some((tag, Err(error)));
-        }
-        if self.active.is_empty() {
-            return None;
-        }
-        let (done, waited) = wait_one(&mut self.active);
-        let (Completion { tag, report }, child) = self.active.swap_remove(done);
-        let in_time = waited.map(|waited| match child.by.remaining() {
-            Some(_) => waited,
-            None => Waited::Bound,
-        });
-        Some((tag, report.finish(child, in_time)))
-    }
-}
-
-struct Completion<T> {
-    tag: T,
-    report: Report,
-}
-
-struct Report {
+/// Says how a command ended.
+pub struct Report {
     name: String,
     bound: Bound,
     stderr: Stream,
 }
 
 impl Report {
-    fn finish(
-        self,
-        child: Watched<impl AsRef<[u8]>>,
-        waited: io::Result<Waited>,
-    ) -> Result<Output, Failure> {
-        let Self {
-            name,
-            bound,
-            stderr,
-        } = self;
-        match child.finish(waited) {
-            Ok(Some(output)) if output.status.success() => Ok(output),
-            Ok(Some(output)) => Err(Failure::Exited {
-                name,
-                output,
-                stderr,
-            }),
-            Ok(None) => Err(Failure::Unended {
-                name,
-                bound,
-                started: true,
-            }),
-            Err(error) => Err(Failure::Unwatched { name, error }),
+    pub fn exited(self, output: Output) -> Result<Output, Failure> {
+        if output.status.success() {
+            return Ok(output);
+        }
+        Err(Failure::Exited {
+            name: self.name,
+            output,
+            stderr: self.stderr,
+        })
+    }
+
+    pub fn unended(self) -> Failure {
+        Failure::Unended {
+            name: self.name,
+            bound: self.bound,
+            started: true,
+        }
+    }
+
+    pub fn unwatched(self, error: io::Error) -> Failure {
+        Failure::Unwatched {
+            name: self.name,
+            error,
         }
     }
 }
 
-fn start<I: AsRef<[u8]>>(
-    command: &mut Command,
-    how: Run<'_>,
-    feed: I,
-) -> Result<(Report, Watched<I>), Failure> {
+/// Starts `command` as `how` says, which whoever calls this then follows to its end.
+pub fn start<'a>(command: &mut Command, how: Run<'a>) -> Result<Started<'a>, Failure> {
     let Run {
         bound,
         echo,
@@ -247,7 +218,7 @@ fn start<I: AsRef<[u8]>>(
         foreground,
         name: named,
     } = how;
-    let name = named.map_or_else(|| name(command), str::to_owned);
+    let name = shown_as(command, named);
     let unstarted = |name| Failure::Unended {
         name,
         bound,
@@ -294,17 +265,28 @@ fn start<I: AsRef<[u8]>>(
         Ok(child) => child,
         Err(error) => return Err(failure::unstarted(command, name, error)),
     };
-    match Watched::new(child, group, by, feed) {
-        Ok(child) => Ok((
-            Report {
-                name,
-                bound,
-                stderr,
-            },
-            child,
-        )),
-        Err(error) => Err(Failure::Unwatched { name, error }),
-    }
+    let report = Report {
+        name,
+        bound,
+        stderr,
+    };
+    Ok(Started {
+        report,
+        child,
+        group,
+        by,
+        input: input.unwrap_or_default(),
+    })
+}
+
+/// What a failure of `command` calls it.
+fn shown_as(command: &Command, named: Option<&str>) -> String {
+    named.map_or_else(|| name(command), str::to_owned)
+}
+
+/// The failure of a run whose command didn't start, for `error`.
+pub fn unstarted(command: &Command, how: Run<'_>, error: io::Error) -> Failure {
+    failure::unstarted(command, shown_as(command, how.name), error)
 }
 
 fn echoed(command: &Command) -> io::Result<()> {

@@ -1350,6 +1350,7 @@ name = "stdx"
 version = "0.0.0"
 dependencies = [
  "expect-test",
+ "ioloop",
  "libc",
  "rustix",
  "sha2",
