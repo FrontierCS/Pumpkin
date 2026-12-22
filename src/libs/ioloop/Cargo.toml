@@ -8,6 +8,7 @@ doctest = false
 test = false
 
 [dependencies]
+io-uring.workspace = true
 rustix = { workspace = true, features = ["event", "net", "process", "time"] }
 
 [dev-dependencies]

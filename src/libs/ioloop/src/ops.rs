@@ -17,6 +17,15 @@ use crate::Done;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Op(u64);
 
+/// The number that names `op` to a kernel, which [`numbered`] takes back.
+pub fn number(op: Op) -> u64 {
+    op.0
+}
+
+pub fn numbered(number: u64) -> Op {
+    Op(number)
+}
+
 /// Something open, which its clones and the operations that use it share.
 #[derive(Debug)]
 pub struct Handle<F>(Rc<Open<F>>);
@@ -207,6 +216,12 @@ impl<T, F, H> Ops<T, F, H> {
             unreachable!("{op:?} is performed after it completed")
         };
         pending
+    }
+
+    /// Each operation that the implementation performs, which is every one but the timeouts.
+    pub fn performed(&self) -> impl Iterator<Item = (Op, &Pending<T, F, H>)> {
+        let pending = self.pending.iter().map(|(op, pending)| (*op, pending));
+        pending.filter(|(_, pending)| !matches!(pending.action, Action::Timeout { .. }))
     }
 
     /// Completes `op`, which is pending, for the next turn to hand back.

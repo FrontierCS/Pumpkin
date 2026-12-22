@@ -6,7 +6,8 @@
     reason = "a test helper fails the test that calls it"
 )]
 
-use std::io::{ErrorKind, Read as _};
+use std::io::ErrorKind::{self, PermissionDenied, Unsupported};
+use std::io::Read as _;
 use std::net::{SocketAddr, TcpListener};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -14,7 +15,7 @@ use std::process::Command;
 use std::time::Duration;
 use std::{io, thread};
 
-use ioloop::{Done, Epoll, Io, Machine};
+use ioloop::{Done, Epoll, Io, Machine, Uring};
 use rustix::process::{Pid, WaitId, WaitIdOptions};
 
 const MILLISECOND: Duration = Duration::from_millis(1);
@@ -51,12 +52,28 @@ macro_rules! machine {
 }
 
 machine!(Epoll<u32>);
+machine!(Uring<u32>);
+
+/// Runs `test`, unless this machine refuses `io_uring`, as a container's seccomp profile or a
+/// sysctl may.
+#[expect(clippy::print_stderr, reason = "a skipped test says why")]
+fn on_uring(test: fn()) {
+    match Uring::<u32>::new() {
+        Err(error) if matches!(error.kind(), PermissionDenied | Unsupported) => {
+            eprintln!("skipped, as this machine refuses io_uring: {error}");
+        }
+        _ => test(),
+    }
+}
 
 /// Runs each test on each implementation.
 macro_rules! each {
     ($($name:ident,)*) => {
         mod epoll {
             $(#[test] fn $name() { super::$name::<super::Epoll<u32>>(); })*
+        }
+        mod uring {
+            $(#[test] fn $name() { super::on_uring(super::$name::<super::Uring<u32>>); })*
         }
     };
 }
@@ -519,6 +536,11 @@ fn epoll_sees_a_pipe_close() {
     sees_a_pipe_close::<Epoll<u32>>();
 }
 
+#[test]
+fn uring_sees_a_pipe_close() {
+    on_uring(sees_a_pipe_close::<Uring<u32>>);
+}
+
 /// Checks that a dropped loop has no read left in the kernel, which would write to memory that is
 /// free by then. Such a read would also hold its descriptor open.
 fn leaves_no_read_behind<I: Machine<Tag = u32>>() {
@@ -539,6 +561,11 @@ fn leaves_no_read_behind<I: Machine<Tag = u32>>() {
 #[test]
 fn epoll_leaves_no_read_behind() {
     leaves_no_read_behind::<Epoll<u32>>();
+}
+
+#[test]
+fn uring_leaves_no_read_behind() {
+    on_uring(leaves_no_read_behind::<Uring<u32>>);
 }
 
 #[test]
@@ -579,4 +606,9 @@ fn sees_an_exit<I: Machine<Tag = u32>>() {
 #[test]
 fn epoll_sees_an_exit() {
     sees_an_exit::<Epoll<u32>>();
+}
+
+#[test]
+fn uring_sees_an_exit() {
+    on_uring(sees_an_exit::<Uring<u32>>);
 }

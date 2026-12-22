@@ -15,9 +15,11 @@ use rustix::process::Pid;
 mod backend;
 mod epoll;
 mod ops;
+mod uring;
 
 pub use epoll::Epoll;
 pub use ops::{Fd, Handle, Op};
+pub use uring::Uring;
 
 /// Performs operations and hands back how each completed.
 ///
