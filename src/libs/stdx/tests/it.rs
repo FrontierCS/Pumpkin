@@ -317,6 +317,39 @@ fn dropping_the_set_reaps_a_running_child() {
     ));
 }
 
+/// Set for a process of [`leaves_the_group_it_led`] that is the command it runs.
+const LEAVES: &str = "PUMPKIN_TEST_LEAVES";
+
+#[test]
+fn leaves_the_group_it_led() {
+    if env::var_os(LEAVES).is_some() {
+        let parent = rustix::process::getppid().unwrap();
+        let group = rustix::process::getpgid(Some(parent)).unwrap();
+        rustix::process::setpgid(None, Some(group)).unwrap();
+        fs::write("left", "").unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    let dir = scratch();
+    let mut limit = Duration::from_millis(100);
+    loop {
+        let itself = env::current_exe().unwrap();
+        let mut command = stdx::process::command(itself, Environment::Only(&["PATH"]));
+        command
+            .args(["--exact", "leaves_the_group_it_led"])
+            .env(LEAVES, "1")
+            .current_dir(dir.path());
+        let started = std::time::Instant::now();
+        let how = Run::new(Bound::Within(limit), Echo::Silent);
+        let ran = stdx::process::run(&mut command, how);
+        assert!(matches!(ran, Err(Failure::Unended { started: true, .. })));
+        assert!(started.elapsed() < limit + Duration::from_secs(2));
+        if dir.path().join("left").exists() {
+            break;
+        }
+        limit = limit.saturating_mul(2);
+    }
+}
+
 #[test]
 fn leaves() {
     check(

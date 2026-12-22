@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
-use rustix::process::{Pid, WaitId, WaitIdOptions};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
-use super::children::kill;
+use super::children::signal_group;
 use super::{FIRST_PAUSE, MAX_PAUSE};
 use crate::Deadline;
 
@@ -40,17 +40,22 @@ pub enum Group {
 }
 
 impl Group {
+    /// Kills what the group says of `child`'s, which is unreaped.
+    fn kill(self, child: &mut Child) -> io::Result<()> {
+        // Its group is killed while the child, unreaped, leads it, so its ID names no other.
+        let group = match self {
+            Self::Own => signal_group(Pid::from_child(child), Signal::KILL),
+            Self::Callers => Ok(()),
+        };
+        // Even one that leads a group of its own may have left it.
+        child.kill().and(group)
+    }
+
     fn reap(self, child: &mut Child, exited: bool) -> io::Result<ExitStatus> {
-        match self {
-            // Its group is killed while the child, unreaped, leads it, so its ID names no other.
-            Self::Own => kill(child),
-            Self::Callers => {
-                if !exited {
-                    child.kill()?;
-                }
-                child.wait()
-            }
+        if !exited || matches!(self, Self::Own) {
+            self.kill(child)?;
         }
+        child.wait()
     }
 }
 
