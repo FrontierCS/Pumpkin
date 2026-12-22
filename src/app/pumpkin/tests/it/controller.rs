@@ -380,9 +380,12 @@ fn started_job(scratch: &Scratch) -> ([(String, String); 2], String, String) {
 }
 
 fn found_at(dir: &Path) {
+    let file = dir.join("found");
+    if file.exists() {
+        return;
+    }
     fs::create_dir_all(dir).unwrap();
     let found = json!({ "instance": INSTANCE, "address": "255.255.255.255" });
-    let file = dir.join("found");
     fs::write(&file, found.to_string()).unwrap();
     fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap();
 }
