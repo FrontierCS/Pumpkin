@@ -208,13 +208,7 @@ fn snapshots(package: &str, filter: Option<&str>, containerd: bool) -> Result<()
 
 fn tests_pumpkin(output: Output) -> Result<PathBuf> {
     let artifacts = built_executables(&printed(output)?)?;
-    let mut named = artifacts.iter().filter(|built| {
-        built["target"]["name"] == "pumpkin" && built["target"]["kind"][0] == "bin"
-    });
-    match named.find_map(|built| built["executable"].as_str()) {
-        Some(pumpkin) => Ok(pumpkin.into()),
-        None => Err("cargo reported no pumpkin executable for the tests: expected one".into()),
-    }
+    built_binary(&artifacts, "pumpkin")
 }
 
 fn release_binary(package: &str, target: &str) -> Result<PathBuf> {
@@ -223,18 +217,13 @@ fn release_binary(package: &str, target: &str) -> Result<PathBuf> {
     if target == install::TARGET_TRIPLE {
         tools::musl_build(&mut build)?;
     }
-    built_binary(build, package)
+    built_binary(&executables(build)?, package)
 }
 
-fn debug_binary(package: &str) -> Result<PathBuf> {
-    built_binary(cargo(&["build", "--locked", "--package", package]), package)
-}
-
-fn built_binary(build: Command, package: &str) -> Result<PathBuf> {
-    let artifacts = executables(build)?;
+fn built_binary(artifacts: &[serde_json::Value], package: &str) -> Result<PathBuf> {
     let mut named = artifacts
         .iter()
-        .filter(|built| built["target"]["name"] == package);
+        .filter(|built| built["target"]["name"] == package && built["target"]["kind"][0] == "bin");
     match named.find_map(|built| built["executable"].as_str()) {
         Some(path) => Ok(path.into()),
         None => Err(format!(
