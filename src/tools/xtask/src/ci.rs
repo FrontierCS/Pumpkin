@@ -18,13 +18,6 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
     let mut report = Report::new(full);
     report.record(doc_examples::check(repo));
 
-    let prettier = report.record(fmt::prettier(repo, true)).flatten();
-    let cheap = [
-        (Check::Rustfmt, report.record(fmt::rustfmt(true))),
-        (Check::Prettier, prettier),
-        (Check::TypeScript, report.record(typescript(repo))),
-        (Check::PageTests, report.record(page_tests(repo))),
-    ];
     let terraform = full.then(|| report.record(Terraform::prepare())).flatten();
     let star = report.record(star::files(repo));
     let mut nextest = report.record(tools::fetched(tools::NEXTEST));
@@ -34,18 +27,18 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
         Check::TerraformFmt(tf).start(&mut runs, tf.fmt());
     }
     Check::Embed.start(&mut runs, embed(full));
-    Check::Clippy.start(&mut runs, clippy());
     let mut waiting = if full { 2 } else { 1 };
-    for (check, command) in cheap {
-        if let Some(command) = command {
-            check.start(&mut runs, command);
-        }
-    }
+    repository_checks(repo, &mut report, &mut runs);
 
     while let Some(((check, command), result)) = runs.next().or_else(|| {
         Check::Lint.start(&mut runs, lint(&nextest.take()?));
         runs.next()
     }) {
+        // Clippy reads the same embedded files as the test build. Checking the old files makes
+        // Cargo check their dependants again on the next run.
+        if matches!(check, Check::Embed) {
+            Check::Clippy.start(&mut runs, clippy());
+        }
         let Some(output) = report.completed(&check, &command, result) else {
             continue;
         };
@@ -85,6 +78,20 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
     report.finish()?;
     eprintln!("CI passed in {:.1}s", started.elapsed().as_secs_f64());
     Ok(())
+}
+
+fn repository_checks(repo: &Repo<'_>, report: &mut Report, runs: &mut Runs<(Check<'_>, String)>) {
+    let prettier = report.record(fmt::prettier(repo, true)).flatten();
+    for (check, command) in [
+        (Check::Rustfmt, report.record(fmt::rustfmt(true))),
+        (Check::Prettier, prettier),
+        (Check::TypeScript, report.record(typescript(repo))),
+        (Check::PageTests, report.record(page_tests(repo))),
+    ] {
+        if let Some(command) = command {
+            check.start(runs, command);
+        }
+    }
 }
 
 fn nextest(program: &Path, selection: &[&str]) -> Command {

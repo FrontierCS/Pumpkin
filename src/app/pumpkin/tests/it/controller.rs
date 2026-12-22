@@ -287,7 +287,7 @@ fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
 
 fn connected_client(scratch: &Scratch) -> [(String, String); 2] {
     let client = set_up_client(scratch);
-    connect(scratch, &client);
+    found_at(&scratch.0.join(SHARED));
     served(scratch);
     client
 }
@@ -379,17 +379,6 @@ fn started_job(scratch: &Scratch) -> ([(String, String); 2], String, String) {
     (client, id, ran)
 }
 
-fn connect(scratch: &Scratch, client: &[(String, String); 2]) {
-    let dir = scratch.0.join(SHARED);
-    if dir.join("found").exists() {
-        return;
-    }
-    let first = on_client(scratch, client, &["ls"]).output().unwrap();
-    assert!(!first.status.success(), "{first:?}");
-    fs::remove_file(dir.join("failed")).unwrap();
-    found_at(&dir);
-}
-
 fn found_at(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     let found = json!({ "instance": INSTANCE, "address": "255.255.255.255" });
@@ -399,7 +388,7 @@ fn found_at(dir: &Path) {
 }
 
 fn start(scratch: &Scratch, client: &[(String, String); 2]) -> (String, String) {
-    connect(scratch, client);
+    found_at(&scratch.0.join(SHARED));
     start_in(scratch, "repo", client)
 }
 
@@ -517,7 +506,7 @@ fn start_with_large_arguments_and_model_catalog() {
         contents.replace("workflow(", "TEXT = arg(\"text\", str)\nworkflow("),
     )
     .unwrap();
-    connect(&scratch, &client);
+    found_at(&scratch.0.join(SHARED));
     served(&scratch);
     let word = format!("text={}", "x".repeat(schema::frame::MAX_MESSAGE_BYTES));
     let output = on_client(
@@ -678,7 +667,11 @@ fn start_after_a_cut() {
 fn modes_of_what_the_client_keeps() {
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     let scratch = Scratch::new();
-    let (_, id, _) = started_job(&scratch);
+    let client = set_up_client(&scratch);
+    let first = on_client(&scratch, &client, &["ls"]).output().unwrap();
+    assert!(!first.status.success(), "{first:?}");
+    fs::remove_file(scratch.0.join(SHARED).join("failed")).unwrap();
+    let (id, _) = start(&scratch, &client);
     fs::remove_file(scratch.0.join(SHARED).join("found")).unwrap();
     let lines = [
         format!(
@@ -2217,7 +2210,7 @@ fn ls_installs_its_serve_there() {
     let renamed = bin.with_file_name("renamed");
     fs::rename(bin.join("pumpkin"), &renamed).unwrap();
     symlink(&renamed, bin.join("pumpkin")).unwrap();
-    connect(&scratch, &client);
+    found_at(&scratch.0.join(SHARED));
     write_record(
         &scratch,
         "20261107-120000-1b8a0001",
@@ -2283,9 +2276,8 @@ fn repair_while_waiting(error: &str, expected: &Expect) {
     let scratch = Scratch::new();
     let client = connected_client(&scratch);
     let dir = scratch.0.join(SHARED);
-    let lock = File::open(dir.join("lock")).unwrap();
+    let lock = File::create(dir.join("lock")).unwrap();
     lock.lock().unwrap();
-    let _ = noted(&scratch);
     let _ = calls(&scratch);
     for call in 1..=2 {
         scratch.write(
@@ -2372,7 +2364,7 @@ fn commands_share_a_recent_failed_repair() {
 fn wait_names_its_run_there() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
-    connect(&scratch, &client);
+    found_at(&scratch.0.join(SHARED));
     let hex = served(&scratch);
     for id in ["20261107-120000-1b8a0001", "20261107-130000-2c9b0002"] {
         scratch.write(&format!("home/jobs/{id}/log"), "");
@@ -2733,8 +2725,7 @@ fn serve_refuses_member() {
 fn enrolment_refused() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
-    connect(&scratch, &client);
-    let _ = fs::remove_file(scratch.0.join("bin/calls"));
+    found_at(&scratch.0.join(SHARED));
     scratch.write("bin/refused", "");
     let ls = ran_by(&scratch, on_client(&scratch, &client, &["ls"]), &["ls"]);
     let key = fs::read_to_string(scratch.0.join("client/.config/pumpkin/ssh/key.pub")).unwrap();
@@ -3062,7 +3053,7 @@ fn a_copy_is_noted_only_while_the_record_holds_what_it_sent() {
 fn copy_with_unreadable_directories() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
-    connect(&scratch, &client);
+    found_at(&scratch.0.join(SHARED));
     let hex = served(&scratch);
     let id = id_ago(0, "0d000003");
     ended_job(&scratch, &id, "built\n");
@@ -3166,7 +3157,7 @@ fn copy_refuses_a_live_run_or_linked_directory() {
 
 fn viewed(scratch: &Scratch) -> ([(String, String); 2], File, [&'static str; 2]) {
     let client = set_up_client(scratch);
-    connect(scratch, &client);
+    found_at(&scratch.0.join(SHARED));
     let (ended, live) = ("20261110-090000-0000000a", "20261110-110000-0000000c");
     let places = lease_places(Prices::Both);
     let outcome = returned(49.36);

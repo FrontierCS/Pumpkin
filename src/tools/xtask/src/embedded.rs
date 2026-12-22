@@ -6,7 +6,7 @@ use std::process;
 use stdx::process::Environment;
 
 use crate::repo::STEP_TIMEOUT;
-use crate::{Result, debug_binary, ran, release_binary, step, tools};
+use crate::{Result, built_binary, cargo, ran, release_binary, step, tools};
 
 #[expect(dead_code, reason = "xtask builds the files by the list alone")]
 #[path = "../../../app/embedded/build/files.rs"]
@@ -46,30 +46,41 @@ pub fn build(profile: Profile) -> Result<&'static Path> {
         fs::create_dir_all(dir)
             .map_err(|error| format!("making {} failed: {error}", dir.display()))?;
     }
-    for file in &FILES {
-        let bytes = match file.source {
-            Source::Package => {
-                let path = match profile {
-                    Profile::Debug => debug_binary(file.name)?,
-                    Profile::Release => release_binary(file.name, install::TARGET_TRIPLE)?,
-                };
-                let bytes = fs::read(&path)
-                    .map_err(|error| format!("reading {} failed: {error}", path.display()))?;
-                match profile {
-                    Profile::Debug => {}
-                    Profile::Release => statically_linked(&bytes)
-                        .map_err(|wrong| format!("{} {wrong}", path.display()))?,
-                }
-                bytes
+    let packages = (FILES.iter())
+        .filter(|file| matches!(file.source, Source::Package))
+        .map(|file| file.name);
+    match profile {
+        Profile::Debug => {
+            // Select the workspace so Cargo unifies dependency features as it does for the tests.
+            let mut build = cargo(&["build", "--locked", "--workspace"]);
+            for name in packages.clone() {
+                build.args(["--bin", name]);
             }
-            Source::Buildifier => buildifier(&dirs[0], file.name)?,
-            Source::ModalHelper => continue,
-        };
-        for dir in &dirs {
-            place(dir, file.name, &bytes)?;
+            let artifacts = crate::executables(build)?;
+            for name in packages {
+                let path = built_binary(&artifacts, name)?;
+                place(&dirs, name, &read(&path)?)?;
+            }
+        }
+        Profile::Release => {
+            for name in packages {
+                let path = release_binary(name, install::TARGET_TRIPLE)?;
+                let bytes = read(&path)?;
+                statically_linked(&bytes).map_err(|wrong| format!("{} {wrong}", path.display()))?;
+                place(&dirs, name, &bytes)?;
+            }
+        }
+    }
+    for file in &FILES {
+        if matches!(file.source, Source::Buildifier) {
+            place(&dirs, file.name, &buildifier(&dirs[0], file.name)?)?;
         }
     }
     Ok(Path::new(DIR))
+}
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).map_err(|error| format!("reading {} failed: {error}", path.display()).into())
 }
 
 fn buildifier(dir: &Path, name: &str) -> Result<Vec<u8>> {
@@ -119,17 +130,20 @@ fn statically_linked(bytes: &[u8]) -> std::result::Result<(), String> {
     Ok(())
 }
 
-fn place(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    let to = dir.join(name);
-    let mode = 0o755;
-    let there = fs::metadata(&to)
-        .is_ok_and(|metadata| metadata.permissions().mode() & 0o7777 == mode)
-        && fs::read(&to).is_ok_and(|there| there == bytes);
-    if there {
-        return Ok(());
+fn place(dirs: &[PathBuf], name: &str, bytes: &[u8]) -> Result<()> {
+    for dir in dirs {
+        let to = dir.join(name);
+        let mode = 0o755;
+        let there = fs::metadata(&to)
+            .is_ok_and(|metadata| metadata.permissions().mode() & 0o7777 == mode)
+            && fs::read(&to).is_ok_and(|there| there == bytes);
+        if there {
+            continue;
+        }
+        tools::replace(&to, |made| {
+            fs::write(made, bytes)?;
+            fs::set_permissions(made, Permissions::from_mode(mode))
+        })?;
     }
-    tools::replace(&to, |made| {
-        fs::write(made, bytes)?;
-        fs::set_permissions(made, Permissions::from_mode(mode))
-    })
+    Ok(())
 }

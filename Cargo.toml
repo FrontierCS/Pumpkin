@@ -112,19 +112,14 @@ unimplemented = "warn"
 unwrap_used = "warn"
 use_self = "warn"
 
-# Line tables only, which give each frame of a backtrace its file and line, as rust-analyzer keeps
-# its own crates' debug info limited and matklad's "Fast Rust Builds" advises dropping it:
-# https://github.com/rust-lang/rust-analyzer/blob/00825977ae82b9bcb984faede1367eff30ad0314/Cargo.toml#L13-L14
-# https://matklad.github.io/2021/09/04/fast-rust-builds.html#CI-Workflow
-# The rest of the debug info is most of a debug `pumpkin`, which tests hash and copy, and builds
-# take longer to write it.
+# Controller tests read and hash the entire pumpkin executable for each new client.
+# Set CARGO_PROFILE_DEV_DEBUG=line-tables-only for file and line numbers in backtraces.
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
 
-# Build scripts and proc macros, which Cargo otherwise builds without debug info, get line tables
-# too, since this setting takes precedence.
-[profile.dev.package."*"]
-debug = "line-tables-only"
+# The repository lint tokenizes every Rust file.
+[profile.dev.package.proc-macro2]
+opt-level = 1
 
 # Optimized, as tests hash files of tens of MiB, which unoptimized SHA-256 takes seconds over.
 [profile.dev.package.sha2]
