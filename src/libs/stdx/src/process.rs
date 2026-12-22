@@ -16,4 +16,4 @@ pub use children::{
 pub use command::{Environment, command, shown};
 pub use failure::Failure;
 pub use run::{Bound, Echo, Run, Stream, printed, run};
-pub use runs::{Runs, Tag};
+pub use runs::{Runs, Tag, follow};

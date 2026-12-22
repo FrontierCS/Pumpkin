@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::ops::ControlFlow;
 use std::os::fd::OwnedFd;
 use std::process::{Child, Command, Output};
 use std::time::Instant;
@@ -135,6 +136,52 @@ pub fn one(command: &mut Command, how: Run<'_>) -> Result<Runs<()>, Failure> {
     // One look finds the exit and the last that it wrote, and another that its outputs are closed.
     runs.start_with((), command, how, AtBound::Look(2));
     Ok(runs)
+}
+
+/// Runs `command` as [`run`](super::run) does, and gives `line` each line that it writes to its
+/// standard error once it is there, without the line's end. `how` captures that stream.
+///
+/// A `line` that breaks ends the command, which is killed and reaped.
+///
+/// # Panics
+///
+/// Panics for the same invalid bound as [`run`](super::run).
+pub fn follow<B>(
+    command: &mut Command,
+    how: Run<'_>,
+    mut line: impl FnMut(&str) -> ControlFlow<B>,
+) -> ControlFlow<B, Result<Output, Failure>> {
+    let mut tell = |written: &[u8]| {
+        for text in written.split_inclusive(|&byte| byte == b'\n') {
+            let text = String::from_utf8_lossy(text);
+            line(text.trim_end_matches(['\n', '\r']))?;
+        }
+        ControlFlow::Continue(())
+    };
+    let mut runs = match one(command, how) {
+        Ok(runs) => runs,
+        Err(failure) => return ControlFlow::Continue(Err(failure)),
+    };
+    if let Some(((), ran)) = runs.unstarted.pop_front() {
+        return ControlFlow::Continue(ran);
+    }
+    let mut told = 0;
+    loop {
+        if let Some(running) = runs.advance() {
+            // Whatever ended the command, the last of what it wrote may end in no newline.
+            let rest = running.stderr.read[told..].to_vec();
+            let ((), ran) = running.end();
+            tell(&rest)?;
+            return ControlFlow::Continue(ran);
+        }
+        if let Some(running) = runs.running.values().next() {
+            let untold = &running.stderr.read[told..];
+            if let Some(end) = untold.iter().rposition(|&byte| byte == b'\n') {
+                tell(&untold[..=end])?;
+                told += end + 1;
+            }
+        }
+    }
 }
 
 impl<K, I> Drop for Runs<K, I> {

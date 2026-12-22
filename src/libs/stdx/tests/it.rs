@@ -9,6 +9,7 @@ use std::fs::{self, File};
 use std::io::ErrorKind::{PermissionDenied, Unsupported};
 use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::ops::ControlFlow;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -352,6 +353,67 @@ fn dropping_the_set_reaps_a_running_child() {
         rustix::process::waitpid(Some(pid), WaitOptions::NOHANG),
         Err(rustix::io::Errno::CHILD)
     ));
+}
+
+/// The lines that `script` wrote until one was `last`, and how it ended if none was.
+fn followed(script: &str, bound: Duration, last: &str) -> (Vec<String>, Option<String>) {
+    let mut lines = Vec::new();
+    let how = Run::new(Bound::Within(bound), Echo::Silent).named("sh");
+    let ran = stdx::process::follow(&mut shell(script, Path::new("/")), how, |line| {
+        lines.push(line.to_owned());
+        if line == last {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    (lines, ran.continue_value().map(|ran| ended(&ran)))
+}
+
+#[test]
+fn follows_each_line_to_the_end() {
+    let script =
+        "echo out; echo one >&2; printf 'two\\r\\n\\nthr' >&2; sleep 0.01; printf ee >&2; exit 3";
+    expect![[r#"
+        (
+            [
+                "one",
+                "two",
+                "",
+                "three",
+            ],
+            Some(
+                "`sh` failed with exit status: 3: one\ntwo\r\n\nthree: fix what it reports\nexited with exit status: 3, with 4 bytes of standard output and 15 of standard error",
+            ),
+        )
+    "#]]
+    .assert_debug_eq(&followed(script, Duration::from_secs(60), "never"));
+}
+
+// Each command would run for a minute. A line ends the first, and the bound ends the others, of
+// which one stops in the middle of a line and one never stops writing.
+#[test]
+fn follows_no_further() {
+    let bound = Duration::from_millis(100);
+    let minute = Duration::from_secs(60);
+    let (lines, ran) = followed(
+        "echo $$ >&2; echo ready >&2; exec sleep 60",
+        minute,
+        "ready",
+    );
+    assert_eq!((lines.len(), ran), (2, None));
+    let pid = Pid::from_raw(lines[0].parse().unwrap()).unwrap();
+    assert!(matches!(
+        rustix::process::waitpid(Some(pid), WaitOptions::NOHANG),
+        Err(rustix::io::Errno::CHILD)
+    ));
+    let killed = "`sh` didn't end within 0.1 s, so it was killed: expected it to end by then";
+    let script = "echo a >&2; printf 'waiting for' >&2; exec sleep 60";
+    let (lines, ran) = followed(script, bound, "never");
+    assert_eq!(lines, ["a", "waiting for"]);
+    assert_eq!(ran.unwrap(), killed);
+    let (lines, ran) = followed("while :; do echo x >&2; done", bound, "never");
+    assert!(lines.iter().all(|line| line == "x"));
+    assert_eq!(ran.unwrap(), killed);
 }
 
 // The command stops this process, as Ctrl-Z does, and ends before another lets this one go on, once

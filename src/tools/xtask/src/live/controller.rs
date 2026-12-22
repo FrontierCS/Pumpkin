@@ -13,8 +13,8 @@ use stdx::Deadline;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run, Stream};
 
 use super::{
-    PUMPKIN_TIMEOUT, checked, controlled, copy_tree, followed, head_commit, holding, kill_job,
-    probed, task_project,
+    PUMPKIN_TIMEOUT, checked, controlled, copy_tree, head_commit, holding, kill_job, probed, sent,
+    task_project,
 };
 use crate::repo::STEP_TIMEOUT;
 use crate::{BUILD_TIMEOUT, Result, ran, root, step, target_dir};
@@ -383,7 +383,7 @@ fn unlisted(compose: &Compose, client: &Client, other: &Client) -> Result<()> {
 
 fn smoke(compose: &Compose, client: &Client) -> Result<()> {
     let run = client.pumpkin(&["run", "--wait", "smoke/task.star"]);
-    let (id, status) = followed(run)?;
+    let (id, status) = sent(run)?;
     let mut failed = Vec::new();
     if !status.success() {
         failed.push(format!(

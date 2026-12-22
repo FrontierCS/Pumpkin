@@ -1,9 +1,10 @@
 mod controller;
 
+use std::convert::Infallible;
 use std::fs;
-use std::io::{BufRead as _, BufReader};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Output};
 use std::time::Duration;
 
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run, Stream};
@@ -67,28 +68,49 @@ fn holding(pumpkin: &dyn Fn(&[&str]) -> Command) -> Result<String> {
     Ok(id)
 }
 
+/// Follows `./pumpkin wait` until `leases` leases of run `id` are ready.
 fn held(mut wait: Command, id: &str, leases: usize) -> Result<()> {
-    let (mut wait, stderr) = started(&mut wait)?;
     let mut ready = 0;
-    for line in BufReader::new(stderr).lines() {
-        let line = line.map_err(|error| format!("reading `./pumpkin wait` failed: {error}"))?;
-        eprintln!("{line}");
-        if wait::lease_ready(&line) {
+    let waited = followed(&mut wait, "./pumpkin wait", |line| {
+        if wait::lease_ready(line) {
             ready += 1;
-            if ready == leases {
-                break;
-            }
+        }
+        if ready == leases {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    match waited {
+        ControlFlow::Break(()) => Ok(()),
+        ControlFlow::Continue(ended) => {
+            ended?;
+            Err(
+                format!("run {id} ended before its {leases} leases were ready, as it said above")
+                    .into(),
+            )
         }
     }
-    let _ = wait.kill();
-    let _ = wait.wait();
-    if ready < leases {
-        return Err(format!(
-            "run {id} ended before its {leases} leases were ready, as it said above"
-        )
-        .into());
-    }
-    Ok(())
+}
+
+/// Runs `pumpkin` as `name`, showing each line of its standard error and giving it to `line`, which
+/// may end it. Gives how it exited.
+fn followed<B>(
+    pumpkin: &mut Command,
+    name: &str,
+    mut line: impl FnMut(&str) -> ControlFlow<B>,
+) -> ControlFlow<B, Result<ExitStatus>> {
+    let how = Run::new(Bound::Within(PUMPKIN_TIMEOUT), Echo::Silent)
+        .stdout(Stream::Inherited)
+        .named(name);
+    let ran = process::follow(pumpkin, how, |text| {
+        eprintln!("{text}");
+        line(text)
+    })?;
+    ControlFlow::Continue(match ran {
+        Ok(Output { status, .. }) => Ok(status),
+        Err(Failure::Exited { output, .. }) => Ok(output.status),
+        Err(failure) => Err(failure.to_string().into()),
+    })
 }
 
 fn kill_job(home: &Path, host: &str, port: Option<u16>, alias: &str, id: &str) -> Result<()> {
@@ -204,23 +226,21 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn followed(mut run: Command) -> Result<(String, ExitStatus)> {
-    let (mut child, stderr) = started(&mut run)?;
+/// Runs `./pumpkin run` to its end, and gives the ID of the run that it said it sent to a
+/// controller, with how it exited.
+fn sent(mut run: Command) -> Result<(String, ExitStatus)> {
     let mut id = None;
-    for line in BufReader::new(stderr).lines() {
-        let line =
-            line.map_err(|error| format!("reading what `./pumpkin` said failed: {error}"))?;
-        eprintln!("{line}");
+    let ran = followed(&mut run, "./pumpkin run", |line| {
         if id.is_none()
             && let Some(rest) = line.strip_prefix("pumpkin: run ")
             && let Some((run, _)) = rest.split_once(" goes to controller ")
         {
             id = Some(run.to_owned());
         }
-    }
-    let status = child
-        .wait()
-        .map_err(|error| format!("waiting for `./pumpkin` failed: {error}"))?;
+        ControlFlow::<Infallible>::Continue(())
+    });
+    let ControlFlow::Continue(status) = ran;
+    let status = status?;
     match id {
         Some(id) => Ok((id, status)),
         None => Err(format!(
@@ -229,14 +249,6 @@ fn followed(mut run: Command) -> Result<(String, ExitStatus)> {
         )
         .into()),
     }
-}
-
-fn started(pumpkin: &mut Command) -> Result<(Child, ChildStderr)> {
-    let mut child = process::spawn(pumpkin, Stdio::inherit(), Stdio::inherit(), Stdio::piped())?;
-    let Some(stderr) = child.stderr.take() else {
-        unreachable!("the child's standard error is missing, though it starts piped")
-    };
-    Ok((child, stderr))
 }
 
 fn checked(record: &Path, result: impl FnOnce(&[serde_json::Value]) -> Vec<String>) -> Vec<String> {
