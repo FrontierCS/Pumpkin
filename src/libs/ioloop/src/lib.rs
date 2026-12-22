@@ -15,6 +15,7 @@ use rustix::process::Pid;
 mod backend;
 mod epoll;
 mod ops;
+pub mod sim;
 mod uring;
 
 pub use epoll::Epoll;

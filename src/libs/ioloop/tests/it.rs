@@ -15,6 +15,7 @@ use std::process::Command;
 use std::time::Duration;
 use std::{io, thread};
 
+use ioloop::sim::{Options, Sim};
 use ioloop::{Done, Epoll, Io, Machine, Uring};
 use rustix::process::{Pid, WaitId, WaitIdOptions};
 
@@ -54,6 +55,26 @@ macro_rules! machine {
 machine!(Epoll<u32>);
 machine!(Uring<u32>);
 
+const CALM: Options = Options {
+    latency: Duration::from_micros(100),
+    breaks_per_mille: 0,
+};
+
+impl Bench for Sim<u32> {
+    fn bench() -> Self {
+        Self::new(1, CALM)
+    }
+
+    fn pair(&mut self) -> [Self::Fd; 2] {
+        Self::pair()
+    }
+
+    fn listener(&mut self) -> (Self::Fd, SocketAddr) {
+        let address = "10.0.0.1:80".parse().unwrap();
+        (self.listen(address), address)
+    }
+}
+
 /// Runs `test`, unless this machine refuses `io_uring`, as a container's seccomp profile or a
 /// sysctl may.
 #[expect(clippy::print_stderr, reason = "a skipped test says why")]
@@ -74,6 +95,9 @@ macro_rules! each {
         }
         mod uring {
             $(#[test] fn $name() { super::on_uring(super::$name::<super::Uring<u32>>); })*
+        }
+        mod sim {
+            $(#[test] fn $name() { super::$name::<super::Sim<u32>>(); })*
         }
     };
 }
@@ -611,4 +635,183 @@ fn epoll_sees_an_exit() {
 #[test]
 fn uring_sees_an_exit() {
     on_uring(sees_an_exit::<Uring<u32>>);
+}
+
+#[test]
+fn sim_exits_a_child_on_its_clock() {
+    let mut io = Sim::new(1, CALM);
+    let child = Pid::from_raw(100).unwrap();
+    let at = io.now() + Duration::from_hours(1);
+    io.exits(child, at);
+    io.exited(0, child);
+    assert!(matches!(io.wait().unwrap(), (0, Done::Exited(Ok(())))));
+    assert!((at..at + MILLISECOND).contains(&io.now()));
+}
+
+// Each seed splits and orders the same transfer in its own way, always the same one.
+#[test]
+fn sim_repeats_what_a_seed_decides() {
+    let run = |seed| {
+        let mut io = Sim::new(seed, CALM);
+        let start = io.now();
+        let [one, other] = Sim::<u32>::pair();
+        let sent = sample(50_000);
+        assert!(carried(&mut io, one, &other, sent.clone()).unwrap() == sent);
+        io.now() - start
+    };
+    let took: Vec<_> = (0..20).map(run).collect();
+    assert_eq!(took, (0..20).map(run).collect::<Vec<_>>());
+    assert!(took.iter().any(|other| *other != took[0]));
+}
+
+#[test]
+fn sim_breaks_connections() {
+    let options = Options {
+        breaks_per_mille: 100,
+        ..CALM
+    };
+    let broken = (0..200).filter(|&seed| {
+        let mut io = Sim::new(seed, options);
+        let [one, other] = Sim::<u32>::pair();
+        match carried(&mut io, one, &other, sample(1000)) {
+            Ok(received) => {
+                assert!(received == sample(1000));
+                false
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::ConnectionReset);
+                true
+            }
+        }
+    });
+    let broken = broken.count();
+    assert!((1..200).contains(&broken), "{broken} of 200 broke");
+}
+
+// Only a transfer breaks a connection, so one that waits outlasts any amount of other activity.
+#[test]
+fn sim_leaves_a_quiet_connection_whole() {
+    let options = Options {
+        breaks_per_mille: 1000,
+        ..CALM
+    };
+    let mut io = Sim::new(1, options);
+    let [_one, other] = Sim::<u32>::pair();
+    io.read(0, &other, empty());
+    for _ in 0..1000 {
+        let at = io.now() + MILLISECOND;
+        io.timeout(1, at);
+        assert_eq!(io.wait().unwrap().0, 1);
+    }
+}
+
+// A cancel comes too late now and then, as on a machine, so a caller that throws away what a
+// canceled read gives loses data here too.
+#[test]
+fn sim_cancels_too_late_for_some() {
+    let too_late = (0..100).filter(|&seed| {
+        let mut io = Sim::new(seed, CALM);
+        let [one, other] = Sim::<u32>::pair();
+        io.write(0, &one, vec![5], 0);
+        assert_eq!(wrote(io.wait().unwrap().1).unwrap(), 1);
+        let op = io.read(1, &other, empty());
+        io.cancel(op);
+        read(io.wait().unwrap().1).is_ok()
+    });
+    let too_late = too_late.count();
+    assert!((10..90).contains(&too_late), "{too_late} of 100");
+}
+
+#[test]
+fn sim_takes_time_to_deliver() {
+    let mut io = Sim::new(1, CALM);
+    let [one, other] = Sim::<u32>::pair();
+    io.read(1, &other, empty());
+    io.write(0, &one, vec![5], 0);
+    assert_eq!(io.wait().unwrap().0, 0);
+    let written = io.now();
+    assert_eq!(io.wait().unwrap().0, 1);
+    assert!(io.now() > written);
+}
+
+// What sent the bytes can't tell a clean end from one that left them unread.
+#[test]
+fn sim_may_reset_when_bytes_go_unread() {
+    let reset = (0..100).filter(|&seed| {
+        let mut io = Sim::new(seed, CALM);
+        let [one, other] = Sim::<u32>::pair();
+        io.write(0, &one, vec![5], 0);
+        assert_eq!(wrote(io.wait().unwrap().1).unwrap(), 1);
+        drop(other);
+        io.read(1, &one, empty());
+        match read(io.wait().unwrap().1) {
+            Ok(read) => {
+                assert_eq!(read, []);
+                false
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::ConnectionReset);
+                true
+            }
+        }
+    });
+    let reset = reset.count();
+    assert!((10..90).contains(&reset), "{reset} of 100");
+}
+
+// A timeout and a read may complete in one turn, so canceling either can come too late.
+#[test]
+fn sim_completes_a_timeout_beside_a_read() {
+    let together = (0..200).filter(|&seed| {
+        let mut io = Sim::new(seed, CALM);
+        let [one, other] = Sim::<u32>::pair();
+        io.write(0, &one, vec![5], 0);
+        assert_eq!(wrote(io.wait().unwrap().1).unwrap(), 1);
+        io.read(1, &other, empty());
+        let at = io.now() + Duration::from_micros(50);
+        let timeout = io.timeout(2, at);
+        if io.wait().unwrap().0 != 1 {
+            return false;
+        }
+        io.cancel(timeout);
+        matches!(io.wait().unwrap(), (2, Done::Timeout(Ok(()))))
+    });
+    let together = together.count();
+    assert!((5..195).contains(&together), "{together} of 200");
+}
+
+#[test]
+fn sim_cancels_once() {
+    let mut io = Sim::new(1, CALM);
+    let [_one, other] = Sim::<u32>::pair();
+    let op = io.read(0, &other, empty());
+    for _ in 0..1000 {
+        io.cancel(op);
+        let at = io.now() + Duration::from_micros(1);
+        io.timeout(1, at);
+        if io.wait().unwrap().0 == 0 {
+            return;
+        }
+    }
+    panic!("canceling again put off the end of the read");
+}
+
+// A network may take a write after the other end closed, and fails a later one in either way.
+#[test]
+fn sim_fails_a_write_as_a_network_does() {
+    let mut seen = [false; 3];
+    for seed in 0..100 {
+        let mut io = Sim::new(seed, CALM);
+        let [one, other] = Sim::<u32>::pair();
+        drop(other);
+        io.write(0, &one, vec![5], 0);
+        let took = wrote(io.wait().unwrap().1);
+        seen[match took.map_err(|error| error.kind()) {
+            Ok(_) => 0,
+            Err(ErrorKind::BrokenPipe) => 1,
+            Err(ErrorKind::ConnectionReset) => 2,
+            Err(kind) => panic!("{kind}"),
+        }] = true;
+    }
+    assert_eq!(seen, [true; 3]);
 }
