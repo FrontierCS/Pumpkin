@@ -23,12 +23,12 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
     let mut nextest = report.record(tools::fetched(tools::NEXTEST));
 
     let mut runs = Runs::default();
+    repository_checks(repo, &mut report, &mut runs);
     if let Some(tf) = &terraform {
         Check::TerraformFmt(tf).start(&mut runs, tf.fmt());
     }
     Check::Embed.start(&mut runs, embed(full));
     let mut waiting = if full { 2 } else { 1 };
-    repository_checks(repo, &mut report, &mut runs);
 
     while let Some(((check, command), result)) = runs.next().or_else(|| {
         Check::Lint.start(&mut runs, lint(&nextest.take()?));
