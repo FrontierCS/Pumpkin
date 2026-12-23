@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
+use process::{Bound, Echo, Environment, Run};
 use prost::Message as _;
 use schema::ir::AbsolutePath;
 use stdx::Deadline;
-use stdx::process::{self, Bound, Echo, Environment, Run};
 use test_support::TestDir;
 
 use crate::proto::{

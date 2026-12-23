@@ -5,10 +5,10 @@ use std::{io, thread};
 
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
+use stdx::Deadline;
 
 use super::command::name;
 use super::{FIRST_PAUSE, MAX_PAUSE, failure};
-use crate::Deadline;
 
 /// Start a child without a deadline. The caller is responsible for waiting for it.
 pub fn spawn(

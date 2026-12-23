@@ -11,11 +11,11 @@ disallowed-types = [
 ]
 
 disallowed-methods = [
-    { path = "std::process::Command::new", replacement = "stdx::process::command", reason = "a child gets only the environment its caller states" },
-    { path = "std::process::Command::output", replacement = "stdx::process::run", reason = "it waits however long the child runs, where `run` kills the child at the bound that its caller states" },
-    { path = "std::process::Command::status", replacement = "stdx::process::run", reason = "it waits however long the child runs, where `run` kills the child at the bound that its caller states" },
-    { path = "std::process::Child::wait_with_output", replacement = "stdx::process::run", reason = "it waits however long the child runs, where `run` kills the child at the bound that its caller states" },
-    { path = "std::process::Command::spawn", replacement = "stdx::process::spawn", reason = "it leaves its caller's choice of each stream implicit, and a failed start unexplained, where `spawn` makes its caller state each stream and says why a start failed" },
+    { path = "std::process::Command::new", replacement = "process::command", reason = "a child gets only the environment its caller states" },
+    { path = "std::process::Command::output", replacement = "process::run", reason = "it waits however long the child runs, where `run` kills the child at the bound that its caller states" },
+    { path = "std::process::Command::status", replacement = "process::run", reason = "it waits however long the child runs, where `run` kills the child at the bound that its caller states" },
+    { path = "std::process::Child::wait_with_output", replacement = "process::run", reason = "it waits however long the child runs, where `run` kills the child at the bound that its caller states" },
+    { path = "std::process::Command::spawn", replacement = "process::spawn", reason = "it leaves its caller's choice of each stream implicit, and a failed start unexplained, where `spawn` makes its caller state each stream and says why a start failed" },
     { path = "std::panic::catch_unwind", reason = "a panic is a bug that ends the whole process, since what it leaves behind can't be trusted: a test observes one by joining the thread that panicked" },
     { path = "std::env::temp_dir", reason = "it leads to the system's temporary directory: a test's scratch is its `test_support::TestDir`, which keeps its last failure's files, and other code's is beside what it makes, through `tempfile::Builder`'s `tempdir_in` or `tempfile_in`" },
     { path = "tempfile::tempdir", reason = "it leads to the system's temporary directory: a test's scratch is its `test_support::TestDir`, which keeps its last failure's files, and other code's is beside what it makes, through `tempfile::Builder`'s `tempdir_in` or `tempfile_in`" },

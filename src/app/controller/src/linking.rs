@@ -6,9 +6,9 @@ use controller_link::retry::{self, AGAIN, Attempt};
 use controller_link::stream::Unanswered;
 use controller_protocol::link::{self, Request};
 use controller_protocol::manifest;
+use process::{Bound, Echo, Failure, Run};
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
-use stdx::process::{Bound, Echo, Failure, Run};
 use stdx::terminal::Text;
 use voice::say;
 
@@ -285,7 +285,7 @@ fn install(reached: &Reached, build: &Build, at: &Located) -> Result<(), Unlinke
     let mut ssh = Reached::ssh_command();
     reached.remote(&mut ssh, at, &installing(&build.digest));
     let how = Run::new(Bound::Within(SHORT_TIMEOUT), Echo::Silent).input(&bytes);
-    match stdx::process::run(&mut ssh, how) {
+    match process::run(&mut ssh, how) {
         Ok(_) => Ok(()),
         Err(Failure::Exited { output, .. })
             if ssh_failed(output.status) || output.stderr.trim_ascii().is_empty() =>

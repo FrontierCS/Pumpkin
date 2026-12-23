@@ -13,6 +13,7 @@ test = false
 
 [dependencies]
 containerd.workspace = true
+process.workspace = true
 schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true

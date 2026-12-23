@@ -7,12 +7,12 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use process::{Bound, Echo, Environment, Run};
 use recipe::Given;
 use schema::ir::{Image, Sha256Digest};
 use schema::sandbox::RelativePath;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use stdx::process::{self, Bound, Echo, Environment, Run};
 use stdx::{Context as _, WaitError};
 
 use crate::build::{
@@ -278,7 +278,7 @@ impl BuildKit {
         let output = scratch.build_dir().join("output");
         let file = File::create(&output).context(output.display())?;
         let errors = file.try_clone().context(output.display())?;
-        stdx::process::spawn_group(&mut command, Stdio::null(), file.into(), errors.into())
+        process::spawn_group(&mut command, Stdio::null(), file.into(), errors.into())
     }
 
     pub fn publish_sandboxd(

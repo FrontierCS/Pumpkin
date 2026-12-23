@@ -25,6 +25,7 @@ markdown.workspace = true
 members.workspace = true
 modal.workspace = true
 placement.workspace = true
+process.workspace = true
 progress.workspace = true
 provider.workspace = true
 reap.workspace = true

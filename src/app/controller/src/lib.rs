@@ -24,8 +24,8 @@ use config::{Find, Interface};
 use controller_protocol::link::USER;
 pub use listing::ls;
 use location::{Found, Located, Location};
+use process::{Echo, Environment, Run};
 use stdx::Context as _;
-use stdx::process::{self, Echo, Environment, Run};
 pub use viewing::Viewing;
 use voice::{next, say};
 use workspace::Workspace;
@@ -223,7 +223,7 @@ impl Reached {
     }
 
     fn ssh_command() -> Command {
-        stdx::process::command("ssh", Environment::Only(&["HOME", "PATH"]))
+        process::command("ssh", Environment::Only(&["HOME", "PATH"]))
     }
 
     fn remote(&self, ssh: &mut Command, at: &Located, remote: &str) {

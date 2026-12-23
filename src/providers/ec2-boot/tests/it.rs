@@ -16,9 +16,9 @@ use std::process::Stdio;
 
 use ec2_boot::{Start, USER_DATA_FILE, boot_lines, start_in, user_data};
 use expect_test::{Expect, expect};
+use process::Environment;
 use schema::ir::User;
 use schema::workflow::{MemoryBytes, Resources};
-use stdx::process::Environment;
 use test_support::TestDir;
 
 /// A time far past every test, in seconds since the Unix epoch.
@@ -45,7 +45,7 @@ impl Instance {
     fn boot(&self, user_data: &str) -> Vec<String> {
         fs::write(self.root(USER_DATA_FILE), user_data).unwrap();
         let boot = env!("CARGO_BIN_EXE_ec2-boot");
-        let mut boot = stdx::process::command(boot, Environment::Inherited);
+        let mut boot = process::command(boot, Environment::Inherited);
         boot.arg("start").current_dir(self.dir.path().join("root"));
         boot.env("PATH", self.dir.path().join("bin"));
         let output = (boot.stdin(Stdio::null()).stdout(Stdio::piped()))

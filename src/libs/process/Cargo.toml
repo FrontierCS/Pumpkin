@@ -1,0 +1,21 @@
+[package]
+name = "process"
+description = "Runs commands with explicit environments, deadlines and process groups."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+rustix = { workspace = true, features = ["event", "process"] }
+stdx.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+libc.workspace = true
+rustix = { workspace = true, features = ["stdio"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -7,11 +7,11 @@ use std::time::{Duration, SystemTime};
 use controller_protocol::link::{self, JobStart, Secrets, StartAnswer};
 use jobs::JOBS;
 use members::Member;
+use process::{Bound, Echo, Environment, Failure, Run};
 use provider::RunTag;
 use retention::KEPT_DAYS;
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
-use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
 use super::{DrainStatus, Envelopes, OWN, SENT_CONFIG, TREES, credentials_file};
 
@@ -165,7 +165,7 @@ fn launch(
     sent: &Path,
     job: &Path,
 ) -> Result<StartAnswer, String> {
-    let mut unit = stdx::process::command("systemd-run", SYSTEMD);
+    let mut unit = process::command("systemd-run", SYSTEMD);
     unit.args(["--user", "--quiet", "--expand-environment=no"])
         .arg(format!("--unit={name}"))
         .arg(format!("--working-directory={}", tree.display()))
@@ -195,7 +195,7 @@ fn launch(
         ])
         .args(start.words);
     let how = Run::new(Bound::Within(START_TIMEOUT), Echo::Silent);
-    let (problem, exited) = match &stdx::process::run(&mut unit, how) {
+    let (problem, exited) = match &process::run(&mut unit, how) {
         Ok(_) => return Ok(StartAnswer::Started { unrecorded: None }),
         Err(failure @ (Failure::Unstarted { .. } | Failure::Unended { started: false, .. })) => {
             return Err(failure.to_string());
@@ -221,10 +221,10 @@ fn after_launch(
         return Ok(StartAnswer::Started { unrecorded: None });
     }
     let absent = exited && {
-        let mut show = stdx::process::command("systemctl", SYSTEMD);
+        let mut show = process::command("systemctl", SYSTEMD);
         show.args(["--user", "show", "--property=LoadState", "--value", name]);
         let how = Run::new(Bound::Within(Duration::from_secs(10)), Echo::Silent);
-        let state = stdx::process::run(&mut show, how);
+        let state = process::run(&mut show, how);
         state.is_ok_and(|state| state.stdout == b"not-found\n")
     };
     match sent.try_exists() {

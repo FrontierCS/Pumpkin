@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use aws::ParameterArn;
 use host::{ADMIN, ReleasePin, Source, searchable, settings};
 use jobs::OWN;
-use stdx::process::{Bound, Echo, Environment, Run};
+use process::{Bound, Echo, Environment, Run};
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
@@ -212,7 +212,7 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
         pin.tag(),
         pin.commit()
     ));
-    let mut curl = stdx::process::command("curl", Environment::Only(&["PATH"]));
+    let mut curl = process::command("curl", Environment::Only(&["PATH"]));
     curl.args([
         "--fail",
         "--silent",
@@ -229,7 +229,7 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
     ])
     .arg(&tarball)
     .arg(&url);
-    stdx::process::run(
+    process::run(
         &mut curl,
         Run::new(Bound::Within(DOWNLOAD_TIMEOUT), Echo::Silent),
     )
@@ -244,12 +244,12 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
     }
     let unpacked = stage.path().join("release");
     fs::create_dir(&unpacked).context(unpacked.display())?;
-    let mut tar = stdx::process::command("tar", Environment::Only(&["PATH"]));
+    let mut tar = process::command("tar", Environment::Only(&["PATH"]));
     tar.args(["--extract", "--xz", "--no-same-owner", "--file"])
         .arg(&tarball)
         .arg("--directory")
         .arg(&unpacked);
-    stdx::process::run(
+    process::run(
         &mut tar,
         Run::new(Bound::Within(EXTRACT_TIMEOUT), Echo::Silent),
     )
@@ -291,9 +291,9 @@ fn verify_unpacked(unpacked: &Path, pin: &ReleasePin) -> Result<(), String> {
             ));
         }
     }
-    let mut check = stdx::process::command(&admin, Environment::Only(&["PATH"]));
+    let mut check = process::command(&admin, Environment::Only(&["PATH"]));
     check.arg("--version");
-    stdx::process::run(
+    process::run(
         &mut check,
         Run::new(Bound::Within(VERSION_TIMEOUT), Echo::Silent),
     )
@@ -305,9 +305,9 @@ fn handoff_install(release_dir: &Path, args: &[OsString]) -> Result<(), String> 
     let admin = release_dir
         .join("bin")
         .join(install::File::PumpkinAdmin.name());
-    let mut install = stdx::process::command(&admin, Environment::Only(&["PATH"]));
+    let mut install = process::command(&admin, Environment::Only(&["PATH"]));
     install.args(args);
-    let output = stdx::process::run(
+    let output = process::run(
         &mut install,
         Run::new(Bound::Within(INSTALL_TIMEOUT), Echo::Silent),
     )

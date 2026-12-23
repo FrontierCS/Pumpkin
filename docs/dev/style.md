@@ -92,6 +92,6 @@ Before adding concurrency, ask what the caller is waiting for and what each work
 
 ## Contributor tools
 
-Write contributor tooling in Rust under `cargo xtask`. Keep the task runner on one thread, so it holds no shared state and needs no locks. Submit independent child processes with `stdx::process::Runs`, which hands back each completion in turn. Use each completion to start work that depends on its result. Use another language when an external program, SDK, or task interface requires it.
+Write contributor tooling in Rust under `cargo xtask`. Keep the task runner on one thread, so it holds no shared state and needs no locks. Submit independent child processes with `process::Runs`, which hands back each completion in turn. Use each completion to start work that depends on its result. Use another language when an external program, SDK, or task interface requires it.
 
 In scripts and command examples, spell out options when the tool's help lists a long form.

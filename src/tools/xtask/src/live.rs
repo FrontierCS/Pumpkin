@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-use stdx::process::{self, Bound, Echo, Environment, Failure, Run, Stream};
+use process::{Bound, Echo, Environment, Failure, Run, Stream};
 
 pub use self::controller::controller;
 use crate::repo::{Repo, STEP_TIMEOUT};

@@ -10,6 +10,7 @@ test = false
 [dependencies]
 carrier.workspace = true
 libc.workspace = true
+process.workspace = true
 rustix = { workspace = true, features = ["net", "process", "thread"] }
 schema.workspace = true
 serde_json.workspace = true

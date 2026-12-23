@@ -9,8 +9,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
+use process::{Bound, Echo, Environment, Failure, Run, Stream};
 use stdx::Deadline;
-use stdx::process::{self, Bound, Echo, Environment, Failure, Run, Stream};
 
 use super::{
     PUMPKIN_TIMEOUT, checked, controlled, copy_tree, followed, head_commit, holding, kill_job,

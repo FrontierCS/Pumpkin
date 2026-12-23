@@ -4,9 +4,9 @@ use std::time::Duration;
 use std::{fmt, fs};
 
 use embedded::Embedded;
+use process::{Bound, Echo, Failure, Run};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use stdx::process::{self, Bound, Echo, Failure, Run};
 use stdx::{Context as _, Deadline};
 
 use crate::create::{self, Sandboxd};
@@ -214,7 +214,7 @@ impl Script {
         };
         let temp = self.dir.join("tmp");
         fs::create_dir_all(&temp).context(temp.display())?;
-        let mut uv = stdx::process::command("uv", CALL_ENVIRONMENT);
+        let mut uv = process::command("uv", CALL_ENVIRONMENT);
         uv.env("UV_CACHE_DIR", self.dir.join("uv"))
             .env("UV_PYTHON_INSTALL_DIR", self.dir.join("python"))
             .env("TMPDIR", temp);
@@ -274,7 +274,7 @@ struct Call {
 impl Call {
     fn run<T: DeserializeOwned>(mut self, by: Deadline, expected: &str) -> Result<T, String> {
         let how = Run::new(Bound::By(by), Echo::Silent).input(self.input.as_bytes());
-        answer(self.name, stdx::process::run(&mut self.uv, how), expected)
+        answer(self.name, process::run(&mut self.uv, how), expected)
     }
 }
 

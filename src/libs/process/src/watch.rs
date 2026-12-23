@@ -18,10 +18,10 @@ use std::time::Duration;
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::process::{Pid, WaitId, WaitIdOptions};
+use stdx::Deadline;
 
 use super::children::kill;
 use super::{FIRST_PAUSE, MAX_PAUSE};
-use crate::Deadline;
 
 // The most of each stream that a run captures, as TigerBeetle's `exec` caps each:
 // https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L468

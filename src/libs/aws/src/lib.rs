@@ -6,10 +6,10 @@ use std::process::Command;
 use std::time::Duration;
 
 pub use problem::Problem;
+use process::{Echo, Environment, Failure, Run};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use stdx::Deadline;
-use stdx::process::{self, Echo, Environment, Failure, Run};
 
 use crate::iam::Allow;
 
@@ -417,7 +417,7 @@ impl Cli {
 }
 
 fn aws() -> Command {
-    let mut command = stdx::process::command("aws", CALL_ENVIRONMENT);
+    let mut command = process::command("aws", CALL_ENVIRONMENT);
     command.envs(RETRIES);
     command
 }

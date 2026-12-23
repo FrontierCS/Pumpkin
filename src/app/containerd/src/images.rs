@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use process::{Bound, Echo, Environment, Failure, Run};
 use prost::Message as _;
 use rustix::event::{self, PollFd, PollFlags};
 use rustix::io::Errno;
@@ -12,7 +13,6 @@ use schema::ir::AbsolutePath;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
-use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
 
 use crate::h2::deadline_timespec;
 use crate::proto::{

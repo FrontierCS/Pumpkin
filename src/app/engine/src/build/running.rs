@@ -96,7 +96,7 @@ impl ChildGroup {
 impl Drop for ChildGroup {
     fn drop(&mut self) {
         if !self.reaped {
-            let _ = stdx::process::terminate_group(&mut self.child, CANCEL_GRACE);
+            let _ = process::terminate_group(&mut self.child, CANCEL_GRACE);
         }
     }
 }
@@ -121,7 +121,7 @@ pub fn cancel_all<K>(building: &mut Vec<(K, Building)>) -> Vec<K> {
         .filter(|(_, b)| !b.child.reaped)
         .map(|(_, b)| b.child.child_mut())
         .collect();
-    let _ = stdx::process::terminate_groups(&mut children, CANCEL_GRACE);
+    let _ = process::terminate_groups(&mut children, CANCEL_GRACE);
     for (_, b) in &mut drained {
         b.child.mark_reaped();
     }
@@ -134,7 +134,7 @@ pub fn try_finish<K>(building: &mut Vec<(K, Building)>) -> Option<(K, Result<Bui
         .iter_mut()
         .map(|(_, b)| b.child.child_mut())
         .collect();
-    let (index, status) = stdx::process::try_wait_any(&mut children)?;
+    let (index, status) = process::try_wait_any(&mut children)?;
     let (key, ended) = building.remove(index);
     Some((key, finish_ended(ended, status)))
 }
@@ -168,7 +168,7 @@ fn finish_ended(mut ended: Building, status: io::Result<ExitStatus>) -> Result<B
             }
         }
         Err(error) => {
-            let _ = stdx::process::terminate_group(ended.child.child_mut(), CANCEL_GRACE);
+            let _ = process::terminate_group(ended.child.child_mut(), CANCEL_GRACE);
             ended.child.mark_reaped();
             Err(format!(
                 "`{PROGRAM}` of {} can't be waited for, so it is killed: {error}",

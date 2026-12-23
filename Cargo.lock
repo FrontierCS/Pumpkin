@@ -136,6 +136,7 @@ name = "aws"
 version = "0.0.0"
 dependencies = [
  "http-client",
+ "process",
  "serde",
  "serde_json",
  "stdx",
@@ -156,6 +157,7 @@ dependencies = [
  "jiff",
  "jobs",
  "members",
+ "process",
  "serde",
  "serde_json",
  "stdx",
@@ -261,6 +263,7 @@ name = "containerd"
 version = "0.0.0"
 dependencies = [
  "jiff",
+ "process",
  "prost",
  "rustix",
  "schema",
@@ -312,6 +315,7 @@ dependencies = [
  "install",
  "jiff",
  "libc",
+ "process",
  "progress",
  "provider",
  "reap",
@@ -347,6 +351,7 @@ dependencies = [
  "jobs",
  "libc",
  "members",
+ "process",
  "progress",
  "provider",
  "reap",
@@ -507,6 +512,7 @@ version = "0.0.0"
 dependencies = [
  "containerd",
  "expect-test",
+ "process",
  "schema",
  "serde",
  "serde_json",
@@ -538,6 +544,7 @@ dependencies = [
  "containerd",
  "expect-test",
  "http-client",
+ "process",
  "rcgen",
  "recipe",
  "rustls",
@@ -616,6 +623,7 @@ dependencies = [
  "aws",
  "config",
  "controller-protocol",
+ "process",
  "schema",
  "serde",
  "stdx",
@@ -826,6 +834,7 @@ dependencies = [
  "engine",
  "expect-test",
  "placement",
+ "process",
  "provider",
  "schema",
  "serde",
@@ -947,6 +956,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "process"
+version = "0.0.0"
+dependencies = [
+ "expect-test",
+ "libc",
+ "rustix",
+ "stdx",
+ "tempfile",
+]
+
+[[package]]
 name = "progress"
 version = "0.0.0"
 dependencies = [
@@ -1025,6 +1045,7 @@ dependencies = [
  "miniz_oxide",
  "modal",
  "placement",
+ "process",
  "progress",
  "provider",
  "reap",
@@ -1141,6 +1162,7 @@ dependencies = [
  "gateway",
  "jiff",
  "placement",
+ "process",
  "provider",
  "route",
  "rustix",
@@ -1219,6 +1241,7 @@ dependencies = [
  "expect-test",
  "gateway",
  "libc",
+ "process",
  "rustix",
  "schema",
  "serde_json",
@@ -1386,6 +1409,7 @@ dependencies = [
  "engine",
  "lang",
  "placement",
+ "process",
  "recipe",
  "runtime",
  "rustix",
@@ -1416,6 +1440,7 @@ dependencies = [
  "expect-test",
  "gateway",
  "placement",
+ "process",
  "provider",
  "rustls",
  "schema",
@@ -1597,6 +1622,7 @@ version = "0.0.0"
 dependencies = [
  "jobs",
  "miniz_oxide",
+ "process",
  "progress",
  "provider",
  "route",
@@ -1785,6 +1811,7 @@ dependencies = [
  "install",
  "markdown",
  "proc-macro2",
+ "process",
  "route",
  "runtime",
  "schema",

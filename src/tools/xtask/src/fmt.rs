@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use stdx::process::{self, Environment};
+use process::Environment;
 
 use crate::repo::{Repo, STEP_TIMEOUT};
 use crate::{Result, cargo, ran, step, tidy, tools};

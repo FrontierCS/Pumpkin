@@ -12,7 +12,6 @@ tempfile.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
-rustix = { workspace = true, features = ["stdio"] }
 
 [lints]
 workspace = true

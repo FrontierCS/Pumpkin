@@ -17,12 +17,12 @@ use std::{fs, io};
 use carrier::{Carried, Pending, Sockets, Wait};
 use gateway::{Arrival, Session};
 use placement::{Classes, Offer, Policy};
+use process::Environment;
 use schema::ir::Name;
 use schema::sandbox::{SOCKET_NAME, command_stdout, log_dir};
 use schema::workflow::{Class, OpPayloadLimit};
 use serde::Serialize;
 use serde_json::Value;
-use stdx::process::Environment;
 use stdx::time::{Clock as _, Machine};
 
 pub mod asset;
@@ -183,7 +183,7 @@ pub fn buildkit_host() -> String {
 }
 
 pub fn ctr() -> Command {
-    let mut cmd = stdx::process::command("ctr", Environment::Only(&["HOME", "PATH"]));
+    let mut cmd = process::command("ctr", Environment::Only(&["HOME", "PATH"]));
     cmd.arg("--address")
         .arg(containerd_socket())
         .arg("--namespace")

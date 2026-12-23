@@ -15,13 +15,13 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use expect_test::{Expect, expect};
 use placement::{ByProvider, Placed};
+use process::Environment;
 use provider::{Provider, Ready};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{ModelRoutes, ReadError, Record, Recorded, Run, System, new_id};
 use schema::ir::{self, Api, ModelName, Name};
 use schema::workflow::{ByRole, Workflow};
 use serde_json::{Value, json};
-use stdx::process::Environment;
 use test_support::{TestDir, files, unrouted, workflow};
 
 use crate::sim::Sim;
@@ -191,7 +191,7 @@ fn build() {
         // since the build moves HEAD, whose ref the build script watches, so cargo builds again
         // before it runs this.
         // Not git's own variables, such as the `GIT_DIR` that `git rebase --exec` sets.
-        let mut git = stdx::process::command("git", Environment::Only(&["PATH", "HOME"]));
+        let mut git = process::command("git", Environment::Only(&["PATH", "HOME"]));
         git.arg("-C").arg(&root);
         let output = git
             .args(["log", "--max-count=1", "--date=short", "--format=%H %cd"])

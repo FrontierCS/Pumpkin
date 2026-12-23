@@ -9,10 +9,10 @@ use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use expect_test::{Expect, expect};
+use process::Environment;
 use rustix::fs::{OFlags, fcntl_getfl};
 use schema::ir::Sha256Digest;
 use serde_json::json;
-use stdx::process::Environment;
 
 use super::view::Served;
 use super::{
@@ -328,7 +328,7 @@ fn set_up_member(scratch: &Scratch, name: &str) -> [(String, String); 2] {
         if entry.file_name() == ".pumpkin" {
             continue;
         }
-        let copied = stdx::process::command("cp", Environment::Only(&["PATH"]))
+        let copied = process::command("cp", Environment::Only(&["PATH"]))
             .args(["--recursive", "--"])
             .arg(entry.path())
             .arg(scratch.0.join(&repo))
@@ -437,7 +437,7 @@ fn keys_on_standard_input() {
     let (_, id, ran) = started_job(&scratch);
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     let sent = fs::read_to_string(scratch.0.join(format!("run/pumpkin/{id}/gateway.key")));
-    let held = stdx::process::command("grep", Environment::Only(&["PATH"]))
+    let held = process::command("grep", Environment::Only(&["PATH"]))
         .args(["--recursive", "--files-with-matches", "--fixed-strings"])
         .arg(format!("--exclude-dir={PINNED}"))
         .args(["--", KEY])

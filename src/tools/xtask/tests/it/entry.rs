@@ -7,8 +7,8 @@ use std::time::Duration;
 use std::{env, fs, thread};
 
 use expect_test::{Expect, expect};
+use process::Environment;
 use sha2::{Digest as _, Sha256};
-use stdx::process::{self, Environment};
 use test_support::TestDir;
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/release/pumpkin");

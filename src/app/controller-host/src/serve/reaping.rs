@@ -9,12 +9,12 @@ use controller_link::cancel;
 use controller_link::stream::refuse;
 use controller_protocol::link::{CancelAnswer, CancelRequest, ReapHead, ReapRequest};
 use members::Member;
+use process::{Bound, Echo, Environment, Run};
 use provider::RunTag;
 use reap::Scope;
 use runtime::{Record, Writer};
 use schema::frame;
 use stdx::Context as _;
-use stdx::process::{Bound, Echo, Environment, Run};
 use tempfile::NamedTempFile;
 use workspace::Workspace;
 
@@ -99,7 +99,7 @@ fn stop(id: &RunTag, held: &Path) -> Result<(), String> {
     if !super::exists(held)? {
         return Ok(());
     }
-    let mut ctl = stdx::process::command(
+    let mut ctl = process::command(
         "systemctl",
         Environment::Only(&[
             "HOME",
@@ -110,7 +110,7 @@ fn stop(id: &RunTag, held: &Path) -> Result<(), String> {
     );
     ctl.arg("--user").arg("stop").arg(&unit);
     let how = Run::new(Bound::Within(Duration::from_mins(10)), Echo::Silent);
-    if let Err(failure) = stdx::process::run(&mut ctl, how) {
+    if let Err(failure) = process::run(&mut ctl, how) {
         return if super::exists(held)? {
             Err(failure.to_string())
         } else {

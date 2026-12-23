@@ -4,6 +4,7 @@
 //! Rustup installs the toolchain that `rust-toolchain.toml` pins on first use the same way:
 //! <https://github.com/rust-lang/rustup/blob/bb60b1e89cc01a682dd16f2854329030938d3fe3/src/config.rs#L810-L812>.
 
+use std::env;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, Permissions};
@@ -12,10 +13,9 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{env, process};
 
+use process::{Bound, Echo, Environment, Failure, Run, Stream};
 use sha2::{Digest as _, Sha256};
-use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
 
 use crate::repo::STEP_TIMEOUT;
 use crate::{Result, ran, root, step, target_dir};
@@ -149,7 +149,7 @@ pub fn run_compiler_driver() -> Result<()> {
     };
     let zig = env::var_os("PUMPKIN_ZIG").ok_or("compiler driver needs PUMPKIN_ZIG")?;
     // Zig uses the last target, including when cc-rs supplies one.
-    let error = stdx::process::command(&zig, Environment::Inherited)
+    let error = process::command(&zig, Environment::Inherited)
         .arg("cc")
         .args(args)
         .args(flags)
@@ -195,7 +195,7 @@ pub fn musl_build(build: &mut Command) -> Result<()> {
 }
 
 pub fn rustc(args: &[&str]) -> Result<String> {
-    let mut command = stdx::process::command("rustc", Environment::Inherited);
+    let mut command = process::command("rustc", Environment::Inherited);
     crate::read(command.current_dir(root()).args(args), STEP_TIMEOUT)
 }
 
@@ -289,7 +289,7 @@ pub fn rustfmt() -> Result<()> {
     let quiet = Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent)
         .stdout(Stream::Discarded)
         .stderr(Stream::Discarded);
-    match stdx::process::run(&mut which, quiet) {
+    match process::run(&mut which, quiet) {
         Ok(_) => return Ok(()),
         Err(Failure::Exited { .. }) => {}
         Err(failure) => return Err(failure.to_string().into()),
@@ -301,7 +301,7 @@ pub fn rustfmt() -> Result<()> {
 }
 
 fn rustup(args: &[&str]) -> Command {
-    let mut rustup = stdx::process::command("rustup", Environment::Inherited);
+    let mut rustup = process::command("rustup", Environment::Inherited);
     rustup.current_dir(root()).args(args);
     rustup
 }
@@ -345,7 +345,7 @@ pub fn fetched(release: Release) -> Result<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let staging = format!(".{sha256}.{}.{}", process::id(), nanos.as_nanos());
+    let staging = format!(".{sha256}.{}.{}", std::process::id(), nanos.as_nanos());
     let staging = cache.join(staging);
     fs::create_dir(&staging)
         .map_err(|error| format!("making {} failed: {error}", staging.display()))?;
@@ -407,7 +407,7 @@ fn fetch(release: Release, to: &Path) -> Result<()> {
         sha256,
         member: _,
     } = release;
-    let mut curl = stdx::process::command("curl", Environment::Inherited);
+    let mut curl = process::command("curl", Environment::Inherited);
     curl.args(["--location", "--silent", "--show-error", "--fail"])
         .args(["--proto", "=https", "--tlsv1.2", "--output"])
         .arg(to)
@@ -440,10 +440,7 @@ pub fn sha256(bytes: &[u8]) -> String {
 }
 
 pub fn bsdtar() -> Result<Command> {
-    Ok(stdx::process::command(
-        fetched(BSDTAR)?,
-        Environment::Only(&[]),
-    ))
+    Ok(process::command(fetched(BSDTAR)?, Environment::Only(&[])))
 }
 
 /// Unpacks `archive` into `dir`, as a zip if its name ends in `.zip` and as a tar otherwise, then
@@ -451,14 +448,14 @@ pub fn bsdtar() -> Result<Command> {
 fn unpack(archive: &Path, dir: &Path) -> Result<()> {
     let mut unpack = if archive.extension() == Some(OsStr::new("zip")) {
         // Info-ZIP's unzip has no long options.
-        let mut unzip = stdx::process::command("unzip", Environment::Inherited);
+        let mut unzip = process::command("unzip", Environment::Inherited);
         unzip.arg("-q").arg(archive).arg("-d").arg(dir);
         unzip
     } else {
         let mut tar = if archive.extension() == Some(OsStr::new("xz")) {
             bsdtar()?
         } else {
-            stdx::process::command("tar", Environment::Inherited)
+            process::command("tar", Environment::Inherited)
         };
         tar.args(["--extract", "--file"])
             .arg(archive)

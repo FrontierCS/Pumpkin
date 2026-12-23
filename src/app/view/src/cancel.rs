@@ -3,10 +3,10 @@ use std::fs::File;
 use std::io::Read as _;
 use std::process::{Child, ExitStatus, Stdio};
 
+use process::Environment;
 use provider::RunTag;
 use serde_json::json;
 use stdx::Context as _;
-use stdx::process::Environment;
 use tempfile::TempDir;
 use voice::next;
 use workspace::Workspace;
@@ -79,11 +79,11 @@ impl Cancels {
         let said = File::create(&path).context(path.display())?;
         let also = said.try_clone().context(path.display())?;
         let exe = workspace::exe("expected it to run `pumpkin cancel`")?;
-        let mut command = stdx::process::command(exe, Environment::Inherited);
+        let mut command = process::command(exe, Environment::Inherited);
         command.arg("cancel");
         command.args(at.flags());
         command.arg(id.as_str());
-        let child = stdx::process::spawn(&mut command, Stdio::null(), said.into(), also.into())?;
+        let child = process::spawn(&mut command, Stdio::null(), said.into(), also.into())?;
         let cancel = Cancel {
             child,
             ended: None,

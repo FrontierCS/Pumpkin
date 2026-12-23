@@ -1,7 +1,7 @@
 use std::fs;
 
+use process::Environment;
 use stdx::Context as _;
-use stdx::process::{self, Environment};
 
 use crate::repo::STEP_TIMEOUT;
 use crate::{Result, read, root};

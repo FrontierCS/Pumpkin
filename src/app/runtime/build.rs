@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use stdx::process::{self, Bound, Echo, Environment, Run, command, printed};
+use process::{Bound, Echo, Environment, Run, command, printed};
 
 // Past this bound, git is taken as unable to say, as when it fails. It answers at once, so the
 // bound ends only a git that hangs, and it is TigerBeetle's default for each command that its

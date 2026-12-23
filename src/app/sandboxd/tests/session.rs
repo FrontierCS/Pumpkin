@@ -23,6 +23,7 @@ use std::{env, fs, thread};
 use carrier::{Dialer, GatewayAddress, Listener, Sockets, Unreached};
 use expect_test::{Expect, expect};
 use gateway::{Arrival, Process, Put};
+use process::Environment;
 use schema::frame;
 use schema::frame::MAX_BODY_BYTES;
 use schema::ir::{AbsolutePath, Argv, CompanionName, Env, EnvVar, Mode, Name};
@@ -35,7 +36,6 @@ use schema::sandbox::{
 };
 use serde_json::{Value, json};
 use stdx::Deadline;
-use stdx::process::Environment;
 use stdx::time::Machine;
 use test_support::{HUNG, TestDir, hung};
 
@@ -86,7 +86,7 @@ struct Sandbox {
 
 impl Sandbox {
     fn start(meeting: Meeting) -> Self {
-        let sandboxd = stdx::process::command(env!("CARGO_BIN_EXE_sandboxd"), PATH_ONLY);
+        let sandboxd = process::command(env!("CARGO_BIN_EXE_sandboxd"), PATH_ONLY);
         Self::start_with(meeting, sandboxd)
     }
 
@@ -412,7 +412,7 @@ impl Sandbox {
         if !left.is_empty() {
             // `kill` fails for any that exited meanwhile, which is as good as killed.
             let pids = left.iter().map(u32::to_string);
-            stdx::process::command("kill", PATH_ONLY)
+            process::command("kill", PATH_ONLY)
                 .args(["--signal", "KILL"])
                 .args(pids)
                 .status()
@@ -598,7 +598,7 @@ fn pattern(len: usize) -> Vec<u8> {
 #[test]
 fn inherited_ignored_child_signal() {
     // Linux reaps children itself when their parent explicitly ignores SIGCHLD.
-    let mut command = stdx::process::command("env", PATH_ONLY);
+    let mut command = process::command("env", PATH_ONLY);
     command.args(["--ignore-signal=CHLD", env!("CARGO_BIN_EXE_sandboxd")]);
     let mut sandbox = Sandbox::start_with(Meeting::Socket, command);
     let launch = sandbox.sh("exit 0", &[]);
@@ -684,7 +684,7 @@ fn full_sandbox() {
             // `sandboxd`'s own limit on its user's processes stands in for the sandbox's: either
             // fails a new process or thread alike.
             let pid = sandbox.sandboxd.id().to_string();
-            let limited = stdx::process::command("prlimit", PATH_ONLY)
+            let limited = process::command("prlimit", PATH_ONLY)
                 .args(["--pid", &pid, "--nproc=1"])
                 .status()
                 .unwrap_or_else(|error| {
@@ -742,7 +742,7 @@ fn refusals() {
             let started = sandbox.session.start(link, hung()).map(|_| ());
             lines.push(format!("stdout a link: {}", show_error(sandbox, started)));
             let fifo = sandbox.sh("true", &[]);
-            let made = stdx::process::command("mkfifo", PATH_ONLY)
+            let made = process::command("mkfifo", PATH_ONLY)
                 .arg(fifo.stdout.as_str())
                 .status();
             assert!(made.unwrap().success());
@@ -1127,7 +1127,7 @@ fn fake_gateway(sandbox: &Sandbox, name: &str) -> (UnixStream, Child) {
 }
 
 fn sandboxd(path: &OsStr, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Child {
-    let mut sandboxd = stdx::process::command(env!("CARGO_BIN_EXE_sandboxd"), PATH_ONLY);
+    let mut sandboxd = process::command(env!("CARGO_BIN_EXE_sandboxd"), PATH_ONLY);
     sandboxd
         .args(args)
         .env("PATH", path)

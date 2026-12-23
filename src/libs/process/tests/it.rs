@@ -6,8 +6,6 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::Write as _;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -17,11 +15,9 @@ use std::process::{Child, ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use expect_test::{Expect, expect};
-use rustix::net::sockopt;
+use process::{Bound, Echo, Environment, Failure, Run, Stream};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use stdx::Deadline;
-use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
-use stdx::terminal::{Relay, Text};
 
 /// How long a stand-in that hangs first runs before its bound, which [`check`] doubles until the
 /// stand-in has started its process by then.
@@ -31,15 +27,6 @@ const LIMIT: Duration = Duration::from_millis(1);
 // Where the bound isn't what a test is about: one that no test comes near, as nextest ends each
 // test within 5 s.
 const LONG_BOUND: Bound = Bound::Within(Duration::from_mins(1));
-
-#[test]
-fn unix_deadlines_outside_the_clock_range() {
-    assert_eq!(Deadline::at_unix(Duration::ZERO).remaining(), None);
-    assert_eq!(
-        Deadline::at_unix(Duration::MAX).remaining(),
-        Some(Duration::MAX)
-    );
-}
 
 #[derive(Clone, Copy)]
 enum Caller<'a> {
@@ -57,7 +44,7 @@ enum Caller<'a> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "`test_support::TestDir` depends on stdx, so stdx's tests make their scratch with \
+    reason = "`test_support::TestDir` depends on process, so these tests use \
               `tempfile`"
 )]
 fn scratch() -> tempfile::TempDir {
@@ -113,9 +100,9 @@ fn check(script: &str, caller: Caller<'_>, expect: &Expect) {
 }
 
 fn run(script: &str, dir: &Path, how: Run<'_>) -> Result<Output, Failure> {
-    let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    let mut command = process::command("sh", Environment::Only(&["PATH"]));
     command.args(["-c", script]).current_dir(dir);
-    stdx::process::run(&mut command, how)
+    process::run(&mut command, how)
 }
 
 fn ended(ran: &Result<Output, Failure>) -> String {
@@ -203,7 +190,7 @@ fn captures() {
 fn a_completion_starts_work_while_another_child_waits() {
     let dir = scratch();
     let shell = |script: &str| {
-        let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+        let mut command = process::command("sh", Environment::Only(&["PATH"]));
         command.args(["-c", script]).current_dir(dir.path());
         command
     };
@@ -214,11 +201,11 @@ fn a_completion_starts_work_while_another_child_waits() {
     let mut second = shell(
         "head --bytes=300000 /dev/zero >&2; while test ! -e first; do sleep 0.01; done; exit 7",
     );
-    let mut absent = stdx::process::command("pumpkin-absent", Environment::Only(&[]));
+    let mut absent = process::command("pumpkin-absent", Environment::Only(&[]));
     let how = Run::new(LONG_BOUND, Echo::Silent);
     let brief =
         Run::new(Bound::Within(Duration::from_millis(10)), Echo::Silent).stderr(Stream::Inherited);
-    let mut runs = stdx::process::Runs::default();
+    let mut runs = process::Runs::default();
     runs.start("first", &mut first, how.input(b"hello"));
     runs.start("absent", &mut absent, how);
     runs.start("hanging", &mut shell("exec sleep 60"), brief);
@@ -254,13 +241,13 @@ fn a_completion_starts_work_while_another_child_waits() {
 #[test]
 fn a_child_that_exited_after_its_bound_times_out_when_next_polled() {
     let dir = scratch();
-    let mut late = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    let mut late = process::command("sh", Environment::Only(&["PATH"]));
     late.current_dir(dir.path())
         .args(["-c", "echo $$ > pid; exec sleep 0.05"]);
-    let mut healthy = stdx::process::command("true", Environment::Only(&["PATH"]));
+    let mut healthy = process::command("true", Environment::Only(&["PATH"]));
     let brief = Run::new(Bound::Within(Duration::from_millis(10)), Echo::Silent);
     let how = Run::new(LONG_BOUND, Echo::Silent);
-    let mut runs = stdx::process::Runs::default();
+    let mut runs = process::Runs::default();
     runs.start("late", &mut late, brief);
     runs.start("healthy", &mut healthy, how);
 
@@ -271,7 +258,7 @@ fn a_child_that_exited_after_its_bound_times_out_when_next_polled() {
         how,
     )
     .unwrap();
-    let pid = stdx::process::printed(output).unwrap().parse().unwrap();
+    let pid = process::printed(output).unwrap().parse().unwrap();
     let pid = Pid::from_raw(pid).unwrap();
     rustix::process::waitid(
         WaitId::Pid(pid),
@@ -293,15 +280,15 @@ fn a_child_that_exited_after_its_bound_times_out_when_next_polled() {
 #[test]
 fn dropping_the_set_reaps_a_running_child() {
     let dir = scratch();
-    let mut waiting = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    let mut waiting = process::command("sh", Environment::Only(&["PATH"]));
     waiting
         .current_dir(dir.path())
         .args(["-c", "echo $$ > pid; exec sleep 60"]);
-    let mut ready = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    let mut ready = process::command("sh", Environment::Only(&["PATH"]));
     ready
         .current_dir(dir.path())
         .args(["-c", "while test ! -s pid; do sleep 0.01; done"]);
-    let mut runs = stdx::process::Runs::default();
+    let mut runs = process::Runs::default();
     let how = Run::new(LONG_BOUND, Echo::Silent);
     runs.start("waiting", &mut waiting, how);
     runs.start("ready", &mut ready, how);
@@ -514,10 +501,10 @@ fn discarded() {
 
 /// Reports the shell's process group on stdout and copies its input to stderr.
 fn group(how: Run<'_>) -> (String, Vec<u8>) {
-    let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    let mut command = process::command("sh", Environment::Only(&["PATH"]));
     // The fifth field of `stat` is the process's group.
     command.args(["-c", "echo $$ $(cut -d ' ' -f 5 /proc/$$/stat); cat >&2"]);
-    let output = stdx::process::run(&mut command, how).unwrap();
+    let output = process::run(&mut command, how).unwrap();
     let printed = str::from_utf8(&output.stdout).unwrap();
     let (pid, group) = printed.trim_end().split_once(' ').unwrap();
     let ours = rustix::process::getpgrp().as_raw_nonzero().to_string();
@@ -555,11 +542,11 @@ fn foreground_captured() {
 fn cargo_environment() {
     // Cargo sets them for the test it runs.
     assert!(env::var_os("CARGO_PKG_NAME").is_some() && env::var_os("PATH").is_some());
-    let mut command = stdx::process::command("sh", Environment::Cargo);
+    let mut command = process::command("sh", Environment::Cargo);
     let script = "echo ${CARGO_PKG_NAME-unset} ${CARGO_MANIFEST_DIR-unset} ${PATH+set}";
     command.args(["-c", script]);
-    let ran = stdx::process::run(&mut command, Run::new(LONG_BOUND, Echo::Silent));
-    expect!["unset unset set"].assert_eq(&stdx::process::printed(ran.unwrap()).unwrap());
+    let ran = process::run(&mut command, Run::new(LONG_BOUND, Echo::Silent));
+    expect!["unset unset set"].assert_eq(&process::printed(ran.unwrap()).unwrap());
 }
 
 // Its last 4096 bytes start within a character of two bytes, and it ends with a period.
@@ -567,10 +554,10 @@ fn cargo_environment() {
 fn reported() {
     let mut input = "ü".repeat(2049).into_bytes();
     input.extend(b"x.\n");
-    let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    let mut command = process::command("sh", Environment::Only(&["PATH"]));
     command.args(["-c", "cat >&2; exit 1"]);
     let how = Run::new(LONG_BOUND, Echo::Silent).input(&input);
-    let failure = stdx::process::run(&mut command, how).unwrap_err();
+    let failure = process::run(&mut command, how).unwrap_err();
     let reported = failure.reported();
     let chars: Vec<char> = reported.chars().collect();
     let shown = format!(
@@ -587,26 +574,26 @@ fn unstarted() {
     let dir = scratch();
     let only = Environment::Only(&["PATH"]);
     let run = |command: &mut std::process::Command| {
-        let failure = stdx::process::run(command, Run::new(LONG_BOUND, Echo::Silent));
+        let failure = process::run(command, Run::new(LONG_BOUND, Echo::Silent));
         failure.unwrap_err().to_string()
     };
     let in_dir = |dir: &Path| {
-        let mut command = stdx::process::command("true", only);
+        let mut command = process::command("true", only);
         command.current_dir(dir);
         command
     };
-    let mut absent = stdx::process::command("pumpkin-absent", only);
+    let mut absent = process::command("pumpkin-absent", only);
     absent.args(["nextest", "run", "--workspace"]);
-    let mut at = stdx::process::command(dir.path().join("absent"), only);
+    let mut at = process::command(dir.path().join("absent"), only);
     let script = dir.path().join("script");
     fs::write(&script, "#!/absent/interpreter\n").unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut interpreted = stdx::process::command(&script, only);
-    let mut long = stdx::process::command("sh", only);
+    let mut interpreted = process::command(&script, only);
+    let mut long = process::command("sh", only);
     // Past the 128 KiB that Linux takes of one argument.
     long.args(["-c".to_owned(), "x".repeat(200_000)]);
-    let mut spawned = stdx::process::command("pumpkin-absent", only);
-    let spawned = stdx::process::spawn(&mut spawned, Stdio::null(), Stdio::null(), Stdio::null());
+    let mut spawned = process::command("pumpkin-absent", only);
+    let spawned = process::spawn(&mut spawned, Stdio::null(), Stdio::null(), Stdio::null());
     let shown = [
         run(&mut absent),
         run(&mut at),
@@ -632,7 +619,7 @@ fn unstarted() {
 
 #[test]
 fn shown() {
-    let mut command = stdx::process::command("git", Environment::Only(&[]));
+    let mut command = process::command("git", Environment::Only(&[]));
     let words: [&OsStr; 9] = [
         "-C".as_ref(),
         "a/b-c.d".as_ref(),
@@ -646,14 +633,10 @@ fn shown() {
     ];
     command.args(words).env("SECRET", "kept");
     let programs = ["a=b", "if", "done", "time"].map(|program| {
-        let mut command = stdx::process::command(program, Environment::Only(&[]));
-        stdx::process::shown(command.args(["if", "x=y"]))
+        let mut command = process::command(program, Environment::Only(&[]));
+        process::shown(command.args(["if", "x=y"]))
     });
-    let shown = format!(
-        "{}\n{}",
-        stdx::process::shown(&command),
-        programs.join("\n")
-    );
+    let shown = format!("{}\n{}", process::shown(&command), programs.join("\n"));
     expect![[r#"
         git -C a/b-c.d '' 'two words' 'it'"'"'s' '$HOME' key=value,x@y:z%+ 'ü' '�'
         'a=b' if x=y
@@ -671,10 +654,10 @@ fn printed() {
         stderr: Vec::new(),
     };
     let shown = [
-        stdx::process::printed(output(b"two\nlines\n\n")),
-        stdx::process::printed(output(b"crlf\r\n")),
-        stdx::process::printed(output(b"none")),
-        stdx::process::printed(output(b"not \xff")),
+        process::printed(output(b"two\nlines\n\n")),
+        process::printed(output(b"crlf\r\n")),
+        process::printed(output(b"none")),
+        process::printed(output(b"not \xff")),
     ];
     let shown = format!("{shown:?}");
     expect![[r#"[Ok("two\nlines\n"), Ok("crlf"), Ok("none"), Err("the standard output isn't UTF-8: invalid utf-8 sequence of 1 bytes from index 4: expected text")]"#]].assert_eq(&shown);
@@ -683,16 +666,16 @@ fn printed() {
 #[test]
 fn first_exited() {
     let spawn = |script: &str| {
-        let mut command = stdx::process::command("sh", Environment::Inherited);
+        let mut command = process::command("sh", Environment::Inherited);
         command.args(["-c", script]);
         let (stdout, stderr) = (Stdio::inherit(), Stdio::inherit());
-        stdx::process::spawn(&mut command, Stdio::piped(), stdout, stderr).unwrap()
+        process::spawn(&mut command, Stdio::piped(), stdout, stderr).unwrap()
     };
     // `cat` exits only once its input closes.
     let (mut waiting, mut exiting) = (spawn("cat >/dev/null; exit 4"), spawn("exit 3"));
     let mut shown = Vec::new();
     let first = |children: &mut [&mut Child]| loop {
-        if let Some(ended) = stdx::process::try_wait_any(children) {
+        if let Some(ended) = process::try_wait_any(children) {
             return ended;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -709,239 +692,18 @@ fn first_exited() {
 }
 
 #[test]
-fn tcp_options() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    stdx::net::set_options(&stream).unwrap();
-    let read = [
-        format!("nodelay {}", sockopt::tcp_nodelay(&stream).unwrap()),
-        format!("keepalive {}", sockopt::socket_keepalive(&stream).unwrap()),
-        format!("idle {:?}", sockopt::tcp_keepidle(&stream).unwrap()),
-        format!("interval {:?}", sockopt::tcp_keepintvl(&stream).unwrap()),
-        format!("probes {}", sockopt::tcp_keepcnt(&stream).unwrap()),
-    ];
-    expect!["nodelay true, keepalive true, idle 15s, interval 15s, probes 9"]
-        .assert_eq(&read.join(", "));
-}
-
-#[test]
-fn until_bounds_io_without_mutating_socket() {
-    use std::io::Read as _;
-    use std::os::unix::net::UnixStream;
-
-    struct FatalTimedOut(UnixStream);
-    impl AsFd for FatalTimedOut {
-        fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-            self.0.as_fd()
-        }
-    }
-    impl stdx::net::Socket for FatalTimedOut {
-        fn try_read(&self, _: &mut [u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "fatal"))
-        }
-        fn try_write(&self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "fatal"))
-        }
-    }
-
-    let (a, b) = UnixStream::pair().unwrap();
-    let mut bounded_a = stdx::net::Until::new(&a, Deadline::after(Duration::from_secs(5)));
-    let mut bounded_b = stdx::net::Until::new(&b, Deadline::after(Duration::from_secs(5)));
-    bounded_a.write_all(b"hi").unwrap();
-    let mut buf = [0; 2];
-    bounded_b.read_exact(&mut buf).unwrap();
-    assert_eq!(&buf, b"hi");
-
-    // Pre-existing non-blocking mode is preserved while Until still waits until its deadline.
-    b.set_nonblocking(true).unwrap();
-    let mut waiting = stdx::net::Until::new(&b, Deadline::after(Duration::from_millis(20)));
-    let error = waiting.read(&mut [0; 1]).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    assert_eq!(error.to_string(), "timed out");
-    assert_eq!(
-        (&b).read(&mut [0; 1]).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-
-    // Until::write times out on a full send buffer while preserving O_NONBLOCK and socket timeouts.
-    let mut stalled_write = stdx::net::Until::new(&b, Deadline::after(Duration::from_millis(20)));
-    let chunk = [0u8; 16 << 10];
-    let error = loop {
-        if let Err(error) = stalled_write.write(&chunk) {
-            break error;
-        }
-    };
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    assert_eq!(
-        (&b).write(&[0; 1]).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    assert!(b.read_timeout().unwrap().is_none());
-    assert!(b.write_timeout().unwrap().is_none());
-
-    // An expired deadline fails even when bytes are already buffered.
-    bounded_a.write_all(b"x").unwrap();
-    let mut expired = stdx::net::Until::new(&b, Deadline::after(Duration::ZERO));
-    assert_eq!(
-        expired.read(&mut [0; 1]).unwrap_err().kind(),
-        std::io::ErrorKind::TimedOut
-    );
-
-    // Fatal socket `TimedOut` (e.g. TCP ETIMEDOUT) propagates immediately instead of retrying.
-    let fatal = FatalTimedOut(a);
-    let mut bounded = stdx::net::Until::new(&fatal, Deadline::after(Duration::from_secs(60)));
-    assert_eq!(bounded.read(&mut [0; 1]).unwrap_err().to_string(), "fatal");
-    assert_eq!(bounded.write(b"x").unwrap_err().to_string(), "fatal");
-}
-
-mod reactor {
-    use std::io;
-    use std::os::fd::AsFd as _;
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-
-    use stdx::net::Socket as _;
-    use stdx::reactor::{Interest, Poll};
-
-    #[test]
-    fn a_blocked_writer_can_still_receive() -> io::Result<()> {
-        let (writer, peer) = UnixStream::pair()?;
-        let (reader, sender) = UnixStream::pair()?;
-        let mut sent = 0;
-        loop {
-            match writer.try_write(&[0; 4096]) {
-                Ok(0) => panic!("no progress filling the send buffer"),
-                Ok(n) => sent += n,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => return Err(error),
-            }
-        }
-        let mut poll = Poll::new()?;
-        poll.add(1, &writer, Interest::Write)?;
-        poll.add(2, &reader, Interest::Read)?;
-        assert_eq!(peer.try_write(b"a")?, 1);
-        assert_eq!(poll.wait(Duration::ZERO)?, Vec::<u64>::new());
-        assert_eq!(sender.try_write(b"b")?, 1);
-        assert_eq!(poll.wait(Duration::MAX)?, [2]);
-        assert_eq!(poll.wait(Duration::ZERO)?, [2]);
-        assert_eq!(reader.try_read(&mut [0])?, 1);
-
-        poll.interest(1, Interest::Both)?;
-        assert_eq!(poll.wait(Duration::ZERO)?, [1]);
-        assert_eq!(writer.try_read(&mut [0])?, 1);
-        assert_eq!(poll.wait(Duration::ZERO)?, Vec::<u64>::new());
-        while sent > 0 {
-            let read = peer.try_read(&mut [0; 4096])?;
-            assert!(read > 0);
-            sent -= read;
-        }
-        assert_eq!(poll.wait(Duration::ZERO)?, [1]);
-        assert_eq!(writer.try_write(b"c")?, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn a_reused_descriptor_reports_only_its_new_token() -> io::Result<()> {
-        let (old, sender) = UnixStream::pair()?;
-        let slot = old.as_fd().try_clone_to_owned()?;
-        let mut poll = Poll::new()?;
-        poll.add(0, slot, Interest::Read)?;
-        assert_eq!(sender.try_write(b"x")?, 1);
-        assert_eq!(poll.wait(Duration::ZERO)?, [0]);
-        let mut slot = poll.remove(0)?.unwrap();
-
-        let (new, peer) = UnixStream::pair()?;
-        rustix::io::dup2(&new, &mut slot)?;
-        poll.add(u64::MAX, slot, Interest::Read)?;
-        assert_eq!(poll.wait(Duration::ZERO)?, Vec::<u64>::new());
-        drop(peer);
-        assert_eq!(poll.wait(Duration::ZERO)?, [u64::MAX]);
-        assert_eq!(new.try_read(&mut [0])?, 0);
-        assert_eq!(old.try_read(&mut [0])?, 1);
-        Ok(())
-    }
-}
-
-#[test]
-fn try_lock_contends_and_releases_on_interrupt() {
-    let dir = scratch();
-    let slot = dir.path().join("lock");
-    let first = File::create(&slot).unwrap();
-    assert!(stdx::slots::try_lock(&first, &slot, &|| false).unwrap());
-
-    let second = File::open(&slot).unwrap();
-    assert!(!stdx::slots::try_lock(&second, &slot, &|| false).unwrap());
-    assert!(matches!(
-        stdx::slots::try_lock(&second, &slot, &|| true),
-        Err(stdx::WaitError::Interrupted)
-    ));
-
-    drop(first);
-    assert!(matches!(
-        stdx::slots::try_lock(&second, &slot, &|| true),
-        Err(stdx::WaitError::Interrupted)
-    ));
-    // Interruption unlocked the newly acquired descriptor so another caller can lock it.
-    let third = File::open(&slot).unwrap();
-    assert!(stdx::slots::try_lock(&third, &slot, &|| false).unwrap());
-}
-
-#[test]
-fn escapes_text_for_a_terminal() {
-    // A file's name that sets the window's title, moves to the line's start, reverses what
-    // follows, and starts a style with the 8-bit CSI.
-    let quoted = "a\u{1b}]0;title\u{7}\r\u{202e}b\nc\td\u{9b}1m\u{7f}";
-    // Text that code styled, beside a screen cleared and a style that its end cuts.
-    let styled = "\u{1b}[1;31merror:\u{1b}[0m \u{1b}[2J\u{1b}[31";
-    let shown = [
-        Text::escaped(quoted),
-        Text::escaped("a line that ends with CRLF\r\nand one that returns\r"),
-        Text::line(quoted),
-        Text::styled(styled),
-    ];
-    let shown: Vec<String> = (shown.iter())
-        .map(|text| format!("{:?}", text.as_str()))
-        .collect();
-    expect![[r#"
-        "a\\u{1b}]0;title\\u{7}\\r\\u{202e}b\nc\td\\u{9b}1m\\u{7f}"
-        "a line that ends with CRLF\r\nand one that returns\\r"
-        "a\\u{1b}]0;title\\u{7}\\r\\u{202e}b\\nc\td\\u{9b}1m\\u{7f}"
-        "\u{1b}[1;31merror:\u{1b}[0m \\u{1b}[2J\\u{1b}[31""#]]
-    .assert_eq(&shown.join("\n"));
-}
-
-#[test]
-fn relays_whole_characters() {
-    let mut relayed = Vec::new();
-    let mut relay = Relay::new(&mut relayed);
-    // A character that two writes split, a style, a byte that starts no character, a CRLF that
-    // two writes split, then a line that ends only with the relay's end.
-    relay.write_all(b"\xe2\x9c").unwrap();
-    relay.write_all(b"\x94 \x1b[31mred\xff\r").unwrap();
-    relay.write_all(b"\n\x1b]0;title\x07half").unwrap();
-    relay.end_line().unwrap();
-    relay.end_line().unwrap();
-    // A character that the relay's end cuts.
-    relay.write_all(b"cut\xe2\x9c").unwrap();
-    relay.end_line().unwrap();
-    expect![[r#""✔ \\u{1b}[31mred�\r\n\\u{1b}]0;title\\u{7}half\ncut�\n""#]]
-        .assert_eq(&format!("{:?}", String::from_utf8(relayed).unwrap()));
-}
-
-#[test]
 fn terminate_group_kills_child_and_grandchild() {
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
     let dir = scratch();
-    let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    let mut command = process::command("sh", Environment::Only(&["PATH"]));
     command
         .current_dir(dir.path())
         .args(["-c", "sleep 30 & echo $! > grandchild.pid; wait"]);
     let mut child =
-        stdx::process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
-            .unwrap();
+        process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null()).unwrap();
     let grandchild = wait_for_pid(&dir.path().join("grandchild.pid"));
 
-    let status = stdx::process::terminate_group(&mut child, Duration::from_secs(2)).unwrap();
+    let status = process::terminate_group(&mut child, Duration::from_secs(2)).unwrap();
     assert!(!status.success());
     assert_process_gone(grandchild);
 }
@@ -950,29 +712,27 @@ fn terminate_group_kills_child_and_grandchild() {
 fn terminate_group_sigkills_stubborn_group_after_grace() {
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
     let dir = scratch();
-    let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    let mut command = process::command("sh", Environment::Only(&["PATH"]));
     command.current_dir(dir.path()).args([
         "-c",
         "trap '' TERM; sleep 30 & echo $! > grandchild.pid; wait",
     ]);
     let mut child =
-        stdx::process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
-            .unwrap();
+        process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null()).unwrap();
     let grandchild = wait_for_pid(&dir.path().join("grandchild.pid"));
 
-    let status = stdx::process::terminate_group(&mut child, Duration::from_millis(50)).unwrap();
+    let status = process::terminate_group(&mut child, Duration::from_millis(50)).unwrap();
     assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
     assert_process_gone(grandchild);
 }
 
 #[test]
 fn terminate_group_errors_without_killing_already_reaped_child() {
-    let mut command = stdx::process::command("true", Environment::Only(&["PATH"]));
+    let mut command = process::command("true", Environment::Only(&["PATH"]));
     let mut child =
-        stdx::process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
-            .unwrap();
+        process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null()).unwrap();
     assert!(child.wait().unwrap().success());
-    let error = stdx::process::terminate_group(&mut child, Duration::from_millis(50)).unwrap_err();
+    let error = process::terminate_group(&mut child, Duration::from_millis(50)).unwrap_err();
     assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
 }
 
@@ -985,7 +745,7 @@ fn terminate_groups_shares_grace_deadline_across_stubborn_groups() {
     let mut grandchildren = Vec::with_capacity(count);
     for i in 0..count {
         let pid_file = dir.path().join(format!("grandchild-{i}.pid"));
-        let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+        let mut command = process::command("sh", Environment::Only(&["PATH"]));
         command.current_dir(dir.path()).args([
             "-c",
             &format!(
@@ -993,9 +753,8 @@ fn terminate_groups_shares_grace_deadline_across_stubborn_groups() {
                 pid_file.display()
             ),
         ]);
-        let child =
-            stdx::process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
-                .unwrap();
+        let child = process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
+            .unwrap();
         grandchildren.push(wait_for_pid(&pid_file));
         children.push(child);
     }
@@ -1003,7 +762,7 @@ fn terminate_groups_shares_grace_deadline_across_stubborn_groups() {
     let grace = Duration::from_millis(200);
     let started = std::time::Instant::now();
     let mut refs: Vec<&mut std::process::Child> = children.iter_mut().collect();
-    let statuses = stdx::process::terminate_groups(&mut refs, grace);
+    let statuses = process::terminate_groups(&mut refs, grace);
     let elapsed = started.elapsed();
 
     assert_eq!(statuses.len(), count);

@@ -22,6 +22,7 @@ install.workspace = true
 jobs.workspace = true
 libc.workspace = true
 members.workspace = true
+process.workspace = true
 progress.workspace = true
 provider.workspace = true
 reap.workspace = true
