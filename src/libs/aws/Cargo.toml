@@ -8,6 +8,7 @@ doctest = false
 
 [dependencies]
 http-client.workspace = true
+process.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 stdx.workspace = true

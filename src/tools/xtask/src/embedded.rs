@@ -1,9 +1,8 @@
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process;
 
-use stdx::process::Environment;
+use process::Environment;
 
 use crate::repo::STEP_TIMEOUT;
 use crate::{Result, built_binary, cargo, ran, release_binary, step, tools};
@@ -85,12 +84,12 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 
 fn buildifier(dir: &Path, name: &str) -> Result<Vec<u8>> {
     let buildifier = tools::fetched(tools::BUILDIFIER)?;
-    let stripped = dir.join(format!(".{name}.stripped.{}", process::id()));
+    let stripped = dir.join(format!(".{name}.stripped.{}", std::process::id()));
     let libdir = tools::rustc(&["--print", "target-libdir"])?;
     let Some(libdir) = Path::new(&libdir).parent() else {
         return Err(format!("rustc's target-libdir {libdir} has no parent: expected one").into());
     };
-    let mut strip = stdx::process::command(libdir.join("bin/rust-objcopy"), Environment::Inherited);
+    let mut strip = process::command(libdir.join("bin/rust-objcopy"), Environment::Inherited);
     strip.arg("--strip-debug").arg(&buildifier).arg(&stripped);
     let read = ran(&mut strip, step(STEP_TIMEOUT)).and_then(|_| {
         fs::read(&stripped)

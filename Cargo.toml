@@ -33,6 +33,7 @@ markdown = { path = "src/libs/markdown" }
 members = { path = "src/app/members" }
 modal = { path = "src/providers/modal" }
 placement = { path = "src/app/placement" }
+process = { path = "src/libs/process" }
 progress = { path = "src/app/progress" }
 provider = { path = "src/app/provider" }
 reap = { path = "src/app/reap" }

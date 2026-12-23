@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime};
 use controller_protocol::link::USER;
 use host::{command, ran, run};
 use jobs::UNIT_PREFIX;
+use process::Failure;
 use stdx::Context as _;
-use stdx::process::Failure;
 use voice::Exit;
 
 pub const IDLE: Duration = Duration::from_mins(30);
@@ -53,7 +53,7 @@ fn jobs() -> Result<bool, String> {
 
 fn ssh() -> Result<bool, String> {
     let listed = run(command("loginctl", &["list-sessions", "--no-legend"]));
-    let listed = stdx::process::printed(listed.map_err(|failure| failure.to_string())?)?;
+    let listed = process::printed(listed.map_err(|failure| failure.to_string())?)?;
     // Each line starts with the session's ID.
     let ids: Vec<&str> = listed
         .lines()
@@ -69,6 +69,6 @@ fn ssh() -> Result<bool, String> {
         Err(Failure::Exited { .. }) => return Ok(true),
         Err(failure) => return Err(failure.to_string()),
     };
-    let shown = stdx::process::printed(shown)?;
+    let shown = process::printed(shown)?;
     Ok(shown.lines().any(|service| service == "sshd"))
 }

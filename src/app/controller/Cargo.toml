@@ -16,6 +16,7 @@ controller-protocol.workspace = true
 install.workspace = true
 jiff.workspace = true
 libc.workspace = true
+process.workspace = true
 progress.workspace = true
 provider.workspace = true
 reap.workspace = true

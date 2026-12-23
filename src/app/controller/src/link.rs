@@ -46,7 +46,7 @@ impl Link {
         // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/channels.c#L636-L645
         // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/clientloop.c#L2901-L2908
         let piped = Stdio::piped;
-        let mut child = stdx::process::spawn(&mut ssh, piped(), piped(), piped())?;
+        let mut child = process::spawn(&mut ssh, piped(), piped(), piped())?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {

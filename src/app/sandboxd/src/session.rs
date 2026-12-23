@@ -5,10 +5,10 @@ use std::time::Duration;
 use std::{fmt, thread};
 
 use carrier::Carried;
+use process::{Bound, Echo, Environment, Run, printed};
 use schema::frame;
 use schema::ir::GpuModel;
 use schema::sandbox::{FromSandbox, Hello, MAX_HELLO_BYTES, ToSandbox};
-use stdx::process::{self, Bound, Echo, Environment, Run, printed};
 use stdx::{Context, unpoisoned};
 
 use crate::commands::Commands;

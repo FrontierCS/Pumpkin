@@ -239,7 +239,7 @@ fn systemd_job_states(passwd: &UserPasswd) -> Result<BTreeMap<String, JobState>,
         .gid(passwd.gid)
         .env("XDG_RUNTIME_DIR", &runtime_dir);
     let listed = run(cmd).map_err(|failure| failure.to_string())?;
-    let stdout = stdx::process::printed(listed)?;
+    let stdout = process::printed(listed)?;
     Ok(parse_units(&stdout))
 }
 

@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use controller_protocol::link::USER;
 pub use pin::{ReleasePin, valid_tag};
+use process::{Bound, Echo, Environment, Failure, Run};
 pub use source::{Source, parameter_value};
 use stdx::Context as _;
-use stdx::process::{Bound, Echo, Environment, Failure, Run};
 use voice::say;
 
 pub const ADMIN: &str = "/usr/local/sbin/pumpkin-admin";
@@ -74,7 +74,7 @@ pub fn user_group_exists() -> Result<bool, String> {
 
 fn getent(database: &str, key: &str) -> Result<Option<String>, String> {
     match run(command("getent", &[database, key])) {
-        Ok(output) => stdx::process::printed(output).map(Some),
+        Ok(output) => process::printed(output).map(Some),
         Err(Failure::Exited { output, .. }) if output.status.code() == Some(2) => Ok(None),
         Err(failure) => Err(failure.to_string()),
     }
@@ -87,13 +87,13 @@ pub fn ran(program: &str, args: &[&str]) -> Result<(), String> {
 }
 
 pub fn command(program: &str, args: &[&str]) -> Command {
-    let mut command = stdx::process::command(program, Environment::Only(&["PATH"]));
+    let mut command = process::command(program, Environment::Only(&["PATH"]));
     command.args(args);
     command
 }
 
 pub fn run(mut command: Command) -> Result<Output, Failure> {
-    stdx::process::run(
+    process::run(
         &mut command,
         Run::new(Bound::Within(SYSTEM_TIMEOUT), Echo::Silent),
     )

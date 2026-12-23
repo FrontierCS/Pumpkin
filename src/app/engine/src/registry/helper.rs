@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
+use process::{Bound, Echo, Environment, Failure, Run};
 use serde::Deserialize;
-use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
 
 use super::{CredentialHelper, Login, RegistryAddress};
 

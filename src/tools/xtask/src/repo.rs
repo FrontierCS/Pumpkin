@@ -4,8 +4,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use process::{Bound, Echo, Environment, Run, printed};
 use stdx::Context as _;
-use stdx::process::{self, Bound, Echo, Environment, Run, printed};
 
 use crate::Result;
 

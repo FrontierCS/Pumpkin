@@ -10,6 +10,7 @@ doctest = false
 [dependencies]
 jobs.workspace = true
 miniz_oxide.workspace = true
+process.workspace = true
 progress.workspace = true
 provider.workspace = true
 route.workspace = true

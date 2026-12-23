@@ -18,14 +18,14 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{self, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::{env, io, thread};
 
+use process::Environment;
 use schema::ir::Env;
 use schema::sandbox::op::REASON_BYTES;
 use schema::sandbox::{ExitStatus, FromSandbox, Launch, SANDBOXCTL_PATH};
-use stdx::process::Environment;
 use stdx::{Context, unpoisoned};
 
 use crate::session::Sender;
@@ -93,7 +93,7 @@ impl Commands {
                 if let Err(error) = killed.context(KILL_FAILED) {
                     print_line(io::stderr(), format_args!("sandboxd: {error}"));
                 }
-                process::exit(1);
+                std::process::exit(1);
             }
         })?;
         Ok(Self { shared, serve_ops })
@@ -123,7 +123,7 @@ impl Commands {
         let Some((&pid, _)) = pid else {
             return Ok(());
         };
-        stdx::process::kill_group(pid).context(format_args!(
+        process::kill_group(pid).context(format_args!(
             "the command on stream {command} couldn't be killed"
         ))
     }
@@ -170,7 +170,7 @@ fn kill_everything(state: &State) -> io::Result<()> {
     if sys::gets_orphans()? {
         return sys::kill_all_others();
     }
-    let killed = state.running.keys().copied().map(stdx::process::kill_group);
+    let killed = state.running.keys().copied().map(process::kill_group);
     killed.fold(Ok(()), Result::and)
 }
 
@@ -196,7 +196,7 @@ fn spawn(launch: &Launch, serve_ops: bool) -> Result<i32, String> {
     output.write(true).create(true).truncate(true);
     let stdout = sys::open_regular(Path::new(stdout.as_str()), &mut output)?;
     let stderr = sys::open_regular(Path::new(stderr.as_str()), &mut output)?;
-    let mut command = stdx::process::command(program, Environment::Inherited);
+    let mut command = process::command(program, Environment::Inherited);
     command
         .args(argv.args())
         .envs(env.as_slice().iter().map(|var| (var.name(), var.value())));
@@ -204,7 +204,7 @@ fn spawn(launch: &Launch, serve_ops: bool) -> Result<i32, String> {
         command.env("PATH", ops_path(env));
     }
     command.current_dir(cwd.as_str()).process_group(0);
-    let child = stdx::process::spawn(&mut command, stdin, stdout.into(), stderr.into());
+    let child = process::spawn(&mut command, stdin, stdout.into(), stderr.into());
     let child = child.map_err(|mut message| {
         // The message names the command by words of its own, which have no bound but the frame's
         // that brought them. It says no more than a reason may, so that its reply fits a frame.

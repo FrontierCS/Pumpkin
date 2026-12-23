@@ -7,8 +7,8 @@ use std::path::Path;
 use std::process::Command;
 
 use markdown::Link;
+use process::{Bound, Echo, Environment, Run};
 use stdx::Context as _;
-use stdx::process::{self, Bound, Echo, Environment, Run};
 
 use crate::repo::{Repo, SHIPPED, STEP_TIMEOUT, UNSHIPPED};
 use crate::{Result, build, embedded, ran, read, root, step, tools};

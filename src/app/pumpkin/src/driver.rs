@@ -25,6 +25,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
 
+use process::Environment;
 use provider::RunTag;
 use runtime::Record;
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -32,7 +33,6 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, set_parent_process_death_signal};
 use rustix::stdio::{dup2_stderr, dup2_stdout};
 use stdx::Context;
-use stdx::process::Environment;
 
 mod used;
 
@@ -63,7 +63,7 @@ impl Driver {
     pub fn spawn(id: &RunTag, reader: crate::Reader, args: &[OsString]) -> Result<Self, String> {
         let (pipe, output) = io::pipe().context("making the driver's pipe failed")?;
         // `pumpkin` itself, even if its file is replaced meanwhile.
-        let mut command = stdx::process::command("/proc/self/exe", Environment::Inherited);
+        let mut command = process::command("/proc/self/exe", Environment::Inherited);
         // An emulator that binfmt_misc starts without its `P` flag gets the executable's path as
         // `argv[0]`. Lima registers Rosetta so. The kernel passes the other arguments on as they
         // are, so the command is the first argument, as OpenJDK gives `jspawnhelper` its mode:
@@ -81,8 +81,7 @@ impl Driver {
             .arg(reader.word())
             .arg("--")
             .args(args);
-        let child =
-            stdx::process::spawn(&mut command, Stdio::null(), output.into(), Stdio::inherit());
+        let child = process::spawn(&mut command, Stdio::null(), output.into(), Stdio::inherit());
         let child = child.context("starting the driver failed")?;
         // The command holds the pipe's write end, which must close here for its read to end
         // once the driver has closed its own.

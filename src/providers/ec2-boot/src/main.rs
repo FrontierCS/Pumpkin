@@ -27,9 +27,9 @@ use ec2_boot::{
     ATTESTATION_DIR, CONSOLE_PREFIX, CONTAINERD_NAMESPACE, Identity, Start, USER_DATA_FILE,
     start_in,
 };
+use process::{Bound, Echo, Environment, Run, command, printed};
 use schema::ir::{AbsolutePath, Argv};
 use schema::sandbox::{SANDBOXCTL_PATH, SANDBOXD_ATTESTATION, SANDBOXD_PATH};
-use stdx::process::{self, Bound, Echo, Environment, Run, command, printed};
 use stdx::{Context as _, Deadline};
 
 // The instance's metadata service, reachable by the instance host and dropped for the container.
@@ -54,7 +54,6 @@ const LAST_LINES: usize = 20;
 const LOG_READ_CAP: u64 = 64 << 10;
 
 fn main() -> ExitCode {
-    // `stdx::process` reads each command's output on threads of its own.
     stdx::abort_on_panic();
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     if args == ["stop"] {

@@ -22,10 +22,10 @@ use std::{fs, iter, thread};
 
 use containerd_provider::{Containerd, Reached};
 use expect_test::{Expect, expect_file};
+use process::Environment;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use stdx::process::Environment;
 use test_support::{BUSYBOX, TestDir, files};
 
 mod cancel;
@@ -192,7 +192,7 @@ impl Scratch {
     }
 
     fn program(&self, program: impl AsRef<Path>, args: &[&str]) -> Command {
-        let mut command = stdx::process::command(program.as_ref(), Environment::Inherited);
+        let mut command = process::command(program.as_ref(), Environment::Inherited);
         command.args(args).current_dir(&self.0);
         let home = self.0.join("home");
         fs::create_dir_all(&home).unwrap();
@@ -1224,7 +1224,7 @@ fn workflow(image: &str, argv: &[&str]) -> Value {
 }
 
 fn signal(name: &str, target: i64) -> bool {
-    let kill = stdx::process::command("kill", Environment::Inherited)
+    let kill = process::command("kill", Environment::Inherited)
         .args(["--signal", name, "--", &target.to_string()])
         .status();
     kill.unwrap().success()
@@ -1284,7 +1284,7 @@ fn local_machine() -> String {
 }
 
 fn through_shell(command: &Command, setup: &str) -> Command {
-    let mut shell = stdx::process::command("/bin/sh", Environment::Inherited);
+    let mut shell = process::command("/bin/sh", Environment::Inherited);
     shell.args(["-c", &format!("{setup} && exec \"$@\""), "sh"]);
     shell.arg(command.get_program()).args(command.get_args());
     for (name, value) in command.get_envs() {

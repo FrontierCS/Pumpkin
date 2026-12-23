@@ -282,7 +282,7 @@ fn signal_to_run_during_build_terminates_build_process_group() {
         ]);
         cmd.env("PATH", std::env::join_paths(path).unwrap())
             .env("SSL_CERT_FILE", &ca_pem);
-        let child = stdx::process::spawn(
+        let child = process::spawn(
             &mut cmd,
             std::process::Stdio::null(),
             std::process::Stdio::piped(),

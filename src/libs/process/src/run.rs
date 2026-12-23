@@ -11,11 +11,12 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use stdx::Deadline;
+use stdx::terminal::{self, Text};
+
 use super::command::{name, shown};
 use super::watch::{Group, Waited, Watched, wait_one};
 use super::{Failure, failure};
-use crate::Deadline;
-use crate::terminal::{self, Text};
 
 // Every run states its bound, as each of TigerBeetle's `exec` and `exec_options` runs within a
 // timeout, which `exec_options` lets its caller change:

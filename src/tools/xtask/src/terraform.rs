@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use stdx::process::{self, Environment};
+use process::Environment;
 
 use crate::{Result, root, tools};
 

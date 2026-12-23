@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Instant;
 
-use stdx::process::{self, Bound, Echo, Failure, Run, Runs, Stream};
+use process::{Bound, Echo, Failure, Run, Runs, Stream};
 
 use crate::repo::{Repo, STEP_TIMEOUT};
 use crate::terraform::{EXAMPLE, MODULE, Terraform};

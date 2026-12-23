@@ -4,8 +4,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use process::Failure;
 use serde::Serialize;
-use stdx::process::Failure;
 
 mod build;
 pub mod inputs;

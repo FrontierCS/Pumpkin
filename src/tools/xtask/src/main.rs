@@ -13,9 +13,9 @@ use std::process::{Command, ExitCode, Output};
 use std::time::Duration;
 
 use flags::{LiveCmd, UpdateCmd, XtaskCmd};
+use process::{Bound, Echo, Environment, Run, Stream, printed};
 use repo::{Repo, STEP_TIMEOUT};
 use stdx::Context as _;
-use stdx::process::{self, Bound, Echo, Environment, Run, Stream, printed};
 
 mod aws_certificates;
 mod ci;

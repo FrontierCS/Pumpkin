@@ -13,6 +13,7 @@ embedded.workspace = true
 engine.workspace = true
 lang.workspace = true
 placement.workspace = true
+process.workspace = true
 recipe.workspace = true
 runtime.workspace = true
 rustix = { workspace = true, features = ["process"] }

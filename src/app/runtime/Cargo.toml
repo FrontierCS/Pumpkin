@@ -23,11 +23,12 @@ sha2.workspace = true
 stdx.workspace = true
 
 [build-dependencies]
-stdx.workspace = true
+process.workspace = true
 
 [dev-dependencies]
 controller-link.workspace = true
 expect-test.workspace = true
+process.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 test-support.workspace = true
 tls.workspace = true

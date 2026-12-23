@@ -8,6 +8,7 @@ doctest = false
 
 [dependencies]
 jiff.workspace = true
+process.workspace = true
 prost.workspace = true
 rustix = { workspace = true, features = ["event", "process"] }
 schema.workspace = true
