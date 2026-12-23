@@ -15,7 +15,7 @@ use stdx::Deadline;
 use stdx::terminal::{self, Text};
 
 use super::command::{name, shown};
-use super::watch::{Group, Waited, Watched, wait_one};
+use super::watch::{Group, Process, System, Waited, Watched, wait_one};
 use super::{Failure, failure};
 
 // Every run states its bound, as each of TigerBeetle's `exec` and `exec_options` runs within a
@@ -133,7 +133,11 @@ impl<'a> Run<'a> {
 ///
 /// Panics if `how`'s bound is never reached, as one past what the clock can hold is.
 pub fn run(command: &mut Command, how: Run<'_>) -> Result<Output, Failure> {
-    let mut running = [start(command, how, how.input.unwrap_or_default())?];
+    one(command, how)
+}
+
+fn one(program: impl Launch, how: Run<'_>) -> Result<Output, Failure> {
+    let mut running = [start(program, how, how.input.unwrap_or_default())?];
     let (_, waited) = wait_one(&mut running);
     let [(report, child)] = running;
     report.finish(child, waited)
@@ -145,12 +149,22 @@ pub fn run(command: &mut Command, how: Run<'_>) -> Result<Output, Failure> {
 /// A command times out unless the set observes its exit and closed pipes by its deadline, even
 /// if it exited between calls. Dropping the set kills and reaps its unfinished commands under
 /// the rules for [`Stream`].
-pub struct Runs<T> {
-    active: Vec<(Completion<T>, Watched<Vec<u8>>)>,
+pub struct Runs<T>(Set<T, System>);
+
+type Active<T, P> = (Completion<T>, Watched<Vec<u8>, P>);
+
+struct Set<T, P: Process> {
+    active: Vec<Active<T, P>>,
     unstarted: VecDeque<(T, Failure)>,
 }
 
 impl<T> Default for Runs<T> {
+    fn default() -> Self {
+        Self(Set::default())
+    }
+}
+
+impl<T, P: Process> Default for Set<T, P> {
     fn default() -> Self {
         Self {
             active: Vec::new(),
@@ -167,10 +181,7 @@ impl<T> Runs<T> {
     ///
     /// Panics for the same invalid bound as [`run`].
     pub fn start(&mut self, tag: T, command: &mut Command, how: Run<'_>) {
-        match start(command, how, how.input.unwrap_or_default().to_owned()) {
-            Ok((report, child)) => self.active.push((Completion { tag, report }, child)),
-            Err(error) => self.unstarted.push_back((tag, error)),
-        }
+        self.0.start(tag, command, how);
     }
 }
 
@@ -178,6 +189,23 @@ impl<T> Iterator for Runs<T> {
     type Item = (T, Result<Output, Failure>);
 
     /// Waits for any command to finish while servicing the pipes and deadlines of all of them.
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
+
+impl<T, P: Process> Set<T, P> {
+    fn start(&mut self, tag: T, program: impl Launch<Child = P>, how: Run<'_>) {
+        match start(program, how, how.input.unwrap_or_default().to_owned()) {
+            Ok((report, child)) => self.active.push((Completion { tag, report }, child)),
+            Err(error) => self.unstarted.push_back((tag, error)),
+        }
+    }
+}
+
+impl<T, P: Process> Iterator for Set<T, P> {
+    type Item = (T, Result<Output, Failure>);
+
     fn next(&mut self) -> Option<Self::Item> {
         if let Some((tag, error)) = self.unstarted.pop_front() {
             return Some((tag, Err(error)));
@@ -187,7 +215,9 @@ impl<T> Iterator for Runs<T> {
         }
         let (done, waited) = wait_one(&mut self.active);
         let (Completion { tag, report }, child) = self.active.swap_remove(done);
-        let in_time = waited.map(|waited| match child.by.remaining() {
+        // The caller can leave a completed child waiting between calls to next.
+        // In a set, its end counts only if we observed it in time.
+        let in_time = waited.map(|waited| match child.process.remaining() {
             Some(_) => waited,
             None => Waited::Bound,
         });
@@ -209,7 +239,7 @@ struct Report {
 impl Report {
     fn finish(
         self,
-        child: Watched<impl AsRef<[u8]>>,
+        child: Watched<impl AsRef<[u8]>, impl Process>,
         waited: io::Result<Waited>,
     ) -> Result<Output, Failure> {
         let Self {
@@ -234,77 +264,117 @@ impl Report {
     }
 }
 
-fn start<I: AsRef<[u8]>>(
-    command: &mut Command,
+trait Launch {
+    type Child: Process;
+
+    fn name(&self) -> String;
+
+    fn launch<I>(
+        self,
+        name: &str,
+        how: Run<'_>,
+        group: Group,
+        input: I,
+    ) -> Result<Watched<I, Self::Child>, Failure>;
+}
+
+fn start<I, L: Launch>(
+    program: L,
     how: Run<'_>,
     feed: I,
-) -> Result<(Report, Watched<I>), Failure> {
-    let Run {
-        bound,
-        echo,
-        input,
-        stdout,
-        stderr,
-        foreground,
-        name: named,
-    } = how;
-    let name = named.map_or_else(|| name(command), str::to_owned);
-    let unstarted = |name| Failure::Unended {
-        name,
-        bound,
-        started: false,
-    };
-    let by = match bound {
-        Bound::Within(timeout) if timeout.is_zero() => return Err(unstarted(name)),
-        Bound::Within(timeout) => Deadline::after(timeout),
-        Bound::By(by) if by.remaining().is_none() => return Err(unstarted(name)),
-        Bound::By(by) => by,
-    };
-    assert!(
-        by.remaining() < Some(Duration::MAX),
-        "the bound of a run of `{name}` is past what the clock can hold, so it is never reached: \
-         expected one that is, as a run that is to outlive any bound starts by `spawn`"
-    );
-    if let Echo::Line = echo
-        && let Err(error) = echoed(command)
-    {
-        let expected = "expected this process's standard error to take the echo".to_owned();
-        return Err(Failure::Unstarted {
+) -> Result<(Report, Watched<I, L::Child>), Failure> {
+    let name = how.name.map_or_else(|| program.name(), str::to_owned);
+    if matches!(how.bound, Bound::Within(Duration::ZERO)) {
+        return Err(Failure::Unended {
             name,
-            error,
-            expected,
+            bound: how.bound,
+            started: false,
         });
     }
-    let stdin = input.map_or_else(Stdio::null, |_| Stdio::piped());
-    command
-        .stdin(stdin)
-        .stdout(stdio(stdout))
-        .stderr(stdio(stderr));
-    let inherited = matches!(stdout, Stream::Inherited) || matches!(stderr, Stream::Inherited);
-    let group = if foreground || inherited {
-        // This process's group by its ID, as a `Command` keeps a group that an earlier run set.
-        command.process_group(rustix::process::getpgrp().as_raw_nonzero().get());
+    let inherited =
+        matches!(how.stdout, Stream::Inherited) || matches!(how.stderr, Stream::Inherited);
+    let group = if how.foreground || inherited {
         Group::Callers
     } else {
-        // A group of its own, so that its kill reaches what the command started too.
-        command.process_group(0);
         Group::Own
     };
-    #[expect(clippy::disallowed_methods, reason = "the child is watched to its end")]
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => return Err(failure::unstarted(command, name, error)),
-    };
-    match Watched::new(child, group, by, feed) {
-        Ok(child) => Ok((
-            Report {
-                name,
-                bound,
-                stderr,
-            },
-            child,
-        )),
-        Err(error) => Err(Failure::Unwatched { name, error }),
+    let child = program.launch(&name, how, group, feed)?;
+    Ok((
+        Report {
+            name,
+            bound: how.bound,
+            stderr: how.stderr,
+        },
+        child,
+    ))
+}
+
+impl Launch for &mut Command {
+    type Child = System;
+
+    fn name(&self) -> String {
+        name(self)
+    }
+
+    fn launch<I>(
+        self,
+        name: &str,
+        how: Run<'_>,
+        group: Group,
+        feed: I,
+    ) -> Result<Watched<I>, Failure> {
+        let Run {
+            bound,
+            echo,
+            input,
+            stdout,
+            stderr,
+            ..
+        } = how;
+        let by = match bound {
+            Bound::Within(timeout) => Deadline::after(timeout),
+            Bound::By(by) if by.remaining().is_none() => {
+                return Err(Failure::Unended {
+                    name: name.to_owned(),
+                    bound,
+                    started: false,
+                });
+            }
+            Bound::By(by) => by,
+        };
+        assert!(
+            by.remaining() < Some(Duration::MAX),
+            "the bound of a run of `{name}` is past what the clock can hold, so it is never reached: \
+             expected one that is, as a run that is to outlive any bound starts by `spawn`"
+        );
+        if let Echo::Line = echo
+            && let Err(error) = echoed(self)
+        {
+            let expected = "expected this process's standard error to take the echo".to_owned();
+            return Err(Failure::Unstarted {
+                name: name.to_owned(),
+                error,
+                expected,
+            });
+        }
+        let stdin = input.map_or_else(Stdio::null, |_| Stdio::piped());
+        self.stdin(stdin)
+            .stdout(stdio(stdout))
+            .stderr(stdio(stderr));
+        // A Command keeps the group an earlier run set.
+        self.process_group(match group {
+            Group::Callers => rustix::process::getpgrp().as_raw_nonzero().get(),
+            Group::Own => 0,
+        });
+        #[expect(clippy::disallowed_methods, reason = "the child is watched to its end")]
+        let child = match self.spawn() {
+            Ok(child) => child,
+            Err(error) => return Err(failure::unstarted(self, name.to_owned(), error)),
+        };
+        System::watch(child, group, by, feed).map_err(|error| Failure::Unwatched {
+            name: name.to_owned(),
+            error,
+        })
     }
 }
 
@@ -338,3 +408,6 @@ pub fn printed(output: Output) -> Result<String, String> {
     }
     Ok(printed)
 }
+
+#[cfg(test)]
+mod tests;

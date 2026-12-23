@@ -49,14 +49,6 @@ pub fn try_wait_any(children: &mut [&mut Child]) -> Option<(usize, io::Result<Ex
     None
 }
 
-/// Kills every process in the group that `child`, unreaped, leads, and reaps `child`, giving how
-/// it exited.
-pub fn kill(child: &mut Child) -> io::Result<ExitStatus> {
-    // `Child::id` casts the child's pid_t to the u32 it returns, which `cast_signed` undoes.
-    signal_group(group_pid(child.id().cast_signed()), Signal::KILL)?;
-    child.wait()
-}
-
 /// Terminates the process group led by `child`, which must not have been reaped yet.
 ///
 /// Sends SIGTERM to the group, waits up to `grace` for `child` to exit without reaping it, then

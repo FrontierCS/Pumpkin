@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use expect_test::{Expect, expect};
 use process::{Bound, Echo, Environment, Failure, Run, Stream};
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
+use rustix::process::{Pid, Signal, WaitOptions};
 use stdx::Deadline;
 
 /// How long a stand-in that hangs first runs before its bound, which [`check`] doubles until the
@@ -239,46 +239,7 @@ fn a_completion_starts_work_while_another_child_waits() {
 }
 
 #[test]
-fn a_child_that_exited_after_its_bound_times_out_when_next_polled() {
-    let dir = scratch();
-    let mut late = process::command("sh", Environment::Only(&["PATH"]));
-    late.current_dir(dir.path())
-        .args(["-c", "echo $$ > pid; exec sleep 0.05"]);
-    let mut healthy = process::command("true", Environment::Only(&["PATH"]));
-    let brief = Run::new(Bound::Within(Duration::from_millis(10)), Echo::Silent);
-    let how = Run::new(LONG_BOUND, Echo::Silent);
-    let mut runs = process::Runs::default();
-    runs.start("late", &mut late, brief);
-    runs.start("healthy", &mut healthy, how);
-
-    // Leave the late child's exit waiting for the set to observe and reap.
-    let output = run(
-        "while test ! -s pid; do sleep 0.01; done; cat pid",
-        dir.path(),
-        how,
-    )
-    .unwrap();
-    let pid = process::printed(output).unwrap().parse().unwrap();
-    let pid = Pid::from_raw(pid).unwrap();
-    rustix::process::waitid(
-        WaitId::Pid(pid),
-        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-    )
-    .unwrap();
-    let mut outcomes: std::collections::BTreeMap<_, _> = runs.collect();
-    assert!(matches!(
-        outcomes.remove("late"),
-        Some(Err(Failure::Unended { started: true, .. }))
-    ));
-    assert!(outcomes.remove("healthy").unwrap().is_ok());
-    assert!(matches!(
-        rustix::process::waitpid(Some(pid), WaitOptions::NOHANG),
-        Err(rustix::io::Errno::CHILD)
-    ));
-}
-
-#[test]
-fn dropping_the_set_reaps_a_running_child() {
+fn the_set_reaps_children_on_completion_and_drop() {
     let dir = scratch();
     let mut waiting = process::command("sh", Environment::Only(&["PATH"]));
     waiting
@@ -287,16 +248,21 @@ fn dropping_the_set_reaps_a_running_child() {
     let mut ready = process::command("sh", Environment::Only(&["PATH"]));
     ready
         .current_dir(dir.path())
-        .args(["-c", "while test ! -s pid; do sleep 0.01; done"]);
+        .args(["-c", "while test ! -s pid; do sleep 0.01; done; echo $$"]);
     let mut runs = process::Runs::default();
     let how = Run::new(LONG_BOUND, Echo::Silent);
     runs.start("waiting", &mut waiting, how);
     runs.start("ready", &mut ready, how);
     let (tag, output) = runs.next().unwrap();
     assert_eq!(tag, "ready");
-    output.unwrap();
+    let completed = process::printed(output.unwrap()).unwrap();
+    assert_reaped(&completed);
     drop(runs);
-    let pid = fs::read_to_string(dir.path().join("pid")).unwrap();
+    let waiting = fs::read_to_string(dir.path().join("pid")).unwrap();
+    assert_reaped(&waiting);
+}
+
+fn assert_reaped(pid: &str) {
     let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
     assert!(matches!(
         rustix::process::waitpid(Some(pid), WaitOptions::NOHANG),
