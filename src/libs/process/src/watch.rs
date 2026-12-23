@@ -20,8 +20,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, WaitId, WaitIdOptions};
 use stdx::Deadline;
 
-use super::children::kill;
-use super::{FIRST_PAUSE, MAX_PAUSE};
+use super::{FIRST_PAUSE, MAX_PAUSE, kill_group};
 
 // The most of each stream that a run captures, as TigerBeetle's `exec` caps each:
 // https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L468
@@ -39,59 +38,138 @@ pub enum Group {
     Callers,
 }
 
-impl Group {
-    fn reap(self, child: &mut Child, exited: bool) -> io::Result<ExitStatus> {
-        match self {
-            // Its group is killed while the child, unreaped, leads it, so its ID names no other.
-            Self::Own => kill(child),
-            Self::Callers => {
-                if !exited {
-                    child.kill()?;
-                }
-                child.wait()
-            }
-        }
+/// A child and its nonblocking pipes. Checking for exit must leave the
+/// child unreaped so that its supervisor can still signal the group.
+pub trait Process: Sized {
+    type Input: Write;
+    type Output: Read;
+
+    fn remaining(&self) -> Option<Duration>;
+    fn exited(&self) -> io::Result<bool>;
+    fn kill_group(&mut self) -> io::Result<()>;
+    fn kill(&mut self) -> io::Result<()>;
+    fn reap(&mut self) -> io::Result<ExitStatus>;
+
+    /// Wait for progress on any run, at most until the earliest bound
+    /// or the next check for exit. All runs share one clock.
+    fn wait<T, I>(runs: &[(T, Watched<I, Self>)], timeout: Duration) -> io::Result<()>;
+}
+
+pub struct System {
+    child: Child,
+    by: Deadline,
+}
+
+impl Process for System {
+    type Input = File;
+    type Output = File;
+
+    fn remaining(&self) -> Option<Duration> {
+        self.by.remaining()
+    }
+
+    fn exited(&self) -> io::Result<bool> {
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let waited = rustix::process::waitid(WaitId::Pid(Pid::from_child(&self.child)), options)?;
+        Ok(waited.is_some())
+    }
+
+    fn kill_group(&mut self) -> io::Result<()> {
+        kill_group(self.child.id().cast_signed())
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.child.kill()
+    }
+
+    fn reap(&mut self) -> io::Result<ExitStatus> {
+        self.child.wait()
+    }
+
+    fn wait<T, I>(runs: &[(T, Watched<I, Self>)], timeout: Duration) -> io::Result<()> {
+        let mut pipes: Vec<_> = runs.iter().flat_map(|(_, run)| run.pipes()).collect();
+        wait(&mut pipes, timeout)
     }
 }
 
-pub struct Watched<I> {
-    child: Child,
+pub struct Watched<I, P: Process = System> {
+    pub process: P,
     group: Group,
-    pub by: Deadline,
-    stdout: Reading,
-    stderr: Reading,
-    stdin: Feeding<I>,
-    reaped: bool,
+    stdout: Reading<P::Output>,
+    stderr: Reading<P::Output>,
+    stdin: Feeding<I, P::Input>,
+    cleanup: Cleanup,
 }
 
-impl<I: AsRef<[u8]>> Watched<I> {
-    pub fn new(mut child: Child, group: Group, by: Deadline, input: I) -> io::Result<Self> {
-        let watched = Self {
-            stdout: Reading::new(child.stdout.take().map(OwnedFd::from), "output"),
-            stderr: Reading::new(child.stderr.take().map(OwnedFd::from), "error"),
-            stdin: Feeding {
-                pipe: child.stdin.take().map(OwnedFd::from).map(File::from),
-                input,
-                written: 0,
-            },
-            child,
-            group,
-            by,
-            reaped: false,
-        };
-        for pipe in [
-            &watched.stdout.pipe,
-            &watched.stderr.pipe,
-            &watched.stdin.pipe,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            rustix::io::ioctl_fionbio(pipe, true)?;
+impl System {
+    pub fn watch<I>(
+        mut child: Child,
+        group: Group,
+        by: Deadline,
+        input: I,
+    ) -> io::Result<Watched<I>> {
+        let stdin = child.stdin.take().map(pipe);
+        let stdout = child.stdout.take().map(pipe);
+        let stderr = child.stderr.take().map(pipe);
+        let watched = Watched::new(Self { child, by }, group, input, stdin, stdout, stderr);
+        for fd in watched.pipes() {
+            rustix::io::ioctl_fionbio(fd, true)?;
         }
         Ok(watched)
     }
+}
 
+impl<I> Watched<I, System> {
+    fn pipes(&self) -> impl Iterator<Item = PollFd<'_>> {
+        [
+            (&self.stdout.pipe, PollFlags::IN),
+            (&self.stderr.pipe, PollFlags::IN),
+            (&self.stdin.pipe, PollFlags::OUT),
+        ]
+        .into_iter()
+        .filter_map(|(pipe, flags)| pipe.as_ref().map(|file| PollFd::new(file, flags)))
+    }
+}
+
+fn pipe(fd: impl Into<OwnedFd>) -> File {
+    File::from(fd.into())
+}
+
+impl<I, P: Process> Watched<I, P> {
+    pub fn new(
+        process: P,
+        group: Group,
+        input: I,
+        stdin: Option<P::Input>,
+        stdout: Option<P::Output>,
+        stderr: Option<P::Output>,
+    ) -> Self {
+        Self {
+            process,
+            group,
+            stdout: Reading::new(stdout, "output"),
+            stderr: Reading::new(stderr, "error"),
+            stdin: Feeding {
+                pipe: stdin,
+                input,
+                written: 0,
+            },
+            cleanup: Cleanup::Pending,
+        }
+    }
+
+    fn reap(&mut self, end: End) -> io::Result<ExitStatus> {
+        match self.group {
+            // Until the leader is reaped, its ID cannot name another group.
+            Group::Own => self.process.kill_group()?,
+            Group::Callers if matches!(end, End::Stop) => self.process.kill()?,
+            Group::Callers => {}
+        }
+        self.process.reap()
+    }
+}
+
+impl<I: AsRef<[u8]>, P: Process> Watched<I, P> {
     fn advance(&mut self) -> io::Result<bool> {
         self.stdout.read()?;
         self.stderr.read()?;
@@ -99,32 +177,16 @@ impl<I: AsRef<[u8]>> Watched<I> {
         Ok(self.stdout.pipe.is_none()
             && self.stderr.pipe.is_none()
             && self.stdin.pipe.is_none()
-            && exited(&self.child)?)
-    }
-
-    fn pipes(&self) -> impl Iterator<Item = PollFd<'_>> {
-        [
-            self.stdout
-                .pipe
-                .as_ref()
-                .map(|pipe| PollFd::new(pipe, PollFlags::IN)),
-            self.stderr
-                .pipe
-                .as_ref()
-                .map(|pipe| PollFd::new(pipe, PollFlags::IN)),
-            self.stdin
-                .pipe
-                .as_ref()
-                .map(|pipe| PollFd::new(pipe, PollFlags::OUT)),
-        ]
-        .into_iter()
-        .flatten()
+            && self.process.exited()?)
     }
 
     pub fn finish(mut self, waited: io::Result<Waited>) -> io::Result<Option<Output>> {
-        let exited = matches!(waited, Ok(Waited::Ended));
-        let status = self.group.reap(&mut self.child, exited);
-        self.reaped = true;
+        let end = match waited {
+            Ok(Waited::Ended) => End::Exited,
+            Ok(Waited::Bound) | Err(_) => End::Stop,
+        };
+        let status = self.reap(end);
+        self.cleanup = Cleanup::Attempted;
         let status = status?;
         Ok((waited? == Waited::Ended).then(|| Output {
             status,
@@ -134,12 +196,24 @@ impl<I: AsRef<[u8]>> Watched<I> {
     }
 }
 
-impl<I> Drop for Watched<I> {
+impl<I, P: Process> Drop for Watched<I, P> {
     fn drop(&mut self) {
-        if !self.reaped {
-            let _ = self.group.reap(&mut self.child, false);
+        if matches!(self.cleanup, Cleanup::Pending) {
+            let _ = self.reap(End::Stop);
         }
     }
+}
+
+// A failed kill also ends supervision. Drop must not repeat it.
+enum Cleanup {
+    Pending,
+    Attempted,
+}
+
+#[derive(Clone, Copy)]
+enum End {
+    Exited,
+    Stop,
 }
 
 /// Why [`wait_one`] stopped waiting for a run.
@@ -153,7 +227,9 @@ pub enum Waited {
 
 /// The index of the first run that has ended or reached its bound, with which it did. A failure to
 /// watch is given for the run it concerns, or for the first when waiting on them all fails.
-pub fn wait_one<T, I: AsRef<[u8]>>(runs: &mut [(T, Watched<I>)]) -> (usize, io::Result<Waited>) {
+pub fn wait_one<T, I: AsRef<[u8]>, P: Process>(
+    runs: &mut [(T, Watched<I, P>)],
+) -> (usize, io::Result<Waited>) {
     let mut pause = FIRST_PAUSE;
     loop {
         let mut timeout = pause;
@@ -163,13 +239,12 @@ pub fn wait_one<T, I: AsRef<[u8]>>(runs: &mut [(T, Watched<I>)]) -> (usize, io::
                 Ok(true) => return (index, Ok(Waited::Ended)),
                 Err(error) => return (index, Err(error)),
             }
-            let Some(left) = run.by.remaining() else {
+            let Some(left) = run.process.remaining() else {
                 return (index, Ok(Waited::Bound));
             };
             timeout = timeout.min(left);
         }
-        let mut pipes: Vec<_> = runs.iter().flat_map(|(_, run)| run.pipes()).collect();
-        if let Err(error) = wait(&mut pipes, timeout) {
+        if let Err(error) = P::wait(runs, timeout) {
             return (0, Err(error));
         }
         pause = (pause * 2).min(MAX_PAUSE);
@@ -189,24 +264,17 @@ fn wait(ready: &mut [PollFd<'_>], pause: Duration) -> io::Result<()> {
     }
 }
 
-/// Whether `child` has exited, leaving it unreaped.
-fn exited(child: &Child) -> io::Result<bool> {
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    let waited = rustix::process::waitid(WaitId::Pid(Pid::from_child(child)), options)?;
-    Ok(waited.is_some())
-}
-
 /// An output of the child's, the standard `stream`, read until its pipe closes.
-struct Reading {
-    pipe: Option<File>,
+struct Reading<R> {
+    pipe: Option<R>,
     read: Vec<u8>,
     stream: &'static str,
 }
 
-impl Reading {
-    fn new(fd: Option<OwnedFd>, stream: &'static str) -> Self {
+impl<R: Read> Reading<R> {
+    fn new(pipe: Option<R>, stream: &'static str) -> Self {
         Self {
-            pipe: fd.map(File::from),
+            pipe,
             read: Vec::new(),
             stream,
         }
@@ -245,13 +313,13 @@ impl Reading {
 }
 
 /// The child's standard input, closed once the full input has been written.
-struct Feeding<I> {
-    pipe: Option<File>,
+struct Feeding<I, W> {
+    pipe: Option<W>,
     input: I,
     written: usize,
 }
 
-impl<I: AsRef<[u8]>> Feeding<I> {
+impl<I: AsRef<[u8]>, W: Write> Feeding<I, W> {
     /// Writes what the pipe takes, and closes it once it has taken all.
     fn write(&mut self) -> io::Result<()> {
         let Some(pipe) = &mut self.pipe else {
