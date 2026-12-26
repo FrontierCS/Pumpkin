@@ -161,7 +161,6 @@ pub fn run_compiler_driver() -> Result<()> {
 pub fn musl_build(build: &mut Command) -> Result<()> {
     let zig = fetched(ZIG)?;
     let target = target_dir()?;
-    musl_rustflags(build, &target)?;
     let drivers = target.join("musl-cc");
     fs::create_dir_all(&drivers)
         .map_err(|error| format!("making {} failed: {error}", drivers.display()))?;
@@ -174,6 +173,9 @@ pub fn musl_build(build: &mut Command) -> Result<()> {
         })?;
     }
     build
+        // Even empty, it overrides `RUSTFLAGS` and Cargo config, so that a release takes no
+        // compiler flags from the machine that builds it.
+        .env("CARGO_ENCODED_RUSTFLAGS", "")
         .env("ZIG_LIB_DIR", zig.with_file_name("lib"))
         .env("ZIG_GLOBAL_CACHE_DIR", target.join("musl-cc/cache"))
         .env("PUMPKIN_ZIG", &zig)
@@ -191,58 +193,6 @@ pub fn musl_build(build: &mut Command) -> Result<()> {
             "CFLAGS_x86_64_unknown_linux_musl",
             "-Xclang -source-date-epoch -Xclang 0",
         );
-    Ok(())
-}
-
-pub fn rustc(args: &[&str]) -> Result<String> {
-    let mut command = process::command("rustc", Environment::Inherited);
-    crate::read(command.current_dir(root()).args(args), STEP_TIMEOUT)
-}
-
-fn musl_rustflags(build: &mut Command, target: &Path) -> Result<()> {
-    let cargo_home = env::var_os("CARGO_HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
-        .ok_or("cannot locate Cargo's source cache: set CARGO_HOME")?;
-    let sysroot = rustc(&["--print", "sysroot"])?;
-    let version = rustc(&["--version", "--verbose"])?;
-    let hash = version
-        .lines()
-        .find_map(|line| line.strip_prefix("commit-hash: "))
-        .ok_or("rustc reported no commit hash")?;
-    // With rust-src installed rustc uses its local paths. Otherwise it uses /rustc/<hash>.
-    let sources = Path::new(&sysroot).join("lib/rustlib/src/rust");
-    let cargo_home = root().join(cargo_home);
-    let canonical_home = cargo_home
-        .canonicalize()
-        .map_err(|error| format!("resolving {} failed: {error}", cargo_home.display()))?;
-    build.env("CARGO_HOME", &canonical_home);
-    let rust_sources = format!("/rustc/{hash}");
-    let mut remaps = [
-        (root(), "."),
-        (&canonical_home, "/cargo"),
-        (target, "/target"),
-        (&sources, rust_sources.as_str()),
-    ];
-    // rustc applies the last matching rule. A cache may live inside the checkout.
-    remaps.sort_by_key(|(from, _)| from.components().count());
-    // An inherited RUSTFLAGS (even an empty one) takes precedence over target rustflags in
-    // Cargo config. Use Cargo's encoded form so static builds always get these exact flags.
-    let mut flags = Vec::new();
-    for (from, to) in remaps {
-        let path = from
-            .to_str()
-            .filter(|s| !s.contains('\x1f'))
-            .ok_or_else(|| {
-                format!(
-                    "cannot pass {} to Cargo: use a UTF-8 path without unit separators",
-                    from.display()
-                )
-            })?;
-        flags.push(format!("--remap-path-prefix={path}={to}"));
-    }
-    build.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"));
     Ok(())
 }
 
