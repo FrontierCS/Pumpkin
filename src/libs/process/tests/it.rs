@@ -6,13 +6,14 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::{BufRead as _, BufReader};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, ExitStatus, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use expect_test::{Expect, expect};
 use process::{Bound, Echo, Environment, Failure, Run, Stream};
@@ -657,105 +658,56 @@ fn first_exited() {
     .assert_eq(&shown.join("\n"));
 }
 
-#[test]
-fn terminate_group_kills_child_and_grandchild() {
+/// Starts `sh` on `script` as the leader of a process group. The script starts another process in
+/// the group, and prints its ID, which this returns.
+fn led_group(script: &str) -> (Child, Pid) {
+    // This process adopts, and so can reap, what outlives the leader.
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
-    let dir = scratch();
     let mut command = process::command("sh", Environment::Only(&["PATH"]));
-    command
-        .current_dir(dir.path())
-        .args(["-c", "sleep 30 & echo $! > grandchild.pid; wait"]);
-    let mut child =
-        process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null()).unwrap();
-    let grandchild = wait_for_pid(&dir.path().join("grandchild.pid"));
-
-    let status = process::terminate_group(&mut child, Duration::from_secs(2)).unwrap();
-    assert!(!status.success());
-    assert_process_gone(grandchild);
+    command.args(["-c", script]);
+    let mut leader =
+        process::spawn_group(&mut command, Stdio::null(), Stdio::piped(), Stdio::null()).unwrap();
+    let mut started = String::new();
+    BufReader::new(leader.stdout.take().unwrap())
+        .read_line(&mut started)
+        .unwrap();
+    let started = Pid::from_raw(started.trim().parse().unwrap()).unwrap();
+    (leader, started)
 }
 
 #[test]
-fn terminate_group_sigkills_stubborn_group_after_grace() {
-    rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
-    let dir = scratch();
-    let mut command = process::command("sh", Environment::Only(&["PATH"]));
-    command.current_dir(dir.path()).args([
-        "-c",
-        "trap '' TERM; sleep 30 & echo $! > grandchild.pid; wait",
-    ]);
-    let mut child =
-        process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null()).unwrap();
-    let grandchild = wait_for_pid(&dir.path().join("grandchild.pid"));
-
-    let status = process::terminate_group(&mut child, Duration::from_millis(50)).unwrap();
-    assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
-    assert_process_gone(grandchild);
+fn a_group_that_heeds_sigterm_ends_before_the_grace_passes() {
+    let (mut leader, started) = led_group("sleep 30 >/dev/null & echo $!; wait");
+    process::terminate_groups(&mut [&mut leader], Duration::from_mins(1));
+    assert!(!leader.try_wait().unwrap().unwrap().success());
+    assert_process_gone(started);
 }
 
 #[test]
-fn terminate_group_errors_without_killing_already_reaped_child() {
-    let mut command = process::command("true", Environment::Only(&["PATH"]));
-    let mut child =
-        process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null()).unwrap();
-    assert!(child.wait().unwrap().success());
-    let error = process::terminate_group(&mut child, Duration::from_millis(50)).unwrap_err();
-    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
-}
-
-#[test]
-fn terminate_groups_shares_grace_deadline_across_stubborn_groups() {
-    rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
-    let dir = scratch();
-    let count = 4;
-    let mut children = Vec::with_capacity(count);
-    let mut grandchildren = Vec::with_capacity(count);
-    for i in 0..count {
-        let pid_file = dir.path().join(format!("grandchild-{i}.pid"));
-        let mut command = process::command("sh", Environment::Only(&["PATH"]));
-        command.current_dir(dir.path()).args([
-            "-c",
-            &format!(
-                "trap '' TERM; sleep 30 & echo $! > {}; wait",
-                pid_file.display()
-            ),
-        ]);
-        let child = process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
-            .unwrap();
-        grandchildren.push(wait_for_pid(&pid_file));
-        children.push(child);
-    }
-
+fn groups_that_ignore_sigterm_are_killed_once_they_shared_the_grace() {
+    let mut groups: Vec<_> = (0..4)
+        .map(|_| led_group("trap '' TERM; sleep 30 >/dev/null & echo $!; wait"))
+        .collect();
     let grace = Duration::from_millis(200);
-    let started = std::time::Instant::now();
-    let mut refs: Vec<&mut std::process::Child> = children.iter_mut().collect();
-    let statuses = process::terminate_groups(&mut refs, grace);
-    let elapsed = started.elapsed();
-
-    assert_eq!(statuses.len(), count);
-    for status in statuses {
-        assert_eq!(status.unwrap().signal(), Some(Signal::KILL.as_raw()));
+    let began = Instant::now();
+    let mut leaders: Vec<_> = groups.iter_mut().map(|(leader, _)| leader).collect();
+    process::terminate_groups(&mut leaders, grace);
+    let took = began.elapsed();
+    assert!(took >= grace && took < grace * 3, "took {took:?}");
+    for (mut leader, started) in groups {
+        let status = leader.try_wait().unwrap().unwrap();
+        assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
+        assert_process_gone(started);
     }
-    for grandchild in grandchildren {
-        assert_process_gone(grandchild);
-    }
-    // Sequential cancellation would take >= 4 * 200ms = 800ms; shared grace finishes near 200ms.
-    assert!(
-        elapsed < grace * 3,
-        "expected shared grace deadline (~{grace:?}), took {elapsed:?}"
-    );
 }
 
-fn wait_for_pid(path: &Path) -> Pid {
-    let deadline = Deadline::after(Duration::from_secs(5));
-    loop {
-        if let Ok(text) = fs::read_to_string(path)
-            && let Ok(raw) = text.trim().parse::<i32>()
-        {
-            return Pid::from_raw(raw).unwrap();
-        }
-        assert!(deadline.remaining().is_some(), "timed out waiting for pid");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+#[test]
+fn a_group_whose_leader_was_reaped_is_left_alone() {
+    let (mut leader, started) = led_group("sleep 0.5 >/dev/null & echo $!");
+    assert!(leader.wait().unwrap().success());
+    process::terminate_groups(&mut [&mut leader], Duration::ZERO);
+    let ended = rustix::process::waitpid(Some(started), WaitOptions::empty()).unwrap();
+    assert_eq!(ended.unwrap().1.exit_status(), Some(0));
 }
 
 fn assert_process_gone(pid: Pid) {
@@ -768,7 +720,7 @@ fn assert_process_gone(pid: Pid) {
         assert!(status.is_ok(), "unexpected waitpid error: {status:?}");
         assert!(
             deadline.remaining().is_some(),
-            "grandchild {pid:?} survived terminate_group"
+            "process {pid:?} is still running"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
