@@ -8,7 +8,6 @@ use http_client::http::request::Builder;
 use http_client::http::{HeaderValue, Request, Uri};
 use http_client::live;
 use stdx::{Context as _, Deadline};
-use tls::Client;
 
 const BASE: &str = "http://169.254.169.254/latest";
 const TOKEN_TTL_HEADER: &str = "X-aws-ec2-metadata-token-ttl-seconds";
@@ -79,14 +78,13 @@ impl Imds {
 
     fn fetch(&self, item: Item) -> Result<Ipv4Addr, String> {
         let by = Deadline::after(IMDS_TIMEOUT);
-        let tls = Client::web_pki();
         let token = Request::put(format!("{}/api/token", self.base))
             .header(TOKEN_TTL_HEADER, TOKEN_TTL_SECONDS);
-        let raw = read(token, &tls, by)?;
+        let raw = read(token, by)?;
         let token = Token::parse(&raw)?;
         let request = Request::get(format!("{}/meta-data/{}", self.base, item.path()))
             .header(TOKEN_HEADER, token.0);
-        let body = read(request, &tls, by)?;
+        let body = read(request, by)?;
         let address = body.trim();
         address.parse().map_err(|_| {
             let shown = address.replace(raw.trim(), "[redacted]");
@@ -100,13 +98,13 @@ impl Imds {
     }
 }
 
-fn read(request: Builder, tls: &Client, by: Deadline) -> Result<String, String> {
+fn read(request: Builder, by: Deadline) -> Result<String, String> {
     let request = request
         .body(Vec::new())
         .context("building the IMDSv2 request")?;
     let url = request.uri().clone();
     let left = by.remaining().ok_or_else(|| failed(&url, "timed out"))?;
-    let response = live::send(request, tls, left, left).map_err(|error| failed(&url, error))?;
+    let response = live::send_http(request, left, left).map_err(|error| failed(&url, error))?;
     let status = response.status();
     if !status.is_success() {
         return Err(failed(&url, format_args!("status {status}")));

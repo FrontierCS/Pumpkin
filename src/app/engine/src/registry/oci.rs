@@ -452,13 +452,11 @@ impl Registry {
                 .host()
                 .and_then(Host::parse_uri_host)
                 .is_some_and(|host| host.is_loopback());
-        if !local && uri.scheme_str() != Some("https") {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "registry requests require HTTPS",
-            ));
+        if local {
+            live::send_http(request, timeout, timeout)
+        } else {
+            live::send_https(request, &self.client, timeout, timeout)
         }
-        live::send(request, &self.client, timeout, timeout)
     }
 }
 

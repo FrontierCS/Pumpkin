@@ -88,10 +88,7 @@ impl Exchange {
             Method::GET if body.is_empty() => None,
             _ => return Err(ErrorKind::InvalidInput.into()),
         };
-        if parts.version != Version::HTTP_11
-            || !matches!(parts.uri.scheme_str(), Some("http" | "https"))
-            || !authority(&parts.uri)
-        {
+        if parts.version != Version::HTTP_11 || !authority(&parts.uri) {
             return Err(ErrorKind::InvalidInput.into());
         }
         for name in [

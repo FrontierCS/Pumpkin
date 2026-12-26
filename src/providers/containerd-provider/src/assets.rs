@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use containerd::READ_ONLY_TMP;
-use http_client::http::uri::Scheme;
 use http_client::http::{Request, StatusCode, Uri, header};
-use http_client::live::{Body, send};
+use http_client::live::{Body, send_https};
 use http_client::redirect;
 use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
 use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
@@ -39,9 +38,6 @@ impl AssetCache {
     fn get(&self, url: &str, by: Deadline) -> io::Result<Body> {
         let mut uri: Uri = url.parse().map_err(io::Error::other)?;
         for _ in 0..=MAX_REDIRECTS {
-            if uri.scheme() != Some(&Scheme::HTTPS) {
-                return Err(io::Error::other("asset downloads require HTTPS"));
-            }
             let left = by.remaining().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -51,7 +47,7 @@ impl AssetCache {
             let request = Request::get(uri.clone())
                 .body(Vec::new())
                 .map_err(io::Error::other)?;
-            let response = send(request, &self.tls, left, STALL_TIMEOUT)?;
+            let response = send_https(request, &self.tls, left, STALL_TIMEOUT)?;
             match response.status() {
                 status if status.is_success() => return Ok(response.into_body()),
                 StatusCode::MOVED_PERMANENTLY

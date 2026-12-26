@@ -1,9 +1,10 @@
 use std::io::ErrorKind;
+use std::time::Duration;
 
 use ureq_proto::parser::try_parse_request;
 
 use crate::http::Request;
-use crate::{Exchange, Step, redirect};
+use crate::{Exchange, Step, live, redirect};
 
 const URL: &str = "https://api.example:8443/v1/responses?stream=true";
 const CHUNKED: &str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n";
@@ -263,4 +264,25 @@ fn malformed_and_oversized_heads_fail_before_delivery() {
         }
     }
     assert_eq!(oversized.len() - bytes.len(), 64 * 1024);
+}
+
+#[test]
+fn send_http_and_send_https_require_matching_url_schemes() {
+    let timeout = Duration::from_secs(5);
+    let secured = Request::get("https://127.0.0.1/path")
+        .body(Vec::new())
+        .unwrap();
+    assert!(matches!(
+        live::send_http(secured, timeout, timeout),
+        Err(e) if e.kind() == ErrorKind::InvalidInput
+    ));
+
+    let plain = Request::get("http://127.0.0.1/path")
+        .body(Vec::new())
+        .unwrap();
+    let tls = tls::Client::web_pki();
+    assert!(matches!(
+        live::send_https(plain, &tls, timeout, timeout),
+        Err(e) if e.kind() == ErrorKind::InvalidInput
+    ));
 }
