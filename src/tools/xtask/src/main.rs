@@ -146,10 +146,7 @@ fn test(package: Option<&str>, filter: Option<&str>) -> Result<()> {
     if embeds(package)? {
         embedded::build(embedded::Profile::Debug)?;
     }
-    let mut test = subcommand(
-        tools::NEXTEST,
-        &["nextest", "run", "--locked", "--ignore-default-filter"],
-    )?;
+    let mut test = subcommand(tools::NEXTEST, &["nextest", "run", "--locked"])?;
     match package {
         Some(package) => test.args(["--package", package]),
         None => test.arg("--workspace"),

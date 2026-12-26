@@ -25,8 +25,7 @@ use stdx::Deadline;
 // The floor: the doubling finds the bound by which `sh` starts on this machine.
 const LIMIT: Duration = Duration::from_millis(1);
 
-// Where the bound isn't what a test is about: one that no test comes near, as nextest ends each
-// test within 5 s.
+// Where the bound isn't what a test is about: one that no test comes near.
 const LONG_BOUND: Bound = Bound::Within(Duration::from_mins(1));
 
 #[derive(Clone, Copy)]
@@ -336,7 +335,7 @@ fn unended_fed() {
     let input = vec![b'x'; 1 << 20];
     let how = Run::new(Bound::Within(Duration::from_millis(500)), Echo::Silent).input(&input);
     check(
-        "exec 3<&0; sleep 5 <&3 >/dev/null 2>&1 3<&- & exit 0",
+        "exec 3<&0; sleep 60 <&3 >/dev/null 2>&1 3<&- & exit 0",
         Caller::Runs(how),
         &expect![[r#"
             `sh` didn't end within 0.5 s, so it was killed: expected it to end by then

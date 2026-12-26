@@ -11,8 +11,7 @@ xflags::xflags! {
         }
         /// Run the checks every PR must pass.
         cmd ci {
-            /// Also run the slower checks that a release needs: the release embed, rustdoc, the
-            /// doctests, Terraform, and the tests that fail on a loaded machine.
+            /// Also run the slower checks that a release needs.
             optional --full
         }
         /// Check a Markdown draft for links to code at a revision that moves, and retired words.

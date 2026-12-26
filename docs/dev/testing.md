@@ -6,6 +6,8 @@ Test behavior that a caller relies on. Use an integration test when the public i
 
 Each integration test binary links the package again. Keep at most one per package, with a single entry point under `tests/`.
 
+Make sure that a test fails when what it checks is broken. A bug often makes Pumpkin wait where it should act, as when it no longer kills a child. Nextest kills a test that runs for too long, so let a stand-in that must be killed outlast that limit.
+
 A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
 
 ## Snapshots
@@ -42,12 +44,10 @@ For a Rust API, use a rustdoc example with an assertion. `cargo xtask ci --full`
 
 CI has two tiers, and the author runs both by hand. GitHub runs nothing for a PR. `src/tools/xtask/src/ci.rs` orders the checks.
 
-- `cargo xtask ci` runs on every finished change. It leaves out the slow tests that `default-filter` in `.config/nextest.toml` lists, which time out on a busy machine.
-- `cargo xtask ci --full` also runs the slower checks, among them those tests. An author runs it on a change to `sandboxd`, `ec2-boot` or the dependencies, features or linker settings they build with, to a doc comment or a doctest, to `deploy/aws`, or to one of the slow tests or their timeout. The maintainer of a release runs it on the release candidate.
+- `cargo xtask ci` runs on every finished change.
+- `cargo xtask ci --full` also runs the slower checks that a release needs. An author runs it on a change to `sandboxd`, `ec2-boot` or the dependencies, features or linker settings they build with, to a doc comment or a doctest, or to `deploy/aws`. The maintainer of a release runs it on the release candidate.
 
-`cargo xtask test` runs the slow tests too, with the limit that `.config/nextest.toml` gives them.
-
-The repository lint is the test `tidy_repository::repository_tidy`, in `src/tools/xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, and test it in `src/tools/xtask/tests/it/main.rs`. API bans are in `.clippy.toml`, and test timeouts and the slow tests in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
+The repository lint is the test `tidy_repository::repository_tidy`, in `src/tools/xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, and test it in `src/tools/xtask/tests/it/main.rs`. API bans are in `.clippy.toml`, and test timeouts in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
 
 CI retries a failed test. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run.
 

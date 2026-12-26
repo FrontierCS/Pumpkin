@@ -191,12 +191,7 @@ fn build_tests<'a>(runs: &mut Runs<(Check<'a>, String)>, files: Option<&'a Vec<S
 
 fn start_tests(runs: &mut Runs<(Check<'_>, String)>, nextest: Option<PathBuf>, full: bool) {
     if let Some(program) = nextest {
-        let selection: &[&str] = if full {
-            &["--workspace", "--ignore-default-filter"]
-        } else {
-            &["--workspace"]
-        };
-        Check::Nextest.start(runs, self::nextest(&program, selection));
+        Check::Nextest.start(runs, self::nextest(&program, &["--workspace"]));
     }
     if full {
         let mut doc = cargo(&["test", "--doc", "--workspace", "--locked", "--quiet"]);
