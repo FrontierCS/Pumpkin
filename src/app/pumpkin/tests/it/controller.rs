@@ -3408,6 +3408,29 @@ fn view_asks_ec2_once_no_link_opens() {
 }
 
 #[test]
+fn view_says_its_key_is_refused_on_reopening() {
+    let scratch = Scratch::new();
+    let (client, driver, [ended, _]) = viewed(&scratch);
+    served(&scratch);
+    scratch.write("bin/cut-out", "1000");
+    let served = Served::of(on_client(&scratch, &client, &["view"]));
+    scratch.write("bin/refused", "");
+    let window = format!("/api/runs/{ended}/log?at=0");
+    let step = got(&served, &window, &["end"]);
+    drop(driver);
+    let key = fs::read_to_string(scratch.0.join("client/.config/pumpkin/ssh/key.pub")).unwrap();
+    check(
+        &scratch,
+        &step,
+        &[(ended, "<ended>"), (key.trim_end(), "<key.pub>")],
+        &expect![[r#"
+            GET /api/runs/<ended>/log?at=0
+            HTTP/1.1 502 Bad Gateway
+            "controller `alice` refused this machine's key: ask its admin to add this line under your name in deploy/aws's `members`, and to apply: \"<key.pub>\". If the key is listed already, run the command again in a minute, once the controller has copied the list; asking EC2 whether it runs failed too: `aws --version` failed with exit status: 1 and wrote nothing to standard error: expected it to exit with 0""#]],
+    );
+}
+
+#[test]
 fn view_reopens_between_requests() {
     let scratch = Scratch::new();
     let (client, driver, [id, _]) = viewed(&scratch);

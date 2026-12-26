@@ -186,7 +186,7 @@ fn together(
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             {
                 Ok(stored) => complete &= stored,
-                Err(Unlinked::Cut { said, .. }) => cut = Some(said),
+                Err(Unlinked::Cut(said)) => cut = Some(said),
                 Err(error) => return Err(error),
             }
         }

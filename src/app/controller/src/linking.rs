@@ -30,7 +30,7 @@ impl Build {
 }
 
 pub enum Unlinked {
-    Cut { said: String, denied: bool },
+    Cut(String),
     HostKey(String),
     Failed(String),
 }
@@ -123,11 +123,7 @@ impl Reached {
                     self.location.failed(&self.name, &found, &error)?;
                     return Err(error);
                 }
-                Err(Unlinked::Cut { denied: true, .. }) => return Err(self.key_refused()?),
-                Err(Unlinked::Cut {
-                    said,
-                    denied: false,
-                }) => said,
+                Err(Unlinked::Cut(said)) => said,
             };
             if attempt == OPENINGS {
                 let hosts = self.kept.join("known_hosts");
@@ -171,7 +167,7 @@ impl Reached {
                 self.linked = Some((linked, found));
                 Ok(Attempt::Done(answer))
             }
-            Err(Unlinked::Cut { said, .. }) => Ok(Attempt::Cut {
+            Err(Unlinked::Cut(said)) => Ok(Attempt::Cut {
                 reason: said,
                 at: found,
             }),
@@ -254,14 +250,17 @@ fn unanswered(reached: &Reached, said: &Said, error: Unanswered) -> Unlinked {
             // OpenSSH's fatal when the server refuses every key, in its own form, which an error of
             // another program that `ssh` runs, such as `Permission denied (os error 13)`, isn't.
             // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/sshconnect2.c#L543
-            let denied = last
-                .is_some_and(|line| line.contains(": Permission denied (") && line.ends_with(")."));
+            if last
+                .is_some_and(|line| line.contains(": Permission denied (") && line.ends_with(")."))
+            {
+                return Unlinked::Failed(reached.key_refused());
+            }
             let said = last.map_or(ended, |line| format!("ssh says: {line}"));
             let said = format!("controller `{name}` didn't answer: {said}");
             if host_refused {
                 Unlinked::HostKey(reached.host_refused(&said))
             } else {
-                Unlinked::Cut { said, denied }
+                Unlinked::Cut(said)
             }
         }
         Unanswered::Failed(error) => failed(reached, &error),
