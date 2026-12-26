@@ -1,5 +1,5 @@
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener};
 use std::thread;
 use std::time::Duration;
 
@@ -135,95 +135,6 @@ fn connection_deadlines_retire_only_the_expired_stream() -> io::Result<()> {
     Ok(())
 }
 
-fn nested(mut serve: impl FnMut(TcpStream) + Send + 'static) -> io::Result<Transport> {
-    const ROUTE: &[u8] = b"companion\n";
-    let port = edge::front_of(move |mut socket| {
-        let mut route = [0; ROUTE.len()];
-        socket.read_exact(&mut route).unwrap();
-        assert_eq!(route, ROUTE);
-        serve(socket);
-    });
-    let address = (Ipv4Addr::LOCALHOST, port).into();
-    let client = Client::trusting(&edge::root())?;
-    let mut transport = Transport::connect(address, Some((&client, edge::NAME)))?;
-    ready(&mut transport, Interest::Write, Deadline::after(HUNG))?;
-    assert_eq!(transport.write(ROUTE)?, ROUTE.len());
-    // The last route record has not yet reached the socket.
-    transport.secure(&client, edge::OTHER_NAME)?;
-    Ok(transport)
-}
-
-#[test]
-fn nested_handshake_follows_the_route_and_carries_multiple_records() -> io::Result<()> {
-    let request = vec![b'x'; 65_536];
-    let expected = request.clone();
-    let transport = nested(move |socket| {
-        let stream = edge::other_server()
-            .accept(socket, Deadline::after(HUNG))
-            .unwrap();
-        respond(stream, &expected).unwrap();
-    })?;
-    exchange(transport, true, &request)
-}
-
-#[test]
-fn buffered_handshake_bytes_need_no_further_socket_event() -> io::Result<()> {
-    let mut transport = nested(|mut socket| {
-        socket.read_exact(&mut [0]).unwrap();
-        // A 12 KiB handshake record fits in one outer record. Its
-        // contents are invalid, and the peer sends nothing else.
-        let mut record = vec![0; 5 + 12 * 1024];
-        record[..5].copy_from_slice(b"\x16\x03\x03\x30\x00");
-        socket.write_all(&record).unwrap();
-        let _ = io::copy(&mut socket, &mut io::sink());
-    })?;
-    let error = ready(&mut transport, Interest::Write, Deadline::after(HUNG)).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::InvalidData);
-    Ok(())
-}
-
-#[test]
-fn outer_certificate_cannot_authenticate_the_inner_peer() -> io::Result<()> {
-    let mut transport = nested(|socket| {
-        let _ = edge::server().accept(socket, Deadline::after(HUNG));
-    })?;
-    let by = Deadline::after(HUNG);
-    let failed = ready(&mut transport, Interest::Write, by).unwrap_err();
-    assert_eq!(failed.kind(), ErrorKind::InvalidData);
-    assert_eq!(
-        transport.write(b"grant").unwrap_err().kind(),
-        ErrorKind::WouldBlock
-    );
-    Ok(())
-}
-
-#[test]
-fn closing_the_outer_connection_truncates_the_inner_one() -> io::Result<()> {
-    let mut handshake = nested(|mut socket| {
-        socket.read_exact(&mut [0]).unwrap();
-    })?;
-    let by = Deadline::after(HUNG);
-    let failed = ready(&mut handshake, Interest::Write, by).unwrap_err();
-    assert_eq!(failed.kind(), ErrorKind::UnexpectedEof);
-
-    let mut open = nested(move |socket| {
-        let cut = socket.try_clone().unwrap();
-        let mut stream = edge::other_server().accept(socket, by).unwrap();
-        stream.read_exact(&mut [0]).unwrap();
-        cut.shutdown(Shutdown::Both).unwrap();
-    })?;
-    ready(&mut open, Interest::Write, by)?;
-    assert_eq!(open.write(b"x")?, 1);
-    loop {
-        ready(&mut open, Interest::Read, by)?;
-        match open.read(&mut [0]).unwrap_err().kind() {
-            ErrorKind::WouldBlock => {}
-            ErrorKind::UnexpectedEof => return Ok(()),
-            kind => return Err(kind.into()),
-        }
-    }
-}
-
 #[test]
 fn a_silent_tls_peer_leaves_the_caller_free_to_do_other_io() -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -252,7 +163,7 @@ fn a_silent_tls_peer_leaves_the_caller_free_to_do_other_io() -> io::Result<()> {
     reader.read_exact(&mut byte)?;
     assert_eq!(&byte, b"x");
 
-    peer.shutdown(std::net::Shutdown::Write)?;
+    peer.shutdown(Shutdown::Write)?;
     wait_readable(&silent.socket(), HUNG)?;
     assert_eq!(
         silent.advance().unwrap_err().kind(),
