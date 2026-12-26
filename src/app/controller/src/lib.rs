@@ -193,20 +193,23 @@ impl Reached {
         )
     }
 
-    fn key_refused(&self) -> Result<String, String> {
+    fn key_refused(&self) -> String {
+        let refused = format!("controller `{}` refused this machine's key", self.name);
         let public = self.kept.join("key.pub");
-        let line = fs::read_to_string(&public).context(public.display())?;
+        let line = match fs::read_to_string(&public).context(public.display()) {
+            Ok(line) => line,
+            Err(error) => return format!("{refused}, and it can't be read: {error}"),
+        };
         let list = match self.find {
             Find::Ec2 { .. } => "in deploy/aws's `members`, and to apply",
             Find::Address(_) => "to the controller's members' list",
         };
-        Ok(format!(
-            "controller `{}` refused this machine's key: ask its admin to add this line under \
-             your name {list}: \"{}\". If the key is listed already, run the command again in a \
-             minute, once the controller has copied the list",
-            self.name,
+        format!(
+            "{refused}: ask its admin to add this line under your name {list}: \"{}\". If the key \
+             is listed already, run the command again in a minute, once the controller has copied \
+             the list",
             line.trim_end()
-        ))
+        )
     }
 
     fn repair(&self, previous: &Found, said: &str) -> Result<Found, String> {

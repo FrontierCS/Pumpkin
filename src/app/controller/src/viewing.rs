@@ -60,7 +60,7 @@ impl Remote for Viewing {
             }
         }
         let over = match self.once(target, deflate) {
-            Over::Unanswered(Unlinked::Cut { .. }) => self.once(target, deflate),
+            Over::Unanswered(Unlinked::Cut(_)) => self.once(target, deflate),
             over @ (Over::Viewed(_)
             | Over::Unanswered(Unlinked::HostKey(_) | Unlinked::Failed(_))
             | Over::Unopened(_)) => over,
@@ -185,7 +185,7 @@ impl Viewing {
 
     fn failed(unlinked: Unlinked) -> String {
         match unlinked {
-            Unlinked::Cut { said, .. } | Unlinked::HostKey(said) | Unlinked::Failed(said) => said,
+            Unlinked::Cut(said) | Unlinked::HostKey(said) | Unlinked::Failed(said) => said,
         }
     }
 }
