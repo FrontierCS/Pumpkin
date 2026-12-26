@@ -75,7 +75,7 @@ fn extracted(parent: &Path, digest: &str) -> Result<Held, String> {
 fn locked(parent: &Path, digest: &str) -> Result<File, String> {
     let path = parent.join(format!("{digest}.lock"));
     let failed = |error: io::Error| format!("locking {} failed: {error}", path.display());
-    fs::create_dir_all(parent).map_err(&failed)?;
+    fs::create_dir_all(parent).map_err(failed)?;
     loop {
         let lock = OpenOptions::new()
             .read(true)
@@ -83,7 +83,7 @@ fn locked(parent: &Path, digest: &str) -> Result<File, String> {
             .create(true)
             .truncate(false)
             .open(&path)
-            .map_err(&failed)?;
+            .map_err(failed)?;
         match lock.try_lock_shared() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
@@ -91,11 +91,11 @@ fn locked(parent: &Path, digest: &str) -> Result<File, String> {
                     "waiting for {}, which another `pumpkin` holds",
                     path.display()
                 ));
-                lock.lock_shared().map_err(&failed)?;
+                lock.lock_shared().map_err(failed)?;
             }
             Err(TryLockError::Error(error)) => return Err(failed(error)),
         }
-        if lock.metadata().map_err(&failed)?.nlink() > 0 {
+        if lock.metadata().map_err(failed)?.nlink() > 0 {
             return Ok(lock);
         }
     }

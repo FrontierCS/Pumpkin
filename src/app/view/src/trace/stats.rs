@@ -251,7 +251,7 @@ fn rates(steps: &[&Measured]) -> Rates {
     }
     Rates {
         cache_hit: share(cached, input),
-        tok_s: (decode >= RATE_DECODE_NS).then(|| output as f64 * 1e9 / decode as f64),
+        tok_s: (decode >= RATE_DECODE_NS).then_some(output as f64 * 1e9 / decode as f64),
     }
 }
 
@@ -261,7 +261,7 @@ fn rates(steps: &[&Measured]) -> Rates {
 )]
 /// `part` of `whole`, or `None` if `whole` is zero.
 pub fn share(part: u64, whole: u64) -> Option<f64> {
-    (whole > 0).then(|| part as f64 / whole as f64)
+    (whole > 0).then_some(part as f64 / whole as f64)
 }
 
 fn by_name<'c>(calls: impl Iterator<Item = &'c String>) -> Value {
