@@ -12,23 +12,7 @@ use crate::Context as _;
 
 /// Replaces `path` with a file of `bytes` and permission bits `mode`, whole.
 pub fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut aside = tempfile::Builder::new()
-        .prefix(&format!(".{name}."))
-        .tempfile_in(dir)
-        .context(dir.display())?;
-    // Set apart from the creation, which the umask would narrow.
-    let written = aside
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(mode))
-        .and_then(|()| aside.write_all(bytes))
-        .and_then(|()| aside.as_file().sync_all());
-    written.context(aside.path().display())?;
-    aside.persist(path).context(path.display())?;
-    File::open(dir)
-        .and_then(|dir| dir.sync_all())
-        .context(dir.display())
+    replace_file(path, bytes, mode)
 }
 
 /// Replaces `path` as [`replace`] does, unless it holds `bytes` with permission bits `mode`
@@ -48,6 +32,26 @@ pub fn converge(path: &Path, bytes: &[u8], mode: u32) -> Result<bool, String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context(path.display()),
     }
-    replace(path, bytes, mode)?;
+    replace_file(path, bytes, mode)?;
     Ok(true)
+}
+
+fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut aside = tempfile::Builder::new()
+        .prefix(&format!(".{name}."))
+        .tempfile_in(dir)
+        .context(dir.display())?;
+    // Set apart from the creation, which the umask would narrow.
+    let written = aside
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .and_then(|()| aside.write_all(bytes))
+        .and_then(|()| aside.as_file().sync_all());
+    written.context(aside.path().display())?;
+    aside.persist(path).context(path.display())?;
+    File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .context(dir.display())
 }
