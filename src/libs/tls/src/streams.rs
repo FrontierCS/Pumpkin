@@ -133,10 +133,7 @@ impl Streams {
             return Err(ErrorKind::AlreadyExists.into());
         };
         let Destination { host, port, client } = destination;
-        let host = host
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(host);
+        let host = host.strip_circumfix('[', ']').unwrap_or(host);
         let server = client.map(|client| Server {
             client: client.clone(),
             name: host.to_owned(),

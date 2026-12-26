@@ -116,7 +116,7 @@ impl Compose {
         let how = Run::new(Bound::Within(bound), Echo::Line).stderr(Stream::Inherited);
         let how = how.named("nerdctl compose");
         let output = ran(&mut self.command(args), how)?;
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(String::from_utf8_lossy_owned(output.stdout))
     }
 
     fn exec(&self, args: &[&str]) -> Result<String> {

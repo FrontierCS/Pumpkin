@@ -132,12 +132,12 @@ impl Workspace {
 
     pub fn runs_utf8(&self) -> Result<String, String> {
         let runs = self.0.join(RUNS);
-        runs.into_os_string().into_string().map_err(|runs| {
+        runs.into_string().map_err(|runs| {
             format!(
                 "the workspace's runs directory {} isn't UTF-8, as the commands that `pumpkin` \
                  says to run next name it: move the workspace to a UTF-8 path, or name a UTF-8 \
                  directory with `--runs`",
-                Path::new(&runs).display()
+                runs.display()
             )
         })
     }
@@ -171,9 +171,8 @@ pub fn absolute_utf8(path: &str, what: &str) -> Result<String, String> {
         format!("{what} `{path}` can't be made absolute ({error}): name it by its absolute path")
     })?;
     absolute
-        .into_os_string()
         .into_string()
-        .map_err(|absolute| made_not_utf8(what, path, Path::new(&absolute)))
+        .map_err(|absolute| made_not_utf8(what, path, &absolute))
 }
 
 pub fn not_utf8(what: &str, path: &str, absolute: &Path) -> String {

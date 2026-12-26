@@ -69,11 +69,7 @@ impl Root {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
             unreachable!("`Entry::parse` makes an entry only of a path that names a file")
         };
-        let given = if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        };
+        let given = if dir.is_empty() { Path::new(".") } else { dir };
         let dir = fs::canonicalize(given).map_err(|error| {
             format!(
                 "the entry's directory {} can't be found ({error}): name the entry by a path \

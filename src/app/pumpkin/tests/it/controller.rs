@@ -1084,8 +1084,8 @@ fn send_calls(scratch: &Scratch) -> String {
 fn last_tree(scratch: &Scratch) -> String {
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     let lines: Vec<&str> = argv.lines().collect();
-    let at = lines.iter().rposition(|line| *line == "--tree").unwrap();
-    lines[at + 1].to_owned()
+    let (_, given) = lines.rsplit_once(|line| *line == "--tree").unwrap();
+    given[0].to_owned()
 }
 
 #[test]

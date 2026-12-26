@@ -13,10 +13,7 @@ pub fn literals(tokens: TokenStream, literals: &mut BTreeSet<String>) {
         match token {
             TokenTree::Literal(literal) => {
                 let literal = literal.to_string();
-                if let Some(text) = literal
-                    .strip_prefix('"')
-                    .and_then(|text| text.strip_suffix('"'))
-                {
+                if let Some(text) = literal.strip_circumfix('"', '"') {
                     literals.insert(text.to_owned());
                 }
             }

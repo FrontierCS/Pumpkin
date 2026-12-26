@@ -16,7 +16,7 @@ pub fn check(documents: &[(String, String)]) -> Vec<String> {
     });
     let shipped = |file: &Path| {
         let unshipped = UNSHIPPED.iter().any(|path| file.starts_with(path));
-        let root = file.as_os_str().is_empty();
+        let root = file.is_empty();
         root || file.starts_with(DEPLOY)
             || (SHIPPED.iter().any(|path| file.starts_with(path)) && !unshipped)
     };

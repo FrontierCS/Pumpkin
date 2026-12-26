@@ -448,9 +448,7 @@ fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
     if paths.is_empty() {
         task::star_files(Path::new("."), &mut files)?;
         for file in &mut files {
-            if let Ok(below) = file.strip_prefix(".") {
-                *file = below.to_owned();
-            }
+            *file = file.trim_prefix(".").to_owned();
         }
     }
     for path in &paths {

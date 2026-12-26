@@ -208,10 +208,7 @@ impl TryFrom<String> for UpstreamUrl {
                            name one, or none for the scheme's default";
             return Err(message.to_owned());
         }
-        let ip = host
-            .strip_prefix('[')
-            .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(host);
+        let ip = host.strip_circumfix('[', ']').unwrap_or(host);
         if !secure && !ip.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
             return Err(refused("is plain http to a host beyond the loopback"));
         }

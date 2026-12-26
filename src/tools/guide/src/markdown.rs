@@ -55,8 +55,7 @@ pub fn blocks(text: &str) -> Result<Vec<Block<'_>>, String> {
         for (kind, keyword) in [(Kind::Include, "include"), (Kind::Snapshot, "snapshot")] {
             if trimmed.starts_with(&format!("<!-- {keyword}:")) {
                 let name = marker
-                    .strip_prefix(&format!("<!-- {keyword}: "))
-                    .and_then(|s| s.strip_suffix(" -->"))
+                    .strip_circumfix(&format!("<!-- {keyword}: "), " -->")
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| format!("line {number}: malformed {keyword} marker"))?;
                 if let Some((_, previous, _, _)) = opening {
@@ -124,7 +123,7 @@ fn fenced_line<'a>(fence: &mut Option<&'a str>, line: &'a str) -> bool {
 }
 
 fn region(section: &str, from: usize) -> Option<Region> {
-    let inner = section.strip_prefix('\n')?.strip_suffix('\n')?;
+    let inner = section.strip_circumfix('\n', '\n')?;
     let start = from + 1;
     let (content, start, missing_ignore) = match inner.strip_prefix(IGNORE) {
         Some(content) => (content, start + IGNORE.len(), None),

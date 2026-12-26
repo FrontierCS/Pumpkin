@@ -147,7 +147,7 @@ pub fn budgets(progress: &Progress, ir: &ir::Workflow, incomplete: bool) -> Vec<
             ir::Runtime::Runner(_) => (false, None),
         };
         let route = egress.and_then(|egress| egress.model.as_ref());
-        let entries = route.map_or(&[][..], ir::ModelRoute::as_slice);
+        let entries = route.map_or_default(ir::ModelRoute::as_slice);
         entries
             .iter()
             .map(move |entry| (agent, role.name.as_str(), entry))

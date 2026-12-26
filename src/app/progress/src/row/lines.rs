@@ -268,9 +268,7 @@ pub fn time(step: &Step) -> String {
 
 /// The bound of `step`, as `of 30m`, or nothing if it has none.
 pub fn bound(step: &Step) -> String {
-    (step.bound_seconds).map_or_else(String::new, |bound| {
-        format!("of {}", span(Duration::from_secs(bound)))
-    })
+    (step.bound_seconds).map_or_default(|bound| format!("of {}", span(Duration::from_secs(bound))))
 }
 
 /// The cells that start a row: its id, and its member if the section names members.
@@ -317,7 +315,7 @@ fn bar(step: &Step, paint: &Paint) -> String {
 }
 
 fn live_section(rows: &[&Row], membered: bool, paint: &Paint) -> String {
-    let name = |row: &Row| (row.phase.as_ref()).map_or(String::new(), |phase| phase.name.clone());
+    let name = |row: &Row| (row.phase.as_ref()).map_or_default(|phase| phase.name.clone());
     let widths = Widths::of(rows.iter().copied(), membered, name);
     let steps = rows.iter().flat_map(|row| &row.steps);
     let (step_name, step_bound) = steps.fold((0, 0), |(name, bound), step| {

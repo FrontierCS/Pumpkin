@@ -578,7 +578,7 @@ impl Trace {
     fn add(&mut self, index: usize, from: usize, byte: Option<u64>) {
         let step = &self.steps[index];
         let parent = step.parent.map(|parent| &self.steps[parent]);
-        let echoes = parent.map_or(&[][..], |parent| &parent.answer[..]);
+        let echoes = parent.map_or_default(|parent| parent.answer.as_slice());
         let mut added = Vec::new();
         for (field, &part) in &step.fields {
             if parent.is_some_and(|parent| parent.fields.get(field) == Some(&part)) {

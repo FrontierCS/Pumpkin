@@ -76,7 +76,7 @@ fn timed(model: &runtime::ModelUse) -> String {
     let Some(took) = median(&model.took) else {
         return String::new();
     };
-    let first_token = median(&model.first_tokens).map_or(String::new(), |first_token| {
+    let first_token = median(&model.first_tokens).map_or_default(|first_token| {
         let count = model.first_tokens.len();
         format!(
             "{} to the first token (of {count}) and ",

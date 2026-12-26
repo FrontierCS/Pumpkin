@@ -3305,7 +3305,7 @@ fn places_steps_whatever_their_answers_order() {
             "{} {}{}",
             entry["at"].as_str().unwrap(),
             entry["kind"].as_str().unwrap(),
-            paired.map_or_else(String::new, |paired| format!(" paired with {paired}"))
+            paired.map_or_default(|paired| format!(" paired with {paired}"))
         ));
     }
     check(

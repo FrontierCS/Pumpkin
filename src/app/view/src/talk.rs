@@ -105,11 +105,7 @@ impl Talk {
             }
         }
         let routes = |role: &ir::Role| {
-            routes.map(|routes| {
-                routes
-                    .get(role.name.as_str())
-                    .map_or(&[][..], Vec::as_slice)
-            })
+            routes.map(|routes| routes.get(role.name.as_str()).map_or_default(Vec::as_slice))
         };
         Self {
             roles: (roles.iter())
@@ -185,7 +181,7 @@ struct Reading {
 /// The companion that `request`, a lease's command or copy, names, as words to follow the command
 /// or its path in the runner. Nothing for `main`.
 fn within(request: &Value) -> String {
-    (request["container"].as_str()).map_or(String::new(), |name| format!(" in {name}"))
+    (request["container"].as_str()).map_or_default(|name| format!(" in {name}"))
 }
 
 impl Talk {
@@ -367,7 +363,7 @@ impl Talk {
 
     /// The commands and transfers of `lease`'s runner so far, with when each began and ended.
     pub fn work_json(&self, lease: u64) -> Value {
-        let work = self.work.get(&lease).map_or(&[][..], Vec::as_slice);
+        let work = self.work.get(&lease).map_or_default(Vec::as_slice);
         let work: Vec<Value> = (work.iter())
             .map(|work| {
                 json!({

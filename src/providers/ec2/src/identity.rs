@@ -178,8 +178,7 @@ fn rsa_key(certificate: &str) -> Result<Vec<u8>, String> {
     // `SubjectPublicKeyInfo`: https://www.rfc-editor.org/rfc/rfc3279.html#section-2.3.1
     const RSA_ENCRYPTION: &[u8] = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00";
     let base64 = (certificate.trim())
-        .strip_prefix(BEGIN)
-        .and_then(|rest| rest.strip_suffix(END))
+        .strip_circumfix(BEGIN, END)
         .ok_or("it isn't one certificate in PEM")?;
     let base64: String = base64.split_ascii_whitespace().collect();
     let der = STANDARD

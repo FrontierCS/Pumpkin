@@ -443,8 +443,8 @@ impl<'a> Reaching<'a> {
 
 fn run_config(record: &Record) -> Result<PathBuf, String> {
     let flags = record.args();
-    let at = flags.iter().position(|flag| flag == "--config");
-    match at.and_then(|at| flags.get(at + 1)) {
+    let given = flags.split_once(|flag| flag == "--config");
+    match given.and_then(|(_, rest)| rest.first()) {
         Some(config) => Ok(PathBuf::from(config)),
         None => config::default_path().map_err(|_| {
             "its record names no `--config`, so it ran on the default configuration, which HOME \
