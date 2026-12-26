@@ -26,22 +26,49 @@ struct Socket {
     idle: Duration,
 }
 
-pub fn send(
+pub fn send_http(
+    request: Request<Vec<u8>>,
+    timeout: Duration,
+    idle: Duration,
+) -> io::Result<Response<Body>> {
+    send(request, None, timeout, idle)
+}
+
+pub fn send_https(
     request: Request<Vec<u8>>,
     tls: &Client,
     timeout: Duration,
     idle: Duration,
 ) -> io::Result<Response<Body>> {
+    send(request, Some(tls), timeout, idle)
+}
+
+fn send(
+    request: Request<Vec<u8>>,
+    tls: Option<&Client>,
+    timeout: Duration,
+    idle: Duration,
+) -> io::Result<Response<Body>> {
     let uri = request.uri().clone();
+    let (expected, default_port) = match tls {
+        None => ("http", 80),
+        Some(_) => ("https", 443),
+    };
+    if uri.scheme_str() != Some(expected) {
+        let message = match uri.scheme_str() {
+            Some(found) => format!("the URL's scheme is `{found}`: expected an `{expected}` URL"),
+            None => format!("the URL has no scheme: expected an `{expected}` URL"),
+        };
+        return Err(io::Error::new(ErrorKind::InvalidInput, message));
+    }
     let mut exchange = Exchange::new(request)?;
     let host = uri.host().ok_or(ErrorKind::InvalidInput)?;
-    let (client, port) = match uri.scheme_str() {
-        Some("https") => (Some(tls), 443),
-        Some("http") => (None, 80),
-        _ => return Err(ErrorKind::InvalidInput.into()),
+    let port = uri.port_u16().unwrap_or(default_port);
+    let destination = Destination {
+        host,
+        port,
+        client: tls,
     };
-    let port = uri.port_u16().unwrap_or(port);
-    let destination = Destination { host, port, client };
     let now = Machine.now();
     let by = now.saturating_add(timeout);
     let mut poll = Poll::new()?;

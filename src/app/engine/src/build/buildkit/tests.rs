@@ -186,8 +186,7 @@ fn shutdown(addr: &str) {
         .body(Vec::new())
         .unwrap();
     let timeout = Duration::from_secs(2);
-    let response =
-        http_client::live::send(request, &tls::Client::web_pki(), timeout, timeout).unwrap();
+    let response = http_client::live::send_http(request, timeout, timeout).unwrap();
     assert!(response.status().is_success());
 }
 
