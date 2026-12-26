@@ -389,7 +389,7 @@ impl<'a> Reaching<'a> {
                 ),
                 Ok(Writer::This) | Err(_) => format!(
                     "provider.json doesn't identify the run's provider ({error}): put it back as \
-                     the run wrote it"
+                     the run wrote it, or reap it with the build that ran it"
                 ),
             })
         })?;

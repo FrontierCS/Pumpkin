@@ -2007,8 +2007,8 @@ fn follow_copies_another_writers_record() {
               pumpkin: copied run <id>'s record to <scratch>/repo/.pumpkin/runs/alice/<id>; it was made by pumpkin 1.2.3: read it with that build
             exit status: 1; copied the record: true
               pumpkin: <scratch>/repo/.pumpkin/runs/alice/<id>/record.json: EOF while parsing an object at line 1 column 1
-            exit status: 1; copied the record: false
-              pumpkin: controller `alice` refused: <scratch>/home/.pumpkin/runs/<id>/record.json holds record_version "another form": expected "pumpkin.record/v1", which this `pumpkin` reads"#]],
+            exit status: 1; copied the record: true
+              pumpkin: <scratch>/repo/.pumpkin/runs/alice/<id>/record.json holds record_version "another form": expected "pumpkin.record/v1", which this `pumpkin` reads"#]],
     );
 }
 

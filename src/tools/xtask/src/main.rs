@@ -213,11 +213,21 @@ fn tests_pumpkin(output: Output) -> Result<PathBuf> {
 
 fn release_binary(package: &str, target: &str) -> Result<PathBuf> {
     let mut build = cargo(&["build", "--release", "--locked", "--package", package]);
-    build.args(["--target", target]);
+    build.args(["--target", target]).envs(named_commit()?);
     if target == install::TARGET_TRIPLE {
         tools::musl_build(&mut build)?;
     }
     built_binary(&executables(build)?, package)
+}
+
+fn named_commit() -> Result<Option<(&'static str, String)>> {
+    let repo = Repo { root: root() };
+    // A copy of the source inside another project's checkout names no commit of Pumpkin's.
+    if !repo.has(".git") {
+        return Ok(None);
+    }
+    let commit = repo.git(["log", "--max-count=1", "--date=short", "--format=%H %cd"])?;
+    Ok(Some(("PUMPKIN_COMMIT", commit)))
 }
 
 fn built_binary(artifacts: &[serde_json::Value], package: &str) -> Result<PathBuf> {

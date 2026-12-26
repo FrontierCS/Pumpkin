@@ -15,7 +15,6 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use expect_test::{Expect, expect};
 use placement::{ByProvider, Placed};
-use process::Environment;
 use provider::{Provider, Ready};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{ModelRoutes, ReadError, Record, Recorded, Run, System, new_id};
@@ -177,42 +176,6 @@ fn serving(dir: &Path, url: &str, models: &[&str]) -> Serving {
         read_idle: route::ReadIdle::default(),
         models: models.collect(),
         headers: Headers::default(),
-    }
-}
-
-#[test]
-fn build() {
-    let version = env!("CARGO_PKG_VERSION");
-    // The build script's rule: the tree is a git checkout of Pumpkin's repository if its root
-    // holds `.git`.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    if root.join(".git").exists() {
-        // A checkout, as ci always runs in: the commit HEAD is at, as git gives it. A commit
-        // since the build moves HEAD, whose ref the build script watches, so cargo builds again
-        // before it runs this.
-        // Not git's own variables, such as the `GIT_DIR` that `git rebase --exec` sets.
-        let mut git = process::command("git", Environment::Only(&["PATH", "HOME"]));
-        git.arg("-C").arg(&root);
-        let output = git
-            .args(["log", "--max-count=1", "--date=short", "--format=%H %cd"])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git names HEAD's commit");
-        let text = String::from_utf8(output.stdout).unwrap();
-        let (hash, date) = text.trim().split_once(' ').unwrap();
-        let named = format!("{version} ({} {date})", &hash[..9]);
-        assert_eq!(
-            runtime::BUILD.to_string(),
-            named,
-            "the build names HEAD's commit"
-        );
-    } else {
-        // No checkout, as in a source archive: no commit.
-        assert_eq!(
-            runtime::BUILD.to_string(),
-            version,
-            "the build names no commit"
-        );
     }
 }
 
