@@ -211,6 +211,30 @@ fn try_lock_contends_and_releases_on_interrupt() {
 }
 
 #[test]
+fn whole_files_get_the_contents_and_mode_asked_for() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = scratch();
+    let path = dir.path().join("unit");
+    let held = || {
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        (fs::read(&path).unwrap(), mode)
+    };
+    for (bytes, mode, replaced) in [
+        (b"v1", 0o640, true),
+        (b"v1", 0o640, false),
+        (b"v2", 0o640, true),
+        (b"v2", 0o600, true),
+    ] {
+        assert_eq!(stdx::whole::converge(&path, bytes, mode), Ok(replaced));
+        assert_eq!(held(), (bytes.to_vec(), mode));
+    }
+    stdx::whole::replace(&path, b"v3", 0o644).unwrap();
+    assert_eq!(held(), (b"v3".to_vec(), 0o644));
+}
+
+#[test]
 fn escapes_text_for_a_terminal() {
     // A file's name that sets the window's title, moves to the line's start, reverses what
     // follows, and starts a style with the 8-bit CSI.
