@@ -9,7 +9,6 @@ use std::path::Path;
 use controller_link::record::{self, Entries, Source, Stamp};
 use controller_link::stream::refuse;
 use controller_protocol::link::copy::{CopyRequest, RECORD_ENTRIES, stamp_of, walk};
-use provider::RunTag;
 use runtime::Record;
 use schema::ir::Mode;
 use stdx::Context as _;
@@ -17,7 +16,7 @@ use stdx::Context as _;
 pub fn answer(
     output: &mut impl Write,
     home: &Path,
-    request: CopyRequest,
+    request: &CopyRequest,
     body: &[u8],
 ) -> io::Result<()> {
     match send(output, home, request, body) {
@@ -29,15 +28,14 @@ pub fn answer(
 fn send(
     output: &mut impl Write,
     home: &Path,
-    request: CopyRequest,
+    request: &CopyRequest,
     body: &[u8],
 ) -> Result<(), String> {
-    let id = RunTag::try_from(request.id)?;
+    let id = &request.id;
     let root = workspace::runs_below(home).join(id.as_str());
     let Some(sent) = Record::released(&root, || record::send(output, &Disk(&root), body))? else {
         return Err(format!(
-            "run {} is still writing its record: wait until it ends and copy it again",
-            id.as_str()
+            "run {id} is still writing its record: wait until it ends and copy it again"
         ));
     };
     sent

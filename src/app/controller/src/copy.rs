@@ -21,25 +21,22 @@ use super::linking::Build;
 const SCRATCH_RANDOM: usize = 6;
 
 impl Reached {
-    pub fn copy(&mut self, build: &Build, id: &str) -> Result<Option<String>, String> {
-        let id = RunTag::try_from(id.to_owned())?;
+    pub fn copy(&mut self, build: &Build, id: &RunTag) -> Result<Option<String>, String> {
         let runs = super::copies(&self.name)?;
         fs::create_dir_all(&runs).context(runs.display())?;
         let copy = directory(&runs, Path::new(id.as_str()))?;
         say(format_args!(
-            "copying run {}'s record from controller `{}` to {}",
-            id.as_str(),
+            "copying run {id}'s record from controller `{}` to {}",
             self.name,
             copy.display()
         ));
-        let received = self.placed(build, &id, &runs, &copy)?;
-        let what = format!("noting the copy of run {}'s record", id.as_str());
+        let received = self.placed(build, id, &runs, &copy)?;
+        let what = format!("noting the copy of run {id}'s record");
         let noted = self.asked(build, &what, |reached, linked| {
-            let id = id.as_str().to_owned();
             linked.ask(
                 reached,
                 CopiedRequest {
-                    id,
+                    id: id.clone(),
                     revision: received.revision.clone(),
                 },
             )
@@ -49,8 +46,7 @@ impl Reached {
                 "controller `{}` didn't note the copy, so it keeps run {id}'s record until it \
                  notes one: {error}; to copy it again: {}",
                 self.name,
-                next::of_run("wait", &self.at(), id.as_str()),
-                id = id.as_str()
+                next::of_run("wait", &self.at(), id.as_str())
             ));
         }
         Ok(received.writer)
@@ -68,8 +64,7 @@ impl Reached {
             placing,
             copy,
             format_args!(
-                "waiting for another command, which is copying run {} to {}",
-                id.as_str(),
+                "waiting for another command, which is copying run {id} to {}",
                 copy.display()
             ),
         )?;
@@ -77,14 +72,14 @@ impl Reached {
         runs_lock.lock().context(runs.display())?;
         cleared(runs, id)?;
         let scratch = tempfile::Builder::new()
-            .prefix(&format!(".{}.", id.as_str()))
+            .prefix(&format!(".{id}."))
             .rand_bytes(SCRATCH_RANDOM)
             .tempdir_in(runs)
             .context(runs.display())?;
         let lock = File::open(scratch.path()).context(scratch.path().display())?;
         lock.lock().context(scratch.path().display())?;
         drop(runs_lock);
-        let what = format!("copying run {}'s record", id.as_str());
+        let what = format!("copying run {id}'s record");
         let mut disk = Disk {
             root: copy,
             scratch: scratch.path(),
@@ -92,13 +87,7 @@ impl Reached {
         let answer = self.carrying_on(build, &what, |reached, linked, _, progress| {
             linked.stream(reached, |link| link.receive_copy(id, &mut disk, progress))
         })?;
-        answer.map_err(|message| {
-            format!(
-                "controller `{}` copying run {}: {message}",
-                self.name,
-                id.as_str()
-            )
-        })
+        answer.map_err(|message| format!("controller `{}` copying run {id}: {message}", self.name))
     }
 }
 
@@ -184,7 +173,7 @@ fn directory(root: &Path, below: &Path) -> Result<PathBuf, String> {
 }
 
 fn cleared(runs: &Path, id: &RunTag) -> Result<(), String> {
-    let prefix = format!(".{}.", id.as_str());
+    let prefix = format!(".{id}.");
     for entry in fs::read_dir(runs).context(runs.display())? {
         let entry = entry.context(runs.display())?;
         let name = entry.file_name();

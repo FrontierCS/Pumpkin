@@ -5,6 +5,7 @@ use controller_protocol::link::{
     self, Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest,
 };
 use progress::ending::Printed;
+use provider::RunTag;
 use reap::ReapedRuns;
 use retention::KEPT_DAYS;
 use stdx::Context as _;
@@ -25,23 +26,19 @@ pub fn run(
     let name = &client.controller.name;
     let tree = tree(entry, args)?;
     (client.upstreams.models(&tree.workflow)).context(client.path.display())?;
-    say(format_args!(
-        "run {} goes to controller `{name}`",
-        id.as_str()
-    ));
+    say(format_args!("run {id} goes to controller `{name}`"));
     let mut reached = Reached::reach(client)?;
     let build = send(&mut reached, client, &id, &tree, args)?;
-    let id = id.as_str();
     say(format_args!(
         "run {id} is a job on controller `{name}`, which builds it, then runs it"
     ));
     let at = reached.at();
     if wait.is_none() {
-        voice::advise("follow it", &next::of_run("wait", &at, id));
+        voice::advise("follow it", &next::of_run("wait", &at, id.as_str()));
     }
-    voice::advise("stop it", &next::of_run("cancel", &at, id));
+    voice::advise("stop it", &next::of_run("cancel", &at, id.as_str()));
     if let Some(printed) = wait {
-        return follow(&mut reached, &build, id, printed);
+        return follow(&mut reached, &build, &id, printed);
     }
     voice::print(format!("{id}\n").as_bytes())
         .context(format_args!("run {id} is sent, but printing its id failed"))?;
@@ -60,7 +57,7 @@ enum Among {
     Own,
 }
 
-fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, String), String> {
+fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, RunTag), String> {
     let build = Build::of_this("expected to send it to the controller, to find the run there")?;
     let jobs = reached.asked(&build, "finding the run", |reached, linked| {
         linked.ask(reached, JobsRequest {})
@@ -73,7 +70,7 @@ fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, Stri
         Owner::Member { member: owner } => (*owner != member).then(|| format!("is {owner}'s")),
         Owner::Unread { error } => Some(format!("names a member that can't be read: {error}")),
     };
-    let ids = |own: bool| -> Vec<String> {
+    let ids = |own: bool| -> Vec<RunTag> {
         let jobs = jobs.iter().filter(|job| !own || whose(job).is_none());
         jobs.map(|job| job.id.clone()).collect()
     };
@@ -85,21 +82,21 @@ fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, Stri
             let own = ids(true);
             let id =
                 runtime::named(&own, run, &on).map_err(|_| unnamed(name, &every, run, error))?;
-            return Ok((build, id.to_owned()));
+            return Ok((build, id.clone()));
         }
     };
     if let Among::Own = among
-        && let Some(whose) = jobs.iter().find(|job| job.id == id).and_then(whose)
+        && let Some(whose) = jobs.iter().find(|job| job.id == *id).and_then(whose)
     {
         let mut flags = reached.at().flags();
         flags.push("--any-member".to_owned());
-        let any = next::again("cancel", &flags, &[id.to_owned()]);
+        let any = next::again("cancel", &flags, &[id.to_string()]);
         return Err(format!("run {id} {on} {whose}: to stop it: {any}"));
     }
-    Ok((build, id.to_owned()))
+    Ok((build, id.clone()))
 }
 
-fn unnamed(name: &Name, ids: &[String], run: &str, error: String) -> String {
+fn unnamed(name: &Name, ids: &[RunTag], run: &str, error: String) -> String {
     let old = retention::jobs::expired(link::started(run), SystemTime::now());
     let none = (ids.iter()).all(|id| runtime::named(std::slice::from_ref(id), run, "").is_err());
     if !old || !none {
@@ -122,7 +119,7 @@ fn unnamed(name: &Name, ids: &[String], run: &str, error: String) -> String {
 fn follow(
     reached: &mut Reached,
     build: &Build,
-    id: &str,
+    id: &RunTag,
     printed: Printed,
 ) -> Result<Exit, String> {
     let finished = follow::job(reached, build, id)?;
@@ -133,7 +130,7 @@ fn follow(
             "run {id}'s job on controller `{name}` ended before the run started, as its log \
              says above: once that is fixed, run the task again as it was sent; to see that log \
              again: {}",
-            next::of_run("wait", &reached.at(), id)
+            next::of_run("wait", &reached.at(), id.as_str())
         )),
     }
 }
@@ -141,14 +138,14 @@ fn follow(
 fn said_here(
     reached: &mut Reached,
     build: &Build,
-    id: &str,
+    id: &RunTag,
     writer: Option<String>,
     printed: Printed,
 ) -> Result<Exit, String> {
     let writer = reached.copy(build, id)?.or(writer);
     let name = &reached.name;
     let at = reached.at();
-    let dir = super::copies(name)?.join(id);
+    let dir = super::copies(name)?.join(id.as_str());
     if let Some(writer) = writer {
         return Err(format!(
             "copied run {id}'s record to {}; it was made by pumpkin {writer}: read it with that build",
@@ -161,7 +158,7 @@ fn said_here(
             "run {id}'s copy, {}, reads as live, though its run has ended: wait for what holds \
              its driver.pid, then follow it again: {}",
             record.dir().display(),
-            next::of_run("wait", &at, id)
+            next::of_run("wait", &at, id.as_str())
         ));
     };
     progress::ending::end(&record, &ending, printed, &at)
@@ -197,7 +194,7 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
         }
         CancelAnswer::Stopped { writer } => {
             let writer = reached.copy(&build, &id)?.or(writer);
-            let copy = super::copies(name)?.join(&id);
+            let copy = super::copies(name)?.join(id.as_str());
             let writer = writer.map_or_else(
                 || "the pumpkin that made it".to_owned(),
                 |build| format!("pumpkin {build}"),

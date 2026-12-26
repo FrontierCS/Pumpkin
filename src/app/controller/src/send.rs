@@ -103,7 +103,7 @@ pub fn send(
     }
     let credential_bytes = link::append_credentials(client.credentials()?, &mut body);
     let start = JobStart {
-        id: id.as_str().to_owned(),
+        id: id.clone(),
         project: tree.project.clone(),
         operator_args: operator_args(client, args, &tree.operator_entry)?,
         tree: manifest::sha256(&tree.hashed.text),

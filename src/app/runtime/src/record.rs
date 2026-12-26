@@ -150,17 +150,16 @@ pub fn minted(id: &str) -> Option<Duration> {
 /// The one of `names`, the ids of runs, that `run` names: a prefix of an id or of its random
 /// digits. Fails, saying so in terms of `among`, where the names are, if none matches or several
 /// do.
-pub fn named<'n>(names: &'n [String], run: &str, among: &str) -> Result<&'n str, String> {
+pub fn named<'n, N: AsRef<str>>(names: &'n [N], run: &str, among: &str) -> Result<&'n N, String> {
     if run.is_empty() {
         return Err("the run is empty: name an id, a prefix of one, or a record's path".into());
     }
     let found = names.iter().filter(|name| {
-        let random = name
-            .rsplit_once('-')
-            .map_or(name.as_str(), |(_, random)| random);
+        let name = name.as_ref();
+        let random = name.rsplit_once('-').map_or(name, |(_, random)| random);
         name.starts_with(run) || random.starts_with(run)
     });
-    let found: Vec<&String> = found.collect();
+    let found: Vec<&N> = found.collect();
     let [id] = found.as_slice() else {
         return Err(if found.is_empty() {
             format!(
@@ -169,7 +168,7 @@ pub fn named<'n>(names: &'n [String], run: &str, among: &str) -> Result<&'n str,
             )
         } else {
             let count = found.len();
-            let listed: Vec<&str> = found.iter().map(|name| name.as_str()).collect();
+            let listed: Vec<&str> = found.iter().map(|&name| name.as_ref()).collect();
             let listed = listed.join("\n  ");
             format!("`{run}` matches {count} runs: name one by more of its id\n  {listed}")
         });
