@@ -8,6 +8,7 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use miniz_oxide::deflate::{CompressionLevel, compress_to_vec_zlib};
+use serde::{Deserialize, Serialize};
 
 /// Most bytes of a request's head that `read` takes in; a longer head is refused. A browser's
 /// `GET`, with the cookies it keeps for `localhost`, takes a few KiB.
@@ -44,22 +45,15 @@ pub const TOKEN_HEADER: &str = "X-Pumpkin-Token";
 macro_rules! spelled {
     ($(#[$doc:meta])* $kind:ident { $($value:ident = $text:literal,)* }) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
         pub enum $kind {
-            $($value,)*
+            $(#[serde(rename = $text)] $value,)*
         }
 
         impl $kind {
-            pub const fn text(self) -> &'static str {
+            const fn text(self) -> &'static str {
                 match self {
                     $(Self::$value => $text,)*
-                }
-            }
-
-            pub fn parsed(text: &str) -> Option<Self> {
-                match text {
-                    $($text => Some(Self::$value),)*
-                    _ => None,
                 }
             }
         }

@@ -3366,10 +3366,10 @@ fn view_answers_502_for_a_reply_it_cant_read() {
             "linking to controller `alice` failed: the answer is no frame that `pumpkin controller serve` sends: it is neither an answer to the request nor a refusal: expected its frames alone on the standard output there, which a shell's startup file may write to"
             GET /api/runs/<ended>/log?at=0
             HTTP/1.1 502 Bad Gateway
-            "linking to controller `alice` failed: its view answered with the status `200 OK\\r\\nX-Injected: 1`, which no view of this build sends: expected one such as `200 OK`"
+            "linking to controller `alice` failed: the answer is no frame that `pumpkin controller serve` sends: it is neither an answer to the request nor a refusal: expected its frames alone on the standard output there, which a shell's startup file may write to"
             GET /api/runs/<ended>/log?at=0
             HTTP/1.1 502 Bad Gateway
-            "linking to controller `alice` failed: its view answered with the type `application/json; charset=utf-8\\r\\nX-Injected: 1`, which no view of this build sends: expected one such as `application/json; charset=utf-8`""#]],
+            "linking to controller `alice` failed: the answer is no frame that `pumpkin controller serve` sends: it is neither an answer to the request nor a refusal: expected its frames alone on the standard output there, which a shell's startup file may write to""#]],
     );
 }
 

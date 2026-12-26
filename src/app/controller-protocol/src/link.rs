@@ -409,8 +409,8 @@ pub struct ViewRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ViewedHead {
     Viewed {
-        status: String,
-        content_type: String,
+        status: Status,
+        content_type: ContentType,
         deflated: bool,
         body_bytes: u64,
     },
@@ -433,8 +433,8 @@ impl Request for ViewRequest {
         } = viewed;
         let body_bytes = body.len() as u64;
         let head = ViewedHead::Viewed {
-            status: status.text().to_owned(),
-            content_type: content_type.text().to_owned(),
+            status,
+            content_type,
             deflated,
             body_bytes,
         };
@@ -448,19 +448,6 @@ impl Request for ViewRequest {
             deflated,
             body_bytes,
         } = head;
-        let unsent = |what: &str, text: &str, like: &str| {
-            Unanswered::Failed(format!(
-                "its view answered with the {what} `{}`, which no view of this build sends: \
-                 expected one such as `{like}`",
-                text.escape_debug()
-            ))
-        };
-        let Some(status) = Status::parsed(&status) else {
-            return Err(unsent("status", &status, Status::Ok.text()));
-        };
-        let Some(content_type) = ContentType::parsed(&content_type) else {
-            return Err(unsent("type", &content_type, ContentType::Json.text()));
-        };
         let body = stream::read_body(input, body_bytes)?;
         Ok(Viewed {
             status,
