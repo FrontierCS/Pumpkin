@@ -13,12 +13,7 @@ use super::{CHUNK_BYTES, Client, tls};
 pub struct Transport {
     socket: Rc<TcpStream>,
     phase: Phase,
-    tls: Option<Box<Session>>,
-}
-
-struct Session {
-    active: ClientConnection,
-    outer: Option<Box<ClientConnection>>,
+    tls: Option<Box<ClientConnection>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -34,10 +29,11 @@ impl Transport {
     pub fn connect(address: SocketAddr, secure: Option<(&Client, &str)>) -> io::Result<Self> {
         let tls = match secure {
             None => None,
-            Some((client, name)) => Some(Box::new(Session {
-                active: connection(client, name)?,
-                outer: None,
-            })),
+            Some((client, name)) => {
+                let server = ServerName::try_from(name.to_owned())
+                    .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
+                Some(Box::new(client.connection(server)?))
+            }
         };
         let socket = stdx::net::connect(address)?;
         socket.set_nodelay(true)?;
@@ -46,23 +42,6 @@ impl Transport {
             phase: Phase::Connecting,
             tls,
         })
-    }
-
-    #[cfg(test)]
-    /// Start another handshake within an open TLS connection. Bytes already
-    /// accepted by the outer connection precede the handshake. Further writes
-    /// wait for [`advance`](Self::advance) to authenticate the inner peer.
-    fn secure(&mut self, client: &Client, name: &str) -> io::Result<()> {
-        let Some(session) = &mut self.tls else {
-            return Err(ErrorKind::InvalidInput.into());
-        };
-        if self.phase != Phase::Open || session.outer.is_some() {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let outer = std::mem::replace(&mut session.active, connection(client, name)?);
-        session.outer = Some(Box::new(outer));
-        self.phase = Phase::Handshaking;
-        Ok(())
     }
 
     /// Register this handle for readiness. Remove the registration when
@@ -94,20 +73,20 @@ impl Transport {
             return Ok(true);
         };
         if session.wants_write()
-            && let Err(error) = session.send(&self.socket)
+            && let Err(error) = send(session, &self.socket)
             && !pending(&error)
         {
             return Err(error);
         }
-        if session.active.is_handshaking() && session.active.wants_read() {
-            match session.receive(&self.socket) {
+        if session.is_handshaking() && session.wants_read() {
+            match receive(session, &self.socket) {
                 Ok(()) => {}
                 Err(error) if pending(&error) => return Ok(false),
                 Err(error) => return Err(error),
             }
         }
         // rustls can finish verification before its last handshake flight is sent.
-        if !session.active.is_handshaking() && !session.wants_write() {
+        if !session.is_handshaking() && !session.wants_write() {
             self.phase = Phase::Open;
         }
         Ok(self.phase == Phase::Open)
@@ -139,13 +118,10 @@ impl Transport {
     /// for the socket. Check this before suspending a partially drained reader.
     pub fn readable(&self) -> bool {
         self.phase == Phase::Open
-            && self.tls.as_ref().is_some_and(|session| {
-                !session.active.wants_read()
-                    || session
-                        .outer
-                        .as_ref()
-                        .is_some_and(|outer| !outer.wants_read())
-            })
+            && self
+                .tls
+                .as_ref()
+                .is_some_and(|session| !session.wants_read())
     }
 
     pub fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
@@ -155,10 +131,10 @@ impl Transport {
         let Some(session) = &mut self.tls else {
             return self.socket.try_read(bytes);
         };
-        if !bytes.is_empty() && session.active.wants_read() {
-            session.receive(&self.socket)?;
+        if !bytes.is_empty() && session.wants_read() {
+            receive(session, &self.socket)?;
         }
-        session.active.reader().read(bytes)
+        session.reader().read(bytes)
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -174,58 +150,20 @@ impl Transport {
             return Err(ErrorKind::WouldBlock.into());
         }
         session
-            .active
             .writer()
             .write(&bytes[..bytes.len().min(CHUNK_BYTES)])
     }
 }
 
-impl Session {
-    fn wants_write(&self) -> bool {
-        self.active.wants_write() || self.outer.as_ref().is_some_and(|outer| outer.wants_write())
-    }
-
-    fn send(&mut self, mut socket: &TcpStream) -> io::Result<()> {
-        let Some(outer) = &mut self.outer else {
-            return send(&mut self.active, &mut socket);
-        };
-        if !outer.wants_write() {
-            send(&mut self.active, &mut outer.writer())?;
-        }
-        send(outer, &mut socket)
-    }
-
-    fn receive(&mut self, mut socket: &TcpStream) -> io::Result<()> {
-        let Some(outer) = &mut self.outer else {
-            return receive(&mut self.active, &mut socket);
-        };
-        if outer.wants_read() {
-            receive(outer, &mut socket)?;
-        }
-        // An inner handshake can span several reads of one outer record.
-        // No further socket event is needed to finish that record.
-        while self.active.wants_read() && !outer.wants_read() {
-            receive(&mut self.active, &mut outer.reader())?;
-        }
-        Ok(())
-    }
-}
-
-fn connection(client: &Client, name: &str) -> io::Result<ClientConnection> {
-    let server = ServerName::try_from(name.to_owned())
-        .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
-    client.connection(server)
-}
-
-fn send(session: &mut ClientConnection, wire: &mut dyn Write) -> io::Result<()> {
-    if session.write_tls(wire)? == 0 {
+fn send(session: &mut ClientConnection, mut socket: &TcpStream) -> io::Result<()> {
+    if session.write_tls(&mut socket)? == 0 {
         return Err(ErrorKind::WriteZero.into());
     }
     Ok(())
 }
 
-fn receive(session: &mut ClientConnection, wire: &mut dyn Read) -> io::Result<()> {
-    if session.read_tls(wire)? == 0 {
+fn receive(session: &mut ClientConnection, mut socket: &TcpStream) -> io::Result<()> {
+    if session.read_tls(&mut socket)? == 0 {
         return Err(ErrorKind::UnexpectedEof.into());
     }
     let state = session.process_new_packets().map_err(|error| tls(&error))?;
