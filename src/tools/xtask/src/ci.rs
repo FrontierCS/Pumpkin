@@ -1,6 +1,6 @@
 use std::env;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Instant;
 
@@ -20,7 +20,7 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
 
     let terraform = full.then(|| report.record(Terraform::prepare())).flatten();
     let star = report.record(star::files(repo));
-    let mut nextest = report.record(tools::fetched(tools::NEXTEST));
+    let nextest = report.record(tools::fetched(tools::NEXTEST));
 
     let mut runs = Runs::default();
     repository_checks(repo, &mut report, &mut runs);
@@ -30,10 +30,7 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
     Check::Embed.start(&mut runs, embed(full));
     let mut waiting = if full { 2 } else { 1 };
 
-    while let Some(((check, command), result)) = runs.next().or_else(|| {
-        Check::Lint.start(&mut runs, lint(&nextest.take()?));
-        runs.next()
-    }) {
+    while let Some(((check, command), result)) = runs.next() {
         // Clippy reads the same embedded files as the test build. Checking the old files makes
         // Cargo check their dependants again on the next run.
         if matches!(check, Check::Embed) {
@@ -58,21 +55,21 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
                 }
             }
             Check::Clippy if full => Check::Rustdoc.start(&mut runs, rustdoc()),
-            Check::BuildTests(files) => match report.record(starlark(repo, files, output)) {
-                Some(Some(command)) => Check::Starlark.start(&mut runs, command),
-                Some(None) => start_tests(&mut runs, nextest.take(), full),
-                None => {}
-            },
-            Check::Starlark => start_tests(&mut runs, nextest.take(), full),
+            Check::BuildTests(files) => {
+                if let Some(Some(command)) = report.record(starlark(repo, files, output)) {
+                    Check::Starlark.start(&mut runs, command);
+                }
+                start_tests(&mut runs, nextest.as_deref(), full);
+            }
             Check::Clippy
             | Check::Rustfmt
             | Check::Prettier
             | Check::TypeScript
             | Check::PageTests
             | Check::TerraformValidate(_)
+            | Check::Starlark
             | Check::Nextest
-            | Check::Doctests
-            | Check::Lint => {}
+            | Check::Doctests => {}
         }
     }
     report.finish()?;
@@ -94,29 +91,15 @@ fn repository_checks(repo: &Repo<'_>, report: &mut Report, runs: &mut Runs<(Chec
     }
 }
 
-fn nextest(program: &Path, selection: &[&str]) -> Command {
+fn nextest(program: &Path) -> Command {
     let mut nextest = process::command(program, process::Environment::Cargo);
     nextest
         .current_dir(root())
-        .args(["nextest", "run", "--locked", "--cargo-quiet"])
-        .args(selection)
+        .args(["nextest", "run", "--workspace", "--locked", "--cargo-quiet"])
         .args(["--status-level", "slow", "--final-status-level", "flaky"])
         .args(["--failure-output", "immediate-final"])
         .env_remove("UPDATE_EXPECT");
     nextest
-}
-
-fn lint(program: &Path) -> Command {
-    let filter = "package(xtask) & test(=tidy_repository::repository_tidy)";
-    let selection = [
-        "--package",
-        "xtask",
-        "--filterset",
-        filter,
-        "--no-tests",
-        "fail",
-    ];
-    nextest(program, &selection)
 }
 
 fn embed(full: bool) -> Command {
@@ -189,9 +172,9 @@ fn build_tests<'a>(runs: &mut Runs<(Check<'a>, String)>, files: Option<&'a Vec<S
     }
 }
 
-fn start_tests(runs: &mut Runs<(Check<'_>, String)>, nextest: Option<PathBuf>, full: bool) {
+fn start_tests(runs: &mut Runs<(Check<'_>, String)>, nextest: Option<&Path>, full: bool) {
     if let Some(program) = nextest {
-        Check::Nextest.start(runs, self::nextest(&program, &["--workspace"]));
+        Check::Nextest.start(runs, self::nextest(program));
     }
     if full {
         let mut doc = cargo(&["test", "--doc", "--workspace", "--locked", "--quiet"]);
@@ -208,7 +191,6 @@ enum Check<'a> {
     Starlark,
     Nextest,
     Doctests,
-    Lint,
     Rustfmt,
     Prettier,
     TypeScript,
@@ -228,7 +210,6 @@ impl Check<'_> {
             Self::Starlark => "pumpkin fmt",
             Self::Nextest => "cargo nextest run",
             Self::Doctests => "cargo test --doc",
-            Self::Lint => "repository lint",
             Self::Rustfmt => "cargo fmt",
             Self::Prettier => "prettier",
             Self::TypeScript => "tsc",
@@ -245,12 +226,9 @@ impl Check<'_> {
             Self::Nextest => Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent)
                 .stdout(Stream::Inherited)
                 .stderr(Stream::Inherited),
-            Self::Embed
-            | Self::Clippy
-            | Self::Rustdoc
-            | Self::BuildTests(..)
-            | Self::Doctests
-            | Self::Lint => Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent).foreground(),
+            Self::Embed | Self::Clippy | Self::Rustdoc | Self::BuildTests(..) | Self::Doctests => {
+                Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent).foreground()
+            }
             Self::Starlark => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent).foreground(),
             _ => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent),
         };
@@ -332,7 +310,6 @@ impl Report {
                     | Check::Rustdoc
                     | Check::BuildTests(..)
                     | Check::Starlark
-                    | Check::Lint
                     | Check::Rustfmt
                     | Check::Prettier
                     | Check::TypeScript
