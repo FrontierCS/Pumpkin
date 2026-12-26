@@ -4,7 +4,10 @@
 //! either runs to its end within the bound that its caller states ([`run`]), or runs on its own,
 //! followed by its caller ([`spawn`]).
 
+use std::io;
 use std::time::Duration;
+
+use rustix::process::{Pid, WaitId, WaitIdOptions};
 
 mod children;
 mod command;
@@ -25,3 +28,8 @@ const FIRST_PAUSE: Duration = Duration::from_millis(1);
 // its own takes milliseconds at least, so ending up to 10 ms after it is noise beside it, and the
 // checks wake this thread at most 100 times a second.
 const MAX_PAUSE: Duration = Duration::from_millis(10);
+
+fn waitid_exited_nowait(pid: Pid) -> io::Result<bool> {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    Ok(rustix::process::waitid(WaitId::Pid(pid), options)?.is_some())
+}

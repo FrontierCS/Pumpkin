@@ -4,11 +4,11 @@ use std::time::Duration;
 use std::{io, thread};
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
+use rustix::process::{Pid, Signal};
 use stdx::Deadline;
 
 use super::command::name;
-use super::{FIRST_PAUSE, MAX_PAUSE, failure};
+use super::{FIRST_PAUSE, MAX_PAUSE, failure, waitid_exited_nowait};
 
 /// Start a child without a deadline. The caller is responsible for waiting for it.
 pub fn spawn(
@@ -134,20 +134,6 @@ pub fn terminate_groups(
             State::Failed(error) => Err(error),
         })
         .collect()
-}
-
-fn waitid_exited_nowait(pid: Pid) -> io::Result<bool> {
-    loop {
-        match rustix::process::waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-        ) {
-            Ok(Some(_)) => return Ok(true),
-            Ok(None) => return Ok(false),
-            Err(Errno::INTR) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
 }
 
 /// Kills every process left in the process group `group`, by SIGKILL; finding none left is no

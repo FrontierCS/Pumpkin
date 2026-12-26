@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
-use rustix::process::{Pid, WaitId, WaitIdOptions};
+use rustix::process::Pid;
 use stdx::Deadline;
 
-use super::{FIRST_PAUSE, MAX_PAUSE, kill_group};
+use super::{FIRST_PAUSE, MAX_PAUSE, kill_group, waitid_exited_nowait};
 
 // The most of each stream that a run captures, as TigerBeetle's `exec` caps each:
 // https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L468
@@ -69,9 +69,7 @@ impl Process for System {
     }
 
     fn exited(&self) -> io::Result<bool> {
-        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        let waited = rustix::process::waitid(WaitId::Pid(Pid::from_child(&self.child)), options)?;
-        Ok(waited.is_some())
+        waitid_exited_nowait(Pid::from_child(&self.child))
     }
 
     fn kill_group(&mut self) -> io::Result<()> {
