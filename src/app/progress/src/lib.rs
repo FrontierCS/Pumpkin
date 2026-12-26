@@ -129,7 +129,6 @@ impl Listed {
             ReadError::Form(error) => match runtime::writer(dir) {
                 Ok(Writer::Other(build)) => Ok(Self::Unread(Unread::Build(build))),
                 Ok(Writer::Older) => Ok(Self::Unread(Unread::Older)),
-                // Only a bug or a damaged file makes this build fail to read its own record.
                 Ok(Writer::This) | Err(_) => Err(error),
             },
         }

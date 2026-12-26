@@ -22,7 +22,8 @@ fn shown(build: &Value) -> Option<String> {
 /// Who made a record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Writer {
-    /// This build, [`BUILD`].
+    /// A build with the same name as this one, [`BUILD`]. Development builds name no commit, so
+    /// each takes another's record for its own, which it may then fail to read.
     This,
     /// Another build, shown as a [`Build`](super::Build) is.
     Other(String),

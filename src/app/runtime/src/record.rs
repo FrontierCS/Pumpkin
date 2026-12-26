@@ -51,12 +51,16 @@ use writer::{read_record_json, writer_of};
 const RECORD_VERSION: &str = "pumpkin.record/v1";
 
 /// This build of Pumpkin, which `pumpkin --version` prints, and each record names.
+///
+/// Only a release build names its commit, so that a commit leaves Cargo nothing to rebuild.
 pub const BUILD: Build = Build {
     version: env!("CARGO_PKG_VERSION"),
-    commit: commit(env!("PUMPKIN_COMMIT_HASH"), env!("PUMPKIN_COMMIT_DATE")),
+    commit: match option_env!("PUMPKIN_COMMIT") {
+        Some(commit) => Some(Commit::parse(commit)),
+        None => None,
+    },
 };
 
-/// The build that wrote a record. A source archive may have no Git metadata.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Build {
     version: &'static str,
@@ -69,16 +73,16 @@ struct Commit {
     date: &'static str,
 }
 
-const fn commit(hash: &'static str, date: &'static str) -> Option<Commit> {
-    assert!(
-        hash.is_empty() == date.is_empty(),
-        "the build script sets the commit's hash and date on every build, each empty if and only \
-         if it found no commit"
-    );
-    if hash.is_empty() {
-        None
-    } else {
-        Some(Commit { hash, date })
+impl Commit {
+    /// Runs in the compiler, so a commit in another form fails the build.
+    const fn parse(commit: &'static str) -> Self {
+        assert!(
+            commit.len() == 51 && commit.as_bytes()[40] == b' ',
+            "PUMPKIN_COMMIT: expected `<40 digits of the hash> <YYYY-MM-DD>`"
+        );
+        let (hash, date) = commit.split_at(40);
+        let (_, date) = date.split_at(1);
+        Self { hash, date }
     }
 }
 
@@ -471,8 +475,8 @@ impl Record {
         exchange::kept_item(&self.dir, digest)
     }
 
-    /// The build of Pumpkin that made the record, shown as a [`Build`] is, if it isn't [`BUILD`];
-    /// `None` for a record of this build, or one that names no build.
+    /// The build of Pumpkin that made the record, shown as a [`Build`] is, if the record names one
+    /// other than [`BUILD`].
     pub fn other_build(&self) -> Option<&str> {
         self.other_build.as_deref()
     }

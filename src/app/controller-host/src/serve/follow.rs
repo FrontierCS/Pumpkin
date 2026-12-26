@@ -86,8 +86,7 @@ fn ran(
     }
     let writer = runtime::writer(dir);
     let record = match &writer {
-        Ok(Writer::This) => Some(Record::open(dir)?),
-        Ok(Writer::Older) => match Record::open(dir) {
+        Ok(Writer::This | Writer::Older) => match Record::open(dir) {
             Ok(record) => Some(record),
             Err(ReadError::Form(_)) => None,
             Err(error) => return Err(error.into()),
