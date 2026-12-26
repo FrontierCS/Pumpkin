@@ -126,6 +126,10 @@ opt-level = 1
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Optimized, as many tests compress, which takes far longer unoptimized.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
 # A panic is a bug, so it ends the whole process: under unwinding, one in a thread would end only
 # that thread. Dev builds unwind, which Cargo forces on tests anyway, so that `cargo test` builds
 # each library once for both the tests and the binaries they run; the binaries abort from a panic
