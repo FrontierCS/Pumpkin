@@ -1,5 +1,6 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write as _;
+use std::mem::DropGuard;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -69,14 +70,16 @@ pub fn start(
     }
     super::store::required(&home.join(super::STORE), &start.tree)?;
     let pumpkin = installed(home, &start.install)?;
-    let job = new_job(&home.join(JOBS), id, member, envelopes)?;
+    let job = DropGuard::new(new_job(&home.join(JOBS), id, member, envelopes)?, |job| {
+        let _ = fs::remove_dir_all(job);
+    });
     let sent = new_job_dir(&jobs, id, 0o700)?;
     let tree = new_job_dir(&home.join(TREES).join(&start.project), id, 0o755)?;
     let workspace = home.join(workspace::DIR);
     symlink(&workspace, tree.path().join(workspace::DIR)).context(tree.path().display())?;
     write_sent(&start, sent.path(), secrets)?;
-    let mut answer = launch(&pumpkin, &name, start, tree.path(), sent.path(), job.path())?;
-    let job = job.keep();
+    let mut answer = launch(&pumpkin, &name, start, tree.path(), sent.path(), &job)?;
+    let job = DropGuard::dismiss(job);
     drop((sent.keep(), tree.keep()));
     if let StartAnswer::Started { unrecorded } = &mut answer {
         let receipt = job.join(STARTED);
@@ -96,7 +99,7 @@ fn new_job(
     id: &str,
     member: &Member,
     envelopes: Option<Envelopes>,
-) -> Result<Made, String> {
+) -> Result<PathBuf, String> {
     fs::create_dir_all(jobs).context(jobs.display())?;
     let staged = tempfile::Builder::new()
         .prefix(".")
@@ -108,34 +111,7 @@ fn new_job(
     let dir = jobs.join(id);
     fs::rename(staged.path(), &dir).context(dir.display())?;
     drop(staged.keep());
-    Ok(Made {
-        path: dir,
-        kept: false,
-    })
-}
-
-struct Made {
-    path: PathBuf,
-    kept: bool,
-}
-
-impl Made {
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn keep(mut self) -> PathBuf {
-        self.kept = true;
-        self.path.clone()
-    }
-}
-
-impl Drop for Made {
-    fn drop(&mut self) {
-        if !self.kept {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
+    Ok(dir)
 }
 
 fn new_job_dir(parent: &Path, id: &str, mode: u32) -> Result<tempfile::TempDir, String> {
