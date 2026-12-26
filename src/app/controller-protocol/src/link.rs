@@ -11,6 +11,7 @@ use controller_link::cancel;
 use controller_link::stream::{self, Head, Unanswered, write_parts};
 use members::Member;
 use progress::{Listing, Unlisted};
+use provider::RunTag;
 use reap::{Reaping, RunReaped};
 use schema::frame;
 use schema::ir::Sha256Digest;
@@ -50,7 +51,7 @@ pub enum Ask {
     Copy(copy::CopyRequest),
     Copied(copy::CopiedRequest),
     Follow {
-        id: String,
+        id: RunTag,
         log_from_bytes: u64,
         after_cut: bool,
     },
@@ -149,7 +150,7 @@ pub struct Jobs {
 
 #[derive(Serialize, Deserialize)]
 pub struct Job {
-    pub id: String,
+    pub id: RunTag,
     pub owner: Owner,
 }
 
@@ -207,7 +208,7 @@ pub struct Secrets<'b> {
 
 #[derive(Serialize, Deserialize)]
 pub struct JobStart {
-    pub id: String,
+    pub id: RunTag,
     pub project: String,
     pub operator_args: Vec<String>,
     pub tree: Sha256Digest,
@@ -338,7 +339,7 @@ impl Request for StartRequest {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CancelRequest {
-    pub id: String,
+    pub id: RunTag,
     pub any_member: bool,
     pub credential_bytes: BTreeMap<ClientPartKind, usize>,
 }

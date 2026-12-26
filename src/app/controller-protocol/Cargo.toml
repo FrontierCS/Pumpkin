@@ -13,6 +13,7 @@ controller-link.workspace = true
 engine.workspace = true
 members.workspace = true
 progress.workspace = true
+provider.workspace = true
 reap.workspace = true
 runtime.workspace = true
 schema.workspace = true

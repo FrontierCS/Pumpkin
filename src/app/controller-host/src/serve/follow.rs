@@ -20,7 +20,7 @@ use super::exists;
 pub fn answer(
     output: &mut impl Write,
     home: &Path,
-    id: String,
+    id: &RunTag,
     log_from_bytes: u64,
     after_cut: bool,
 ) -> io::Result<()> {
@@ -33,11 +33,10 @@ pub fn answer(
 fn follow(
     output: &mut impl Write,
     home: &Path,
-    id: String,
+    id: &RunTag,
     mut log_from_bytes: u64,
     after_cut: bool,
 ) -> Result<(), String> {
-    let id = RunTag::try_from(id)?;
     let id = id.as_str();
     let dir = home.join(JOBS).join(id);
     if !exists(&dir)? {

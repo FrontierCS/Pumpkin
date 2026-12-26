@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use config::{ClientPartKind, Sent};
 use controller_protocol::link::{self, CancelRequest, JobStart, ReapRequest, StartRequest};
+use provider::RunTag;
 use schema::ir::Sha256Digest;
 use serde_json::json;
 
@@ -17,7 +18,7 @@ fn a_start_holds_its_keys_and_credentials_before_its_job() {
         serde_json::from_value(json!({ "controller": "alice", "parts": parts })).unwrap();
     let digest = Sha256Digest::from([0; 32]);
     let job = JobStart {
-        id: "20261219-120000-0a000001".to_owned(),
+        id: RunTag::try_from("20261219-120000-0a000001".to_owned()).unwrap(),
         project: "tasks".to_owned(),
         operator_args: vec!["/tasks/task.star".to_owned()],
         tree: digest.clone(),
@@ -39,7 +40,7 @@ fn a_start_holds_its_keys_and_credentials_before_its_job() {
 fn a_cancel_and_a_reap_hold_their_credentials() {
     let credential_bytes = BTreeMap::from([(ClientPartKind::Modal, CREDENTIALS.len())]);
     let cancel = CancelRequest {
-        id: "20261219-120000-0a000001".to_owned(),
+        id: RunTag::try_from("20261219-120000-0a000001".to_owned()).unwrap(),
         any_member: false,
         credential_bytes: credential_bytes.clone(),
     };

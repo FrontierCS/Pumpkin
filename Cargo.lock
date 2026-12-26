@@ -391,6 +391,7 @@ dependencies = [
  "engine",
  "members",
  "progress",
+ "provider",
  "reap",
  "runtime",
  "schema",

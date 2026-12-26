@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use schema::ir::{AssetPath, CompanionName, Name, Sha256Digest, User};
 use schema::sandbox::{Endpoint, Listening, Relayed};
 use schema::workflow::{Class, Resources};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// What a provider declares when a run connects to it, which holds while the run is connected.
@@ -23,12 +23,25 @@ pub struct Ready {
 
 /// The tag that every sandbox of a run carries: an ASCII letter or digit, then any of ASCII
 /// letters, digits, `_`, `.` and `-`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String")]
 pub struct RunTag(String);
 
 impl RunTag {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl AsRef<str> for RunTag {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RunTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 

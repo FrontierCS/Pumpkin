@@ -8,6 +8,7 @@ use std::{fs, io};
 
 use controller_link::record::{Revision, Stamp};
 use controller_link::stream::Unanswered;
+use provider::RunTag;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
 
@@ -20,7 +21,7 @@ pub const RECORD_ENTRIES: usize = 100_000;
 
 #[derive(Serialize, Deserialize)]
 pub struct CopyRequest {
-    pub id: String,
+    pub id: RunTag,
     pub held_bytes: usize,
 }
 
@@ -29,7 +30,7 @@ pub struct CopyRequest {
 /// then.
 #[derive(Serialize, Deserialize)]
 pub struct CopiedRequest {
-    pub id: String,
+    pub id: RunTag,
     pub revision: Revision,
 }
 

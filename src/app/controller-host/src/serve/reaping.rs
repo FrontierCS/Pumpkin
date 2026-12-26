@@ -38,8 +38,7 @@ fn cancelled(
     body: &[u8],
     member: &Member,
 ) -> Result<CancelAnswer, String> {
-    let tag = RunTag::try_from(request.id.clone())?;
-    let id = tag.as_str();
+    let id = request.id.as_str();
     let jobs = jobs::tmpfs()?;
     match File::open(&jobs) {
         Ok(jobs) => jobs.lock_shared().context("waiting for the job to start")?,
@@ -65,7 +64,7 @@ fn cancelled(
     let held = jobs.join(id);
     let record = workspace::runs_below(home).join(id);
     if !super::exists(&record)? {
-        stop(&tag, &held)?;
+        stop(&request.id, &held)?;
         if !super::exists(&record)? {
             return Ok(CancelAnswer::Unstarted);
         }
@@ -73,7 +72,7 @@ fn cancelled(
     match runtime::writer(&record) {
         Ok(Writer::This) => {}
         writer => {
-            stop(&tag, &held)?;
+            stop(&request.id, &held)?;
             let writer = match writer {
                 Ok(Writer::Other(build)) => Some(build),
                 _ => None,

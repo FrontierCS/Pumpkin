@@ -8,7 +8,6 @@ use controller_protocol::link::{self, JobStart, Secrets, StartAnswer};
 use jobs::JOBS;
 use members::Member;
 use process::{Bound, Echo, Environment, Failure, Run};
-use provider::RunTag;
 use retention::KEPT_DAYS;
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
@@ -27,9 +26,8 @@ pub fn start(
     secrets: &Secrets<'_>,
     member: &Member,
 ) -> Result<StartAnswer, String> {
-    let id = RunTag::try_from(start.id.clone())?;
-    let name = super::unit_name(&id);
-    let id = id.as_str();
+    let name = super::unit_name(&start.id);
+    let id = start.id.as_str();
     let dir = home.join(JOBS).join(id);
     let keys_match = start.key_bytes.len() == start.sent.upstreams.key_files().len();
     if preflight::check(&dir, &start.project, keys_match)? == preflight::Decision::AlreadyStarted {
@@ -187,7 +185,7 @@ fn launch(
         .args([
             "controller",
             "job",
-            &start.id,
+            start.id.as_str(),
             "--tree",
             start.tree.hex(),
             "--",

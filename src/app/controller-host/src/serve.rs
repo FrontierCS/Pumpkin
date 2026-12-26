@@ -64,10 +64,10 @@ fn requests(
             Err(error) => return invalid_request(output, error),
         };
         let written = match ask {
-            Ask::Copy(request) => copy::answer(output, home, request, &body),
+            Ask::Copy(request) => copy::answer(output, home, &request, &body),
             Ask::Copied(request) => {
                 link::answer(output, request, |CopiedRequest { id, revision }| {
-                    crate::job::mark_copied(home, &RunTag::try_from(id)?, member, &revision)
+                    crate::job::mark_copied(home, &id, member, &revision)
                 })
             }
             Ask::Lacks(request) => link::answer(output, request, |request| {
@@ -98,7 +98,7 @@ fn requests(
                 id,
                 log_from_bytes,
                 after_cut,
-            } => follow::answer(output, home, id, log_from_bytes, after_cut),
+            } => follow::answer(output, home, &id, log_from_bytes, after_cut),
             Ask::Health(request) => link::answer(output, request, |HealthRequest {}| health(home)),
             Ask::Jobs(request) => {
                 link::answer(output, request, |JobsRequest {}| jobs(home, member))
@@ -123,8 +123,10 @@ fn requests(
 fn jobs(home: &Path, member: &Member) -> Result<Jobs, String> {
     let dir = home.join(JOBS);
     let ids = jobs::ids(&dir)?;
-    let jobs = ids.into_iter().map(|id| {
-        let owner = Owner::from(jobs::member(&dir.join(&id)));
+    // A job's directory is named by its run's tag, so another name there isn't a job's.
+    let tags = ids.into_iter().filter_map(|id| RunTag::try_from(id).ok());
+    let jobs = tags.map(|id| {
+        let owner = Owner::from(jobs::member(&dir.join(id.as_str())));
         Job { id, owner }
     });
     Ok(Jobs {

@@ -2832,6 +2832,12 @@ fn serve_refusals() {
     schema::frame::write(&mut other, &json!({ "type": "absent_request" }), &[]).unwrap();
     steps.push("a message that is no request:".to_owned());
     steps.push(serve_fed(&scratch, &other));
+    let outside =
+        json!({ "type": "follow", "id": "../x", "log_from_bytes": 0, "after_cut": false });
+    let mut follow = Vec::new();
+    schema::frame::write(&mut follow, &outside, &[]).unwrap();
+    steps.push("an id that names another directory:".to_owned());
+    steps.push(serve_fed(&scratch, &follow));
     for (what, bytes) in [
         ("an incomplete request body:", 1),
         ("a request body past the cap:", 16 * 1024 * 1024 + 1),
@@ -2865,6 +2871,10 @@ fn serve_refusals() {
             exit status: 1
               {"type":"serving"}, and a body of 0 bytes
               {"message":"unknown variant `absent_request`, expected one of `copy`, `copied`, `follow`, `health`, `jobs`, `list`, `view`, `start`, `cancel`, `reap`, `lacks`, `put`, `puts` at line 1 column 24: expected a request of this pumpkin","type":"refused"}, and a body of 0 bytes
+            an id that names another directory:
+            exit status: 1
+              {"type":"serving"}, and a body of 0 bytes
+              {"message":"the run tag `../x` holds `/`: use only ASCII letters, digits, `_`, `.` and `-`: expected a request of this pumpkin","type":"refused"}, and a body of 0 bytes
             an incomplete request body:
             exit status: 1
               {"type":"serving"}, and a body of 0 bytes

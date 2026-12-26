@@ -147,7 +147,7 @@ impl Link {
     ) -> Result<Result<record::Received, String>, Unanswered> {
         record::transfer(destination, progress, |held| {
             let ask = Ask::Copy(CopyRequest {
-                id: id.as_str().to_owned(),
+                id: id.clone(),
                 held_bytes: held.len(),
             });
             self.sent(&ask, held)?;

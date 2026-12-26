@@ -3,12 +3,13 @@ use std::io::{self, Write as _};
 pub use controller_link::follow::Finished;
 use controller_link::follow::{Follower, Output};
 use controller_protocol::link::Ask;
+use provider::RunTag;
 use stdx::terminal::Relay;
 
 use super::Reached;
 use super::linking::Build;
 
-pub fn job(reached: &mut Reached, build: &Build, id: &str) -> Result<Finished, String> {
+pub fn job(reached: &mut Reached, build: &Build, id: &RunTag) -> Result<Finished, String> {
     let mut follower = Follower::default();
     let mut relay = Relay::new(io::stderr());
     let what = format!("following job {id}");
@@ -27,7 +28,7 @@ pub fn job(reached: &mut Reached, build: &Build, id: &str) -> Result<Finished, S
             let read = linked.stream(reached, |link| {
                 follower.request(|log_from_bytes, after_cut| {
                     let ask = Ask::Follow {
-                        id: id.to_owned(),
+                        id: id.clone(),
                         log_from_bytes,
                         after_cut,
                     };
