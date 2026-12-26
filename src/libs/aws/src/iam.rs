@@ -3,7 +3,7 @@
 //! in the policy template and concrete values in the policy simulator.
 
 pub use self::policy::policy;
-pub use self::simulate::{Filling, Simulation, Unallowed, simulate};
+pub use self::simulate::{Denial, Filling, Simulation, Unallowed, simulate};
 
 mod policy;
 mod simulate;

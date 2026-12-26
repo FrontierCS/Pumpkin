@@ -178,13 +178,29 @@ impl fmt::Display for Simulation {
     }
 }
 
+/// Why IAM's policy simulator refused an action. `Display` writes IAM's decision string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denial {
+    ExplicitDeny,
+    ImplicitDeny,
+}
+
+impl fmt::Display for Denial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::ExplicitDeny => "explicitDeny",
+            Self::ImplicitDeny => "implicitDeny",
+        };
+        f.write_str(name)
+    }
+}
+
 /// An action on a resource that a simulation named and the simulator didn't allow.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Unallowed {
     pub action: String,
     pub resource: String,
-    /// The simulator's decision, such as `implicitDeny`.
-    pub decision: String,
+    pub decision: Denial,
     /// The context keys that the policies test and the simulation gave no value.
     pub missing: Vec<String>,
 }
@@ -200,7 +216,7 @@ struct Simulated {
 struct Evaluated {
     eval_action_name: String,
     eval_resource_name: String,
-    eval_decision: String,
+    eval_decision: EvalDecision,
     #[serde(default)]
     missing_context_values: Vec<String>,
     /// The decision on each resource of a simulation that names several. The fields above sum
@@ -213,9 +229,27 @@ struct Evaluated {
 #[serde(rename_all = "PascalCase")]
 struct OnResource {
     eval_resource_name: String,
-    eval_resource_decision: String,
+    eval_resource_decision: EvalDecision,
     #[serde(default)]
     missing_context_values: Vec<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum EvalDecision {
+    Allowed,
+    ExplicitDeny,
+    ImplicitDeny,
+}
+
+impl EvalDecision {
+    fn denial(self) -> Option<Denial> {
+        match self {
+            Self::Allowed => None,
+            Self::ExplicitDeny => Some(Denial::ExplicitDeny),
+            Self::ImplicitDeny => Some(Denial::ImplicitDeny),
+        }
+    }
 }
 
 /// Returns each action of `simulation` on a resource that IAM doesn't allow `principal`, the ARN
@@ -242,7 +276,11 @@ pub fn simulate(
     if !context.is_empty() {
         args.extend(["--context-entries", &entries]);
     }
-    let Simulated { evaluation_results } = cli.json(call, &args, Bound::Call)?;
+    let simulated = cli.json(call, &args, Bound::Call)?;
+    Ok(unallowed(simulated))
+}
+
+fn unallowed(Simulated { evaluation_results }: Simulated) -> Vec<Unallowed> {
     let mut unallowed = Vec::new();
     for evaluated in evaluation_results {
         let Evaluated {
@@ -252,16 +290,17 @@ pub fn simulate(
             missing_context_values,
             resource_specific_results,
         } = evaluated;
-        if eval_decision == "allowed" {
+        let Some(decision) = eval_decision.denial() else {
             continue;
-        }
+        };
         let on: Vec<Unallowed> = (resource_specific_results.into_iter())
-            .filter(|on| on.eval_resource_decision != "allowed")
-            .map(|on| Unallowed {
-                action: action.clone(),
-                resource: on.eval_resource_name,
-                decision: on.eval_resource_decision,
-                missing: on.missing_context_values,
+            .filter_map(|on| {
+                Some(Unallowed {
+                    action: action.clone(),
+                    resource: on.eval_resource_name,
+                    decision: on.eval_resource_decision.denial()?,
+                    missing: on.missing_context_values,
+                })
             })
             .collect();
         // Without a decision on each resource, `eval_decision` is the decision on the resource.
@@ -269,13 +308,13 @@ pub fn simulate(
             unallowed.push(Unallowed {
                 action,
                 resource: eval_resource_name,
-                decision: eval_decision,
+                decision,
                 missing: missing_context_values,
             });
         }
         unallowed.extend(on);
     }
-    Ok(unallowed)
+    unallowed
 }
 
 fn resource_arn(resource: &Resource, filling: &Filling) -> Result<String, &'static str> {
@@ -345,4 +384,76 @@ fn contexts(conditions: &[Condition], filling: &Filling) -> Result<Vec<Context>,
             .collect();
     }
     Ok(contexts)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{Denial, Simulated, Unallowed, unallowed};
+
+    #[test]
+    fn parses_simulator_decisions_and_filters_allowed_resources() {
+        assert_eq!(Denial::ExplicitDeny.to_string(), "explicitDeny");
+        assert_eq!(Denial::ImplicitDeny.to_string(), "implicitDeny");
+
+        let reply: Simulated = serde_json::from_value(json!({
+            "EvaluationResults": [
+                {
+                    "EvalActionName": "ec2:DescribeInstances",
+                    "EvalResourceName": "*",
+                    "EvalDecision": "allowed"
+                },
+                {
+                    "EvalActionName": "ssm:GetParameter",
+                    "EvalResourceName": "arn:aws:ssm:us-west-1:123456789012:parameter/a",
+                    "EvalDecision": "implicitDeny",
+                    "MissingContextValues": ["aws:PrincipalTag/team"]
+                },
+                {
+                    "EvalActionName": "ecr:BatchGetImage",
+                    "EvalResourceName": "*",
+                    "EvalDecision": "explicitDeny",
+                    "ResourceSpecificResults": [
+                        {
+                            "EvalResourceName": "arn:aws:ecr:us-west-1:123456789012:repository/ok",
+                            "EvalResourceDecision": "allowed"
+                        },
+                        {
+                            "EvalResourceName": "arn:aws:ecr:us-west-1:123456789012:repository/no",
+                            "EvalResourceDecision": "explicitDeny"
+                        }
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+
+        assert_eq!(
+            unallowed(reply),
+            [
+                Unallowed {
+                    action: "ssm:GetParameter".to_owned(),
+                    resource: "arn:aws:ssm:us-west-1:123456789012:parameter/a".to_owned(),
+                    decision: Denial::ImplicitDeny,
+                    missing: vec!["aws:PrincipalTag/team".to_owned()],
+                },
+                Unallowed {
+                    action: "ecr:BatchGetImage".to_owned(),
+                    resource: "arn:aws:ecr:us-west-1:123456789012:repository/no".to_owned(),
+                    decision: Denial::ExplicitDeny,
+                    missing: Vec::new(),
+                },
+            ]
+        );
+
+        let unknown = serde_json::from_value::<Simulated>(json!({
+            "EvaluationResults": [{
+                "EvalActionName": "s3:GetObject",
+                "EvalResourceName": "*",
+                "EvalDecision": "unexpected"
+            }]
+        }));
+        assert!(unknown.is_err());
+    }
 }
