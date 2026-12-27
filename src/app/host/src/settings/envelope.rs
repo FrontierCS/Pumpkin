@@ -135,20 +135,19 @@ pub fn deployment(
     settings: &mut toml::Table,
     named: &str,
     envelopes: Envelopes,
-) -> Result<(Envelope, Deployment), String> {
-    let envelope = envelope(settings, named, envelopes)?;
+) -> Result<Deployment, String> {
+    envelope(settings, named, envelopes)?;
     let Some(deployment) = settings.remove(DEPLOYMENT) else {
         return Err(no_deployment(named, envelopes));
     };
-    let deployment = deployment.try_into().map_err(|error: toml::de::Error| {
+    deployment.try_into().map_err(|error: toml::de::Error| {
         let error = error.to_string();
         format!(
             "{named} hold a `[deployment]` that is refused: {}: {}",
             error.trim_end(),
             envelopes.update
         )
-    })?;
-    Ok((envelope, deployment))
+    })
 }
 
 fn no_deployment(named: &str, envelopes: Envelopes) -> String {

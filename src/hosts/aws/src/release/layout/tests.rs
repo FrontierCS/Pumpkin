@@ -6,10 +6,10 @@ use std::time::{Duration, SystemTime};
 
 use test_support::TestDir;
 
-const OWN: &str = "pumpkin";
-
-#[path = "../../src/release/layout.rs"]
-mod layout;
+use super::{
+    REMOVING_PREFIX, STAGE_PREFIX, converge_symlink, current_release_tag, is_executable_file,
+    proc_exe_releases, prune_releases_in, release_tag_of,
+};
 
 #[test]
 fn atomic_symlink_converge_and_regular_file_transition() {
@@ -20,7 +20,7 @@ fn atomic_symlink_converge_and_regular_file_transition() {
 
     fs::create_dir_all(link.parent().unwrap()).unwrap();
     fs::write(&link, b"a regular file").unwrap();
-    assert!(layout::converge_symlink(&link, &target_a).unwrap());
+    assert!(converge_symlink(&link, &target_a).unwrap());
     assert!(
         fs::symlink_metadata(&link)
             .unwrap()
@@ -29,19 +29,19 @@ fn atomic_symlink_converge_and_regular_file_transition() {
     );
     assert_eq!(fs::read_link(&link).unwrap(), target_a);
 
-    assert!(!layout::converge_symlink(&link, &target_a).unwrap());
+    assert!(!converge_symlink(&link, &target_a).unwrap());
 
-    assert!(layout::converge_symlink(&link, &target_b).unwrap());
+    assert!(converge_symlink(&link, &target_b).unwrap());
     assert_eq!(fs::read_link(&link).unwrap(), target_b);
 
     let dangling = dir.path().join("sbin/dangling");
     symlink(dir.path().join("does-not-exist"), &dangling).unwrap();
-    assert!(layout::converge_symlink(&dangling, &target_a).unwrap());
+    assert!(converge_symlink(&dangling, &target_a).unwrap());
     assert_eq!(fs::read_link(&dangling).unwrap(), target_a);
 
     let existing_dir = dir.path().join("sbin/a-dir");
     fs::create_dir(&existing_dir).unwrap();
-    assert!(layout::converge_symlink(&existing_dir, &target_a).is_err());
+    assert!(converge_symlink(&existing_dir, &target_a).is_err());
 }
 
 #[test]
@@ -49,25 +49,25 @@ fn release_tag_of_and_is_executable_file() {
     let dir = TestDir::new();
     let releases = Path::new("/opt/pumpkin/releases");
     assert_eq!(
-        layout::release_tag_of(
+        release_tag_of(
             Path::new("/opt/pumpkin/releases/v0.5.0/bin/pumpkin-admin"),
             releases
         ),
         Some("v0.5.0".to_owned())
     );
     assert_eq!(
-        layout::release_tag_of(Path::new("/usr/local/sbin/pumpkin-admin"), releases),
+        release_tag_of(Path::new("/usr/local/sbin/pumpkin-admin"), releases),
         None
     );
     assert_eq!(
-        layout::release_tag_of(
+        release_tag_of(
             Path::new("/opt/pumpkin/releases/v0.5.0/sbin/pumpkin-admin"),
             releases
         ),
         None
     );
     assert_eq!(
-        layout::release_tag_of(
+        release_tag_of(
             Path::new("/opt/pumpkin/releases/.stage.123/bin/pumpkin-admin"),
             releases
         ),
@@ -77,21 +77,21 @@ fn release_tag_of_and_is_executable_file() {
     let exec_file = dir.path().join("bin-exec");
     fs::write(&exec_file, b"#!/bin/sh\n").unwrap();
     fs::set_permissions(&exec_file, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(layout::is_executable_file(&exec_file));
+    assert!(is_executable_file(&exec_file));
 
     let exec_link = dir.path().join("bin-link");
     symlink(&exec_file, &exec_link).unwrap();
-    assert!(layout::is_executable_file(&exec_link));
+    assert!(is_executable_file(&exec_link));
 
     let plain_file = dir.path().join("plain");
     fs::write(&plain_file, b"data").unwrap();
     fs::set_permissions(&plain_file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(!layout::is_executable_file(&plain_file));
+    assert!(!is_executable_file(&plain_file));
 
     let subdir = dir.path().join("subdir");
     fs::create_dir(&subdir).unwrap();
-    assert!(!layout::is_executable_file(&subdir));
-    assert!(!layout::is_executable_file(&dir.path().join("missing")));
+    assert!(!is_executable_file(&subdir));
+    assert!(!is_executable_file(&dir.path().join("missing")));
 }
 
 #[test]
@@ -108,13 +108,13 @@ fn proc_exe_releases_handles_deleted_suffix() {
         symlink(target, proc_dir.join(pid).join("exe")).unwrap();
     }
     assert_eq!(
-        layout::proc_exe_releases(&proc_dir, &releases),
+        proc_exe_releases(&proc_dir, &releases),
         BTreeSet::from(["v0.2.0".to_owned(), "v0.4.0".to_owned()])
     );
 }
 
 #[test]
-fn keep_three_pruning_protects_active_and_current_releases() {
+fn pruning_keeps_the_newest_three_and_what_runs_or_is_current() {
     let dir = TestDir::new();
     let releases = dir.path().join("releases");
     fs::create_dir_all(&releases).unwrap();
@@ -129,8 +129,8 @@ fn keep_three_pruning_protects_active_and_current_releases() {
             .set_modified(base + Duration::from_secs(idx * 60))
             .unwrap();
     }
-    let stage_leftover = releases.join(format!("{}ab12cd", layout::STAGE_PREFIX));
-    let removing_leftover = releases.join(format!("{}ef34gh", layout::REMOVING_PREFIX));
+    let stage_leftover = releases.join(format!("{STAGE_PREFIX}ab12cd"));
+    let removing_leftover = releases.join(format!("{REMOVING_PREFIX}ef34gh"));
     fs::create_dir_all(&stage_leftover).unwrap();
     fs::create_dir_all(removing_leftover.join("release")).unwrap();
 
@@ -143,42 +143,17 @@ fn keep_three_pruning_protects_active_and_current_releases() {
         proc_dir.join("1234/exe"),
     )
     .unwrap();
-    let jobs_dir = dir.path().join("home/jobs");
-    let runtime_jobs = dir.path().join("run/pumpkin");
-    fs::create_dir_all(runtime_jobs.join("20261207-000001-abcd1234")).unwrap();
-    fs::create_dir_all(jobs_dir.join("20261207-000001-abcd1234")).unwrap();
-    symlink(
-        releases.join("v0.3.0/bin/pumpkin"),
-        jobs_dir.join("20261207-000001-abcd1234").join(OWN),
-    )
-    .unwrap();
 
-    let mut protected = BTreeSet::new();
-    protected.extend(layout::current_release_tag(&current));
-    protected.extend(layout::proc_exe_releases(&proc_dir, &releases));
-    protected.extend(layout::active_job_releases(
-        &jobs_dir,
-        &runtime_jobs,
-        OWN,
-        &releases,
-    ));
-    assert_eq!(
-        protected,
-        BTreeSet::from([
-            "v0.1.0".to_owned(),
-            "v0.2.0".to_owned(),
-            "v0.3.0".to_owned(),
-        ])
-    );
+    let mut protected = proc_exe_releases(&proc_dir, &releases);
+    protected.extend(current_release_tag(&current));
 
-    assert_eq!(layout::KEEP_RELEASES, 3);
-    let (removed, warnings) = layout::prune_releases_in(&releases, &protected, 2);
+    let (removed, warnings) = prune_releases_in(&releases, &protected);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-    assert_eq!(removed, vec!["v0.4.0".to_owned()]);
-    assert!(!releases.join("v0.4.0").exists());
+    assert_eq!(removed, vec!["v0.3.0".to_owned()]);
+    assert!(!releases.join("v0.3.0").exists());
     assert!(!stage_leftover.exists());
     assert!(!removing_leftover.exists());
-    for kept in ["v0.1.0", "v0.2.0", "v0.3.0", "v0.5.0", "v0.6.0"] {
+    for kept in ["v0.1.0", "v0.2.0", "v0.4.0", "v0.5.0", "v0.6.0"] {
         assert!(releases.join(kept).is_dir(), "{kept} should be kept");
     }
 }

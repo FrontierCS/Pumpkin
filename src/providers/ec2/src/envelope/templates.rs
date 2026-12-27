@@ -45,3 +45,6 @@ pub fn named<'d>(templates: impl IntoIterator<Item = &'d Data>) -> Named {
     }
     named
 }
+
+#[cfg(test)]
+mod tests;

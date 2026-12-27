@@ -1,3 +1,4 @@
+use aws::ec2::State;
 use aws::{Bound, Call, Cli};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -26,8 +27,11 @@ pub fn tag(name: &str) -> String {
     format!("{TAG}={name}")
 }
 
-pub fn live(state: &str) -> bool {
-    !matches!(state, "shutting-down" | "terminated")
+pub fn live(state: State) -> bool {
+    match state {
+        State::Pending | State::Running | State::Stopping | State::Stopped => true,
+        State::ShuttingDown | State::Terminated => false,
+    }
 }
 
 pub fn instances<T: DeserializeOwned>(

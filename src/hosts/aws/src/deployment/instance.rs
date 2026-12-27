@@ -1,5 +1,6 @@
 use std::net::Ipv4Addr;
 
+use aws::ec2::{InstanceState, State};
 use aws::{InstanceProfile, Problem};
 use serde::Deserialize;
 
@@ -13,15 +14,9 @@ pub struct Described {
 pub struct Instance {
     #[serde(rename = "InstanceId")]
     pub id: String,
-    pub state: State,
+    pub state: InstanceState,
     public_ip_address: Option<Ipv4Addr>,
     pub iam_instance_profile: Option<ProfileNamed>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct State {
-    pub name: String,
 }
 
 #[derive(Deserialize)]
@@ -58,7 +53,7 @@ impl Described {
         }
         // An apply leaves the instance's public address as it is, so a hand edit holds until the
         // instance is replaced.
-        if self.instance.state.name == "running" && self.instance.public_ip_address.is_none() {
+        if self.instance.state.name == State::Running && self.instance.public_ip_address.is_none() {
             problems.push(Problem::new(
                 resource,
                 "it runs with no public IPv4 address, which its jobs reach AWS and Modal \
@@ -70,13 +65,14 @@ impl Described {
     }
 
     pub fn unchecked(&self, resource: &str, name: &str) -> Option<Problem> {
-        let wrong = match self.instance.state.name.as_str() {
-            "running" => return None,
-            "pending" => {
+        let state = self.instance.state.name;
+        let wrong = match state {
+            State::Running => return None,
+            State::Pending => {
                 "it is starting, so its public IPv4 address is unchecked: check again once it runs"
                     .to_owned()
             }
-            state => format!(
+            State::Stopping | State::Stopped | State::ShuttingDown | State::Terminated => format!(
                 "it is {state}, so its public IPv4 address is unchecked: run `pumpkin ls \
                  --controller {name}` to start it, then check again"
             ),
@@ -95,3 +91,6 @@ impl Described {
         Some(&role.arn)
     }
 }
+
+#[cfg(test)]
+mod tests;

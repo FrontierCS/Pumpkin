@@ -1,4 +1,4 @@
-# The EC2 envelope that the `ec2` provider's module doc describes.
+# The envelope that the `ec2` provider launches sandboxes in.
 
 resource "aws_iam_role" "sandbox" {
   name               = "${local.prefix}-sandbox"

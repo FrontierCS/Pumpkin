@@ -1,10 +1,12 @@
 """Extracts /ec2-boot and /sandboxd from the sandboxd image using containerd's ctr."""
 
+import base64
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 
 USER_DATA_FILE = "/var/lib/cloud/instance/user-data.txt"
 BOUNDARY = "pumpkin-ec2-part"
@@ -31,7 +33,7 @@ def read_start() -> dict:
     return json.loads(payload)
 
 
-def credential_args(image_ref: str, helper: str) -> list[str]:
+def basic_auth(image_ref: str, helper: str) -> str:
     host = image_ref.split("/", 1)[0]
     key = (
         "https://index.docker.io/v1/"
@@ -50,19 +52,16 @@ def credential_args(image_ref: str, helper: str) -> list[str]:
         raise RuntimeError(
             f"{program} get for {host} failed ({proc.returncode}): {detail}"
         )
-    creds = json.loads(proc.stdout.decode("utf-8"))
-    username = creds.get("Username", "")
-    secret = creds.get("Secret", "")
-    if username == "<token>":
-        return ["--refresh", secret]
-    return ["--user", f"{username}:{secret}"]
+    creds = json.loads(proc.stdout)
+    if creds["Username"] == "<token>":
+        raise RuntimeError(
+            f"{program} get for {host} gave an identity token: expected a username and password"
+        )
+    login = f"{creds['Username']}:{creds['Secret']}"
+    return "Basic " + base64.b64encode(login.encode("utf-8")).decode("ascii")
 
 
-def main() -> int:
-    start = read_start()
-    image_ref = start["sandboxd_image"]
-    helper = start.get("credential_helper")
-
+def pull(image_ref: str, start: dict) -> None:
     pull_cmd = [
         "/usr/bin/ctr",
         "--namespace",
@@ -72,14 +71,22 @@ def main() -> int:
         "--platform",
         "linux/amd64",
     ]
-    if helper:
-        pull_cmd.extend(credential_args(image_ref, helper))
-    pull_cmd.append(image_ref)
-    proc = subprocess.run(pull_cmd, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"ctr images pull {image_ref} failed (exit {proc.returncode})"
-        )
+    # Only root can read this directory, but any process can read ctr's arguments.
+    with tempfile.TemporaryDirectory(dir="/run") as hosts_dir:
+        if helper := start.get("credential_helper"):
+            hosts = os.path.join(hosts_dir, "_default", "hosts.toml")
+            os.mkdir(os.path.dirname(hosts))
+            with open(hosts, "w", encoding="utf-8") as fh:
+                auth = basic_auth(image_ref, helper)
+                fh.write(f'[header]\nAuthorization = "{auth}"\n')
+            pull_cmd.extend(["--hosts-dir", hosts_dir])
+        subprocess.run([*pull_cmd, image_ref], check=True)
+
+
+def main() -> int:
+    start = read_start()
+    image_ref = start["sandboxd_image"]
+    pull(image_ref, start)
 
     os.makedirs(MOUNT_DIR, mode=0o700, exist_ok=True)
     os.makedirs(os.path.dirname(BOOT_DEST), mode=0o755, exist_ok=True)

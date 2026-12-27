@@ -7,12 +7,13 @@ use std::time::Duration;
 
 pub use problem::Problem;
 use process::{Echo, Environment, Failure, Run};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use stdx::Deadline;
 
 use crate::iam::Allow;
 
+pub mod ec2;
 pub mod iam;
 pub mod imds;
 mod problem;
@@ -33,7 +34,7 @@ const CALL_ENVIRONMENT: Environment = Environment::Only(&[
 ]);
 
 /// An AWS region, such as `us-west-1`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Region(String);
 
@@ -117,8 +118,8 @@ impl EcrHost {
 }
 
 /// The ARN of an IAM role, such as `arn:aws:iam::123456789012:role/pumpkin-timer`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "String")]
 pub struct RoleArn {
     arn: String,
     /// The AWS partition it is in, such as `aws`.
@@ -132,12 +133,6 @@ impl RoleArn {
 
     pub fn partition(&self) -> &str {
         &self.partition
-    }
-}
-
-impl From<RoleArn> for String {
-    fn from(role: RoleArn) -> Self {
-        role.arn
     }
 }
 
@@ -165,8 +160,8 @@ impl TryFrom<String> for RoleArn {
 /// The ARN of an SSM parameter, such as
 /// `arn:aws:ssm:us-west-1:123456789012:parameter/pumpkin-alice/settings`. SSM's calls take it in
 /// place of the parameter's name, in the parameter's region.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "String")]
 pub struct ParameterArn {
     arn: String,
     partition: String,
@@ -198,12 +193,6 @@ impl ParameterArn {
 impl fmt::Display for ParameterArn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.arn.fmt(f)
-    }
-}
-
-impl From<ParameterArn> for String {
-    fn from(parameter: ParameterArn) -> Self {
-        parameter.arn
     }
 }
 
