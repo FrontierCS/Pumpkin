@@ -39,45 +39,4 @@ A timer runs `pumpkin-admin idle` periodically. It powers off the controller aft
 
 ## Policies
 
-For an AWS deployment, `pumpkin-admin policy <principal>` prints the IAM policy for the calls this build makes as that principal. Terraform's `templatefile` fills in deployment-specific values. A placeholder such as `${name}` takes a string and `${jsonencode(name)}` takes a list.
-
-<!-- snapshot: policy-principals -->
-
-<!-- prettier-ignore -->
-| Principal | Who needs the policy |
-| --- | --- |
-| `controller` | The controller and the providers its jobs use. |
-| `timer` | The EC2 timer that terminates sandbox instances. |
-| `sandbox` | EC2 sandbox instances that pull their images. |
-| `modal-pull` | The role Modal assumes to import sandbox images. |
-| `client` | A machine configured with `[controllers.<name>.aws]`. |
-| `check` | `pumpkin-admin check` when it reads the deployment. |
-
-<!-- endsnapshot -->
-
-<!-- snapshot: policy-placeholders -->
-
-<!-- prettier-ignore -->
-| Placeholder | Policies | Meaning |
-| --- | --- | --- |
-| `${account}` | `controller`, `timer` | The ID of the deployment's account. |
-| `${cache_repository_arn}` | `controller` | The ARN of the controller's build cache repository. |
-| `${controller_instance_arn}` | `client` | The ARN of the controller's instance. |
-| `${controller_profile_arn}` | `check` | The ARN of the controller's instance profile. |
-| `${controller_role_arn}` | `check` | The ARN of the controller's role. |
-| `${jsonencode(instance_types)}` | `controller` | The instance types of the envelope's launch templates, the only ones a create launches. |
-| `${jsonencode(launch_template_arns)}` | `controller` | The ARNs of the envelope's launch templates, the only ones a create launches from. |
-| `${members_parameter_arn}` | `controller`, `check` | The ARN of the SSM parameter of the controller's members. |
-| `${modal_pull_role_arn}` | `check` | The ARN of the role that Modal assumes to import images. |
-| `${modal_repository_arn}` | `controller`, `modal-pull` | The ARN of the repository that Modal imports images from. |
-| `${partition}` | `controller`, `timer` | The AWS partition, such as `aws`. |
-| `${region}` | `controller`, `timer` | The AWS region of the deployment. |
-| `${roles_repository_arn}` | `controller`, `sandbox` | The ARN of the roles' images' repository. |
-| `${sandbox_profile_arn}` | `controller`, `timer`, `check` | The ARN of the sandbox instances' instance profile. |
-| `${sandbox_role_arn}` | `controller`, `check` | The ARN of the role of the sandbox instances' profile. |
-| `${sandboxd_repository_arn}` | `controller`, `sandbox` | The ARN of the repository of the images of `sandboxd`. |
-| `${settings_parameter_arn}` | `controller`, `check` | The ARN of the SSM parameter of the controller's settings. |
-| `${timer_group}` | `controller` | The name of the timer's schedule group. |
-| `${timer_role_arn}` | `controller`, `check` | The ARN of the timer's role. |
-
-<!-- endsnapshot -->
+For an AWS deployment, `pumpkin-admin policy <principal>` prints the IAM policy for the calls this build makes as that principal, and `pumpkin-admin policy --help` lists the principals. Terraform's `templatefile` fills in deployment-specific values, as [deploy/aws](../deploy/aws/README.md) does for every principal but `check`. The names of that one's placeholders say what they take, such as `controller_role_arn`. A placeholder such as `${name}` takes a string and `${jsonencode(name)}` takes a list.

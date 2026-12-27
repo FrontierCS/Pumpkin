@@ -102,24 +102,11 @@ pumpkin reap --runs .pumpkin/runs
 
 A signal that the driver catches stops it cleanly: it deletes the run's sandboxes and records the run as `interrupted`. A driver that ends without handling a signal, as on SIGKILL or a crash, leaves the run lost and its sandboxes behind. After that, a pending create request can still make a sandbox. A reap deletes them. Without one, each sandbox ends as [How long a sandbox can last](providers.md#how-long-a-sandbox-can-last) says.
 
-A reap deletes the sandboxes that carry the run's tag on its providers, plus those the record still marks as undeleted. It can't reach a provider that is down, or that the run's configuration no longer names, and then exits 3 if nothing else failed. A reap finds runs only through the records in its runs directory. So to remove an old record, delete its directory once the run has ended, but reap a lost run first. To find leftovers by hand, look for the run's tag:
-
-<!-- snapshot: run-tags -->
-
-<!-- prettier-ignore -->
-| Provider | Resource | Run tag |
-| --- | --- | --- |
-| Containerd | Container label | `pumpkin.run=<id>` |
-| EC2 | Instance tag | `pumpkin:run=<id>` |
-| Modal | Sandbox tag | `pumpkin-run=<id>` |
-
-<!-- endsnapshot -->
+A reap deletes the sandboxes that carry the run's tag on its providers, plus those the record still marks as undeleted. It can't reach a provider that is down, or that the run's configuration no longer names, and then exits 3 if nothing else failed. A reap finds runs only through the records in its runs directory. So to remove an old record, delete its directory once the run has ended, but reap a lost run first. To find leftovers by hand, search each provider for the run's ID, which a label or tag of each sandbox holds.
 
 On a controller, `reap` cleans up only the runs that the client's Pumpkin build made.
 
 ## Exit statuses
-
-<!-- snapshot: exit-statuses -->
 
 <!-- prettier-ignore -->
 | Status | Meaning |
@@ -128,5 +115,3 @@ On a controller, `reap` cleans up only the runs that the client's Pumpkin build 
 | 1 | An error, which a `pumpkin:` line on the standard error explains. For `wait` and `run --wait`, also a run that failed, was interrupted or was lost; for `pumpkin-admin check`, also a problem that it found. |
 | 2 | A usage error. |
 | 3 | An outcome short of success: for `wait` and `run --wait`, a run that finished without a result; for `cancel`, and for `reap` when nothing else failed, a provider that they can't reach, which they name, so what a run left there may remain. |
-
-<!-- endsnapshot -->

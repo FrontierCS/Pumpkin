@@ -1,5 +1,4 @@
 use std::ffi::OsStr;
-use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -44,12 +43,6 @@ impl Repo<'_> {
         let output = process::run(&mut git, how).map_err(|failure| failure.to_string())?;
         let shown = process::shown(&git);
         Ok(printed(output).context(format_args!("reading what `{shown}` printed failed"))?)
-    }
-
-    pub fn read(&self, path: impl AsRef<Path>) -> Result<String> {
-        let path = path.as_ref();
-        let read = fs::read_to_string(self.root.join(path));
-        Ok(read.context(format_args!("reading {} failed", path.display()))?)
     }
 
     pub fn has(&self, path: impl AsRef<Path>) -> bool {

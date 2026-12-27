@@ -7,13 +7,12 @@ use std::time::Instant;
 use process::{Bound, Echo, Failure, Run, Runs, Stream};
 
 use crate::repo::{Repo, STEP_TIMEOUT};
-use crate::{BUILD_TIMEOUT, Result, cargo, doc_examples, fmt, root, star, target_dir, tests_pumpkin, tools};
+use crate::{BUILD_TIMEOUT, Result, cargo, fmt, root, star, target_dir, tests_pumpkin, tools};
 
 pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
     let started = Instant::now();
     eprintln!("Running Clippy and repository checks…");
     let mut report = Report::new(full);
-    report.record(doc_examples::check(repo));
 
     let star = report.record(star::files(repo));
     let nextest = report.record(tools::fetched(tools::NEXTEST));

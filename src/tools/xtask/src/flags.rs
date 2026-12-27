@@ -21,7 +21,7 @@ xflags::xflags! {
             /// Run the tests whose names contain this.
             optional filter: String
         }
-        /// Rewrite expected test output or the excerpts in the guides.
+        /// Rewrite expected test output.
         cmd update {
             /// Run a package's tests and rewrite each expected output that differs.
             cmd snapshots {
@@ -32,11 +32,7 @@ xflags::xflags! {
                 /// Run ignored tests with the live containerd and BuildKit setup.
                 optional --containerd
             }
-            /// Copy source excerpts into the guides.
-            cmd excerpts {}
         }
-        /// Rewrite the EC2 provider's certificate table from AWS.
-        cmd aws-certificates {}
         /// Run checks that need containerd and BuildKit.
         cmd live {
             /// Run the ignored tests against PUMPKIN_CONTAINERD_SOCKET and PUMPKIN_BUILDKIT_HOST.

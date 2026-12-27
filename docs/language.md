@@ -4,43 +4,9 @@ Write and format tasks in Pumpkin's subset of Starlark.
 
 A task is written in a subset of [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a Python-like language, with optional type annotations. Its entry file declares the [workflow](workflows.md), and the files it loads define [bodies](glossary.md#body), the functions that calls run.
 
-In [Hello](examples/hello/task.star), the agent calls the job function `count`, which runs this body on a fresh sandbox of the `counter` target. The target counts the lines and bytes in the agent's file.
-
-<!-- include: docs/examples/hello/count.star#count -->
-
-<!-- prettier-ignore -->
-```python
-"""The body of the agent's job function `count`."""
-
-def count(target: Target, payload: Payload) -> dict[str, int]:
-    """Counts the payload's lines and bytes with `wc`, in a fresh sandbox of the counter.
-
-    Args:
-      target: the counter's sandbox.
-      payload: the greeting.
-
-    Returns:
-      The greeting's number of lines and of bytes.
-    """
-    target.put("/workspace/greeting", payload)
-    target.run(["sh", "-c", "printf '{\"lines\": %s, \"bytes\": %s}' $(wc -l < greeting) $(wc -c < greeting) > counts.json"])
-    return json.decode(target.get("/workspace/counts.json"))
-```
-
-<!-- endinclude -->
+In [Hello](examples/hello/task.star), the agent calls the job function `count`, which runs [this body](examples/hello/count.star) on a fresh sandbox of the `counter` target. The target counts the lines and bytes in the agent's file.
 
 Apart from type annotations, accepted code follows the Starlark specification. Pumpkin reports unsupported constructs at their source and suggests alternatives.
-
-<!-- snapshot: loop-diagnostic -->
-
-<!-- prettier-ignore -->
-```text
-lib.star:2:5: a `for` statement is not in Pumpkin's Starlark: build the list with a comprehension, as `[f(x) for x in xs]`
-    2 |     for x in []:
-      |     ^^^
-```
-
-<!-- endsnapshot -->
 
 ## Files and `load`
 
@@ -50,20 +16,9 @@ Use only ASCII letters, digits, `.`, `_` and `-` in each component of a label be
 
 Put `load` statements first. Each imports top-level names from another file and can give each a local name.
 
-<!-- include: src/app/lang/tests/fixtures/tasks/loaded/task.star#load-alias -->
-
-<!-- prettier-ignore -->
 ```python
-load(
-    "//lib/parts.star",
-    "AGENT",
-    "JUDGE_IMAGE",
-    "JUDGE_USER",
-    ending = "FINAL",
-)
+load("//lib/parts.star", "AGENT", "JUDGE_IMAGE", ending = "FINAL")
 ```
-
-<!-- endinclude -->
 
 Names starting with `_` are private to their file. Pumpkin evaluates each file once per evaluation, even if several files load it.
 
@@ -94,8 +49,6 @@ Use a comprehension for a loop and a top-level function for a callback.
 - Dict keys must be strings or numbers.
 - Strings have neither length nor indexing because Starlark implementations count their elements differently.
 
-<!-- snapshot: builtins -->
-
 <!-- prettier-ignore -->
 | Built-ins | Available names |
 | --- | --- |
@@ -103,8 +56,6 @@ Use a comprehension for a loop and a top-level function for a callback.
 | String methods | `endswith`, `format`, `join`, `replace`, `split`, `startswith` |
 | Dict methods | `get`, `items`, `keys`, `values` |
 | JSON methods | `decode`, `encode` |
-
-<!-- endsnapshot -->
 
 ## Types
 
@@ -118,22 +69,7 @@ Specify element types for collections. Union types and variable annotations are 
 
 Pumpkin checks annotated arguments on entry and the annotated result on return. Unannotated parameters accept any value.
 
-<!-- snapshot: type-diagnostic -->
-
-<!-- prettier-ignore -->
-```text
-lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target`
-    5 |     _verified(payload)
-      |     ^^^^^^^^^^^^^^^^^^
-    the argument, the payload, is made at lib/verify.star:4:5
-    in `train_call()`, called at lib/verify.star:4:5
-```
-
-<!-- endsnapshot -->
-
 ## Pumpkin's functions and constants
-
-<!-- snapshot: pumpkin-functions -->
 
 <!-- prettier-ignore -->
 | Function | Optional keywords |
@@ -143,27 +79,11 @@ lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target
 | `image(recipe, *, context, include, mount, target, args, contexts)` | `context`, `include`, `mount`, `target`, `args`, `contexts` |
 | `package_name()` | None |
 
-<!-- endsnapshot -->
-
 `arg` reads a task's `--arg <name>=<value>`. `package_name()` returns the entry directory below the root, such as `tasks/greet`.
 
 Give `image()` its Dockerfile's path within its build context. The context is the entry file's directory unless `context` names another below the task root. Use `mount` to map task directories into the context and `target` to select a stage. Pass build arguments in `args` and named contexts in `contexts`. [Roles](workflows.md#roles) says what a recipe must pin.
 
-<!-- snapshot: pumpkin-constants -->
-
-<!-- prettier-ignore -->
-| Constant | Value |
-| --- | --- |
-| `KiB` | `1024` |
-| `MiB` | `1048576` |
-| `GiB` | `1073741824` |
-| `USD` | `1000000` |
-| `MODEL_URL` | `"http://127.0.0.1:11235"` |
-| `MAX_MODEL_REQUESTS` | `7` |
-
-<!-- endsnapshot -->
-
-`USD` is one US dollar in the millionths that a model budget counts. A sandbox whose role has a model route serves it at `MODEL_URL` and takes at most `MAX_MODEL_REQUESTS` requests at once.
+`KiB`, `MiB` and `GiB` are counts of bytes. `USD` is one US dollar in the millionths that a model budget counts. A sandbox whose role has a model route serves it at `MODEL_URL` and takes at most `MAX_MODEL_REQUESTS` requests at once.
 
 ### Build inputs
 
@@ -177,31 +97,11 @@ Each image sees its own selection. The controller receives the union of all decl
 
 Local builds and controller submissions use the same rules. Empty directories and executable files keep their meaning. Use regular files and directories with UTF-8 names free of whitespace and control characters. Symbolic links are refused.
 
-<!-- snapshot: reserved-inputs -->
-
-<!-- prettier-ignore -->
-| Skipped at every depth, including in mounts |
-| --- |
-| `.pumpkin`, `.git`, `.jj`, `.hg`, `.svn`, `.bzr` |
-
-<!-- endsnapshot -->
-
-Other hidden files and directories follow the same selection rules as visible ones. For example, `.cargo/` and `.env` go into a build of the whole directory. Pumpkin does not consult Git or read ignore rules. Keep secrets out of your inputs.
+Directories that Pumpkin or a version control system keeps, such as `.pumpkin` and `.git`, are skipped at every depth, including in mounts. Other hidden files and directories follow the same selection rules as visible ones. For example, `.cargo/` and `.env` go into a build of the whole directory. Pumpkin does not consult Git or read ignore rules. Keep secrets out of your inputs.
 
 ## Handles
 
 Only the host makes handles. A body can pass them to other functions but cannot return them, since its return value is JSON.
-
-<!-- snapshot: handles -->
-
-<!-- prettier-ignore -->
-| Handle | Methods |
-| --- | --- |
-| `Target` | `caller`, `capture`, `get`, `put`, `run`, `with_runner` |
-| `Runner` | `get`, `put`, `run` |
-| `Payload` | None |
-
-<!-- endsnapshot -->
 
 `Target` represents a job or final call's sandbox and `Runner` a callback's leased sandbox. Pass a `Payload` to `target.put` or as stdin to `target.capture`.
 
@@ -211,19 +111,7 @@ Only the host makes handles. A body can pass them to other functions but cannot 
 
 Workflow evaluation reads only `--arg` values and labeled files from the task. It has no access to the clock, environment, or network, so the same files and arguments produce the same workflow.
 
-Each workflow evaluation and each body call has its own limits.
-
-<!-- snapshot: bounds -->
-
-<!-- prettier-ignore -->
-| Limit | Maximum |
-| --- | --- |
-| Steps | 1000000 |
-| Memory for values | 256 MiB |
-| Nesting depth of code and values | 128 |
-| Active function calls | 48 |
-
-<!-- endsnapshot -->
+Each workflow evaluation and each body call has its own limits on steps, on memory for values, on nesting, and on active function calls.
 
 A step is one expression evaluated, or one value visited while comparing values, checking one against an annotation, using one as a dict key, or reading the workflow into its IR.
 

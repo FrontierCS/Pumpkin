@@ -39,7 +39,7 @@ const _: () = assert!(MAX_MODEL_REQUESTS > 0);
 
 type Constant = fn() -> Kind;
 
-pub const CONSTANTS: &[(&str, Constant)] = &[
+const CONSTANTS: &[(&str, Constant)] = &[
     ("KiB", || Kind::Int(1 << 10)),
     ("MiB", || Kind::Int(1 << 20)),
     ("GiB", || Kind::Int(1 << 30)),
@@ -69,7 +69,7 @@ pub enum Pumpkin {
 }
 
 impl Pumpkin {
-    pub const ALL: [Self; 4] = [Self::Workflow, Self::Arg, Self::Image, Self::PackageName];
+    const ALL: [Self; 4] = [Self::Workflow, Self::Arg, Self::Image, Self::PackageName];
 
     fn name(self) -> &'static str {
         match self {
@@ -78,17 +78,6 @@ impl Pumpkin {
             Self::Image => "image",
             Self::PackageName => "package_name",
         }
-    }
-
-    #[cfg(test)]
-    pub fn signature(self) -> (String, &'static [&'static str]) {
-        let (params, optional) = match self {
-            Self::Workflow => WORKFLOW.parameters(),
-            Self::Arg => ARG.parameters(),
-            Self::Image => IMAGE.parameters(),
-            Self::PackageName => PACKAGE_NAME.parameters(),
-        };
-        (format!("{}({})", self.name(), params.join(", ")), optional)
     }
 
     pub fn call(
@@ -166,15 +155,6 @@ impl<const P: usize, const R: usize, const O: usize> Params<P, R, O> {
             .chain(&self.optional)
             .copied()
             .collect()
-    }
-
-    #[cfg(test)]
-    fn parameters(&'static self) -> (Vec<&'static str>, &'static [&'static str]) {
-        let mut params = self.names();
-        if P < params.len() {
-            params.insert(P, "*");
-        }
-        (params, &self.optional)
     }
 
     // The arguments that `call` gives `function`, whose parameters these are; refused as [`place`]
@@ -688,4 +668,42 @@ fn package_name(call: &Call<'_>, site: &Site<'_>) -> Result<Value, Fault> {
         kind: Kind::Str(Text::new(package, call.at, call.budget)?),
         span: call.at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row<const P: usize, const R: usize, const O: usize>(
+        function: Pumpkin,
+        params: &Params<P, R, O>,
+    ) -> String {
+        let mut names = params.names();
+        if P < names.len() {
+            names.insert(P, "*");
+        }
+        let optional = match params.optional.join("`, `") {
+            none if none.is_empty() => String::from("None"),
+            optional => format!("`{optional}`"),
+        };
+        format!(
+            "| `{}({})` | {optional} |\n",
+            function.name(),
+            names.join(", ")
+        )
+    }
+
+    #[test]
+    fn the_language_guide_gives_each_signature() {
+        let guide = include_str!("../../../../docs/language.md");
+        for function in Pumpkin::ALL {
+            let row = match function {
+                Pumpkin::Workflow => row(function, &WORKFLOW),
+                Pumpkin::Arg => row(function, &ARG),
+                Pumpkin::Image => row(function, &IMAGE),
+                Pumpkin::PackageName => row(function, &PACKAGE_NAME),
+            };
+            assert!(guide.contains(&row), "docs/language.md lacks the row {row}");
+        }
+    }
 }

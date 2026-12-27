@@ -151,11 +151,6 @@ impl Universal {
         Self::Str,
     ];
 
-    #[cfg(test)]
-    pub fn names() -> [&'static str; Self::ALL.len()] {
-        Self::ALL.map(Self::name)
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::Bool => "bool",
@@ -508,14 +503,14 @@ type DictMethod = fn(&str, &Dict, &Call<'_>) -> Result<Value, Fault>;
 
 type StringMethod = fn(&str, &str, &(Span, Value), &Call<'_>) -> Result<Kind, Fault>;
 
-pub const DICT_METHODS: [(&str, DictMethod); 4] = [
+const DICT_METHODS: [(&str, DictMethod); 4] = [
     ("get", get),
     ("items", items),
     ("keys", keys),
     ("values", values),
 ];
 
-pub const STRING_METHODS: [(&str, StringMethod); 6] = [
+const STRING_METHODS: [(&str, StringMethod); 6] = [
     ("endswith", ends_with),
     ("format", format),
     ("join", join),
@@ -526,7 +521,7 @@ pub const STRING_METHODS: [(&str, StringMethod); 6] = [
 
 type ModuleMethod = fn(&Call<'_>) -> Result<Value, Fault>;
 
-pub const JSON_METHODS: [(&str, ModuleMethod); 2] = [("decode", decode), ("encode", encode)];
+const JSON_METHODS: [(&str, ModuleMethod); 2] = [("decode", decode), ("encode", encode)];
 
 // The functions of Bazel's and starlark-go's `json` module that the subset leaves out.
 const JSON_LEFT_OUT: [&str; 2] = ["encode_indent", "indent"];
@@ -975,5 +970,37 @@ impl Fields<'_, '_> {
                  position: {more}"
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_language_guide_names_each_builtin() {
+        let guide = include_str!("../../../../docs/language.md");
+        let rows = [
+            (
+                "Functions",
+                Universal::ALL.map(Universal::name).join("`, `"),
+            ),
+            (
+                "String methods",
+                STRING_METHODS.map(|(name, _)| name).join("`, `"),
+            ),
+            (
+                "Dict methods",
+                DICT_METHODS.map(|(name, _)| name).join("`, `"),
+            ),
+            (
+                "JSON methods",
+                JSON_METHODS.map(|(name, _)| name).join("`, `"),
+            ),
+        ];
+        for (kind, names) in rows {
+            let row = format!("| {kind} | `{names}` |\n");
+            assert!(guide.contains(&row), "docs/language.md lacks the row {row}");
+        }
     }
 }

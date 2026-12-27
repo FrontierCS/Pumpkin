@@ -676,3 +676,19 @@ pub fn escape(text: &str) -> String {
 pub fn quote(text: &str) -> String {
     format!("\"{}\"", escape(text))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_workflow_guide_calls_each_method_of_a_handle() {
+        let guide = include_str!("../../../../docs/workflows.md");
+        for (handle, hosted) in Hosted::TYPES {
+            for (method, _) in hosted.methods().unwrap_or_default() {
+                let call = format!("| `{}.{method}(", handle.to_lowercase());
+                assert!(guide.contains(&call), "docs/workflows.md has no row {call}");
+            }
+        }
+    }
+}

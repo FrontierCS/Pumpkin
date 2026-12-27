@@ -38,7 +38,7 @@ pub fn mounted<'m, 'p, D>(
     below.min_by_key(|(_, within)| within.len())
 }
 
-pub const RESERVED: &[&str] = &[".pumpkin", ".git", ".jj", ".hg", ".svn", ".bzr"];
+const RESERVED: &[&str] = &[".pumpkin", ".git", ".jj", ".hg", ".svn", ".bzr"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {

@@ -160,33 +160,6 @@ fn waits() {
     );
 }
 
-#[test]
-fn hello_verdict_matches_the_documented_summary() {
-    const UPDATE: &str = "run `cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_its_workspace`";
-    let scratch = Scratch::new();
-    let id = "20261107-120000-1b8a6389";
-    let verdict = guide::read_snapshot("docs/record.md", "hello-outcome");
-    let verdict =
-        serde_json::from_str(&verdict).unwrap_or_else(|error| panic!("{error}: {UPDATE}"));
-    let work_end = json!({ "kind": "agent_exited", "status": { "code": 0 } });
-    let outcome = super::finished(&verdict, &work_end, &agent_output());
-    write_record(&scratch, id, true, Some(outcome));
-
-    let output = scratch
-        .pumpkin(&["wait", "--runs", "runs", id])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let said = String::from_utf8(output.stderr).unwrap();
-    let summary = said.lines().rev().nth(1).unwrap();
-    let record = scratch.0.join("runs").join(id);
-    let summary = summary
-        .replace(record.to_str().unwrap(), "<path>")
-        .replace(id, "<id>");
-    let documented = guide::read_snapshot("README.md", "hello-summary");
-    assert_eq!(format!("{summary}\n"), documented, "{UPDATE}");
-}
-
 // `whole_log()` with the model requests of job 2, a stopped call of `train`, that spend the $0.10
 // of `over_budget_task()`'s budget at $0.45, and then one that the budget bars.
 fn over_budget() -> Vec<Value> {

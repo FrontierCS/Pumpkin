@@ -6,16 +6,12 @@ A provider creates a sandbox for each instance of a role. Choose [providers](con
 
 A provider can support a feature that only some of its [classes](#placing-a-run) offer.
 
-<!-- snapshot: provider-capabilities -->
-
 <!-- prettier-ignore -->
 | Provider | GPUs | Assets | Companions |
 | --- | --- | --- | --- |
 | Containerd | no | yes | no |
 | EC2 | no | no | no |
 | Modal | yes | yes | yes |
-
-<!-- endsnapshot -->
 
 ## Sandbox isolation
 

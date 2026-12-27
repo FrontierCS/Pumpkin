@@ -17,9 +17,7 @@ use process::{Bound, Echo, Environment, Run, Stream, printed};
 use repo::{Repo, STEP_TIMEOUT};
 use stdx::Context as _;
 
-mod aws_certificates;
 mod ci;
-mod doc_examples;
 mod embedded;
 mod flags;
 mod fmt;
@@ -54,9 +52,7 @@ fn try_main() -> Result<()> {
             UpdateCmd::Snapshots(args) => {
                 snapshots(&args.package, args.filter.as_deref(), args.containerd)
             }
-            UpdateCmd::Excerpts(_) => doc_examples::write_excerpts(&repo),
         },
-        XtaskCmd::AwsCertificates(_) => aws_certificates::write(),
         XtaskCmd::Live(args) => match args.subcommand {
             LiveCmd::Containerd(_) => live::containerd(),
             LiveCmd::Controller(_) => live::controller(),

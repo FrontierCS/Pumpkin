@@ -14,7 +14,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
-guide.workspace = true
 
 [lints]
 workspace = true

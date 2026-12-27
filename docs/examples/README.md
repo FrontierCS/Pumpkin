@@ -1,26 +1,6 @@
 # Pumpkin examples
 
-These tasks show Pumpkin's features. Start with Hello, which the README's [Start](../../README.md#start) runs on local containerd and BuildKit. Each row names a task's entry file and what it needs beyond BuildKit to run.
-
-<!-- snapshot: examples -->
-
-<!-- prettier-ignore -->
-| Entry file | Workflow | Needs |
-| --- | --- | --- |
-| [agy/task.star](agy/task.star) | agy writes a greeting with the model named by `--arg model=<name>`. The final call counts the submitted bytes. | A Gemini API model that [agy](harness/agy/agy.star) names |
-| [assets/task.star](assets/task.star) | Check SHA-256 digests and refused writes across two runner leases, without a model. | Containerd or Modal |
-| [claude_code/task.star](claude_code/task.star) | Claude Code writes a greeting with the model named by `--arg model=<name>`. The final call counts the submitted bytes. | A Messages API model |
-| [codex/task.star](codex/task.star) | Codex writes a greeting with the model named by `--arg model=<name>`. The final call counts the submitted bytes. | A Responses API model |
-| [companions/task.star](companions/task.star) | Check container users, name resolution and network isolation, and time round trips between a runner and its companions without a model. | Modal |
-| [hello/task.star](hello/task.star) | A shell agent calls the `count` job and submits a greeting. The final call counts its bytes and lines. | Nothing more |
-| [hypergraph/task.star](hypergraph/task.star) | Find the core numbers of a hypergraph, with Codex on a named model. | A Responses API model |
-| [pi/task.star](pi/task.star) | Pi writes a greeting with the model named by `--arg model=<name>`. The final call counts the submitted bytes. | A Chat Completions model |
-| [qwen_code/task.star](qwen_code/task.star) | Qwen Code writes a greeting with the model named by `--arg model=<name>`. The final call counts the submitted bytes. | A Chat Completions model |
-| [team/task.star](team/task.star) | Two scripted agents test and submit C++ programs for hypergraph core numbers. | Nothing more |
-| [team/codex.star](team/codex.star) | Two Codex agents write C++ hypergraph solvers and cross-check a case on the shared board. | A Responses API model |
-| [zcode/task.star](zcode/task.star) | ZCode writes a greeting with the model named by `--arg model=<name>`. The final call counts the submitted bytes. | A Chat Completions model |
-
-<!-- endsnapshot -->
+These tasks show Pumpkin's features. Start with Hello, which the README's [Start](../../README.md#start) runs on local containerd and BuildKit. `./pumpkin examples` lists them all, and the text at the top of each entry file says what the task does and needs. For a task that takes `--arg model=<name>`, the `api` under `egress` in its [harness](harness/)'s file is the one that the model's upstream must serve.
 
 ## Running locally
 

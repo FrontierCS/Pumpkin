@@ -21,7 +21,6 @@ embedded.workspace = true
 engine.workspace = true
 install.workspace = true
 lang.workspace = true
-markdown.workspace = true
 members.workspace = true
 modal.workspace = true
 placement.workspace = true
@@ -49,7 +48,6 @@ mimalloc = { workspace = true, features = ["no_thp"] }
 anstream.workspace = true
 anstyle-svg.workspace = true
 expect-test.workspace = true
-guide.workspace = true
 jiff.workspace = true
 libc.workspace = true
 miniz_oxide.workspace = true
