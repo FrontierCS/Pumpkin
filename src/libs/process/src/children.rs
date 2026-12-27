@@ -49,91 +49,35 @@ pub fn try_wait_any(children: &mut [&mut Child]) -> Option<(usize, io::Result<Ex
     None
 }
 
-/// Terminates the process group led by `child`, which must not have been reaped yet.
+/// Ends the process group that each of `children` leads, and reaps each child, none of which the
+/// caller has reaped yet.
 ///
-/// Sends SIGTERM to the group, waits up to `grace` for `child` to exit without reaping it, then
-/// sends SIGKILL to the group so no lingering descendants survive, and reaps `child`.
-pub fn terminate_group(child: &mut Child, grace: Duration) -> io::Result<ExitStatus> {
-    let mut results = terminate_groups(&mut [child], grace);
-    let Some(status) = results.pop() else {
-        unreachable!("`terminate_groups` returns one result for the one child given to it");
-    };
-    status
-}
-
-/// Terminates each process group led by an unreaped child in `children`, sharing one `grace`
-/// deadline across all of them.
-///
-/// Sends SIGTERM to every live group upfront, waits until all leaders exit or `grace` expires,
-/// then sends SIGKILL to every group that is still our unreaped child and reaps each child.
-pub fn terminate_groups(
-    children: &mut [&mut Child],
-    grace: Duration,
-) -> Vec<io::Result<ExitStatus>> {
-    enum State {
-        Running(Pid),
-        Exited(Pid),
-        Failed(io::Error),
-    }
-
-    if children.is_empty() {
-        return Vec::new();
-    }
-
-    let mut states: Vec<State> = children
-        .iter()
-        .map(|child| {
-            let pid = group_pid(child.id().cast_signed());
-            // Check `waitid` before signalling so an already-reaped child (ECHILD) never signals
-            // a potentially recycled PGID.
-            match waitid_exited_nowait(pid) {
-                Ok(true) => State::Exited(pid),
-                Ok(false) => match signal_group(pid, Signal::TERM) {
-                    Ok(()) => State::Running(pid),
-                    Err(error) => State::Failed(error),
-                },
-                Err(error) => State::Failed(error),
-            }
-        })
+/// Sends each group SIGTERM, waits until every child has exited or `grace` has passed, then kills
+/// what is left of each group.
+pub fn terminate_groups(children: &mut [&mut Child], grace: Duration) {
+    // Once something else reaps a child, its ID may name another group, so look before each signal.
+    let mut unreaped: Vec<_> = (children.iter_mut())
+        .filter(|child| waitid_exited_nowait(Pid::from_child(child)).is_ok())
         .collect();
-
-    let deadline = Deadline::after(grace);
+    for child in &unreaped {
+        let _ = signal_group(Pid::from_child(child), Signal::TERM);
+    }
+    let by = Deadline::after(grace);
     let mut pause = FIRST_PAUSE;
-    loop {
-        let mut any_running = false;
-        for state in &mut states {
-            let State::Running(pid) = *state else {
-                continue;
-            };
-            match waitid_exited_nowait(pid) {
-                Ok(true) => *state = State::Exited(pid),
-                Ok(false) => any_running = true,
-                Err(error) => *state = State::Failed(error),
-            }
-        }
-        if !any_running {
-            break;
-        }
-        let Some(remaining) = deadline.remaining() else {
-            break;
-        };
-        thread::sleep(pause.min(remaining));
+    while (unreaped.iter())
+        .any(|child| matches!(waitid_exited_nowait(Pid::from_child(child)), Ok(false)))
+        && let Some(left) = by.remaining()
+    {
+        thread::sleep(pause.min(left));
         pause = (pause * 2).min(MAX_PAUSE);
     }
-
-    children
-        .iter_mut()
-        .zip(states)
-        .map(|(child, state)| match state {
-            // `child` is still unreaped, so `pid` cannot have been recycled; SIGKILL clears
-            // both a leader that ignored SIGTERM and any descendants left after a leader exited.
-            State::Running(pid) | State::Exited(pid) => {
-                signal_group(pid, Signal::KILL)?;
-                child.wait()
-            }
-            State::Failed(error) => Err(error),
-        })
-        .collect()
+    for child in &mut unreaped {
+        let pid = Pid::from_child(child);
+        // Waiting for a child that can't be killed could take forever.
+        if waitid_exited_nowait(pid).is_ok() && signal_group(pid, Signal::KILL).is_ok() {
+            let _ = child.wait();
+        }
+    }
 }
 
 /// Kills every process left in the process group `group`, by SIGKILL; finding none left is no
@@ -143,17 +87,6 @@ pub fn terminate_groups(
 ///
 /// Panics if `group` is 1 or less, which names no single process group.
 pub fn kill_group(group: i32) -> io::Result<()> {
-    signal_group(group_pid(group), Signal::KILL)
-}
-
-fn signal_group(pid: Pid, signal: Signal) -> io::Result<()> {
-    match rustix::process::kill_process_group(pid, signal) {
-        Ok(()) | Err(Errno::SRCH) => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn group_pid(group: i32) -> Pid {
     // For 1, `killpg` would kill every process this one may signal, and for 0 its own group.
     let Some(pid) = Pid::from_raw(group).filter(|_| group > 1) else {
         unreachable!(
@@ -162,5 +95,12 @@ fn group_pid(group: i32) -> Pid {
              gives a child ID 0 or 1"
         )
     };
-    pid
+    signal_group(pid, Signal::KILL)
+}
+
+fn signal_group(pid: Pid, signal: Signal) -> io::Result<()> {
+    match rustix::process::kill_process_group(pid, signal) {
+        Ok(()) | Err(Errno::SRCH) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }

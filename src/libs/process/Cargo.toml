@@ -12,7 +12,6 @@ stdx.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
-libc.workspace = true
 rustix = { workspace = true, features = ["stdio"] }
 tempfile.workspace = true
 

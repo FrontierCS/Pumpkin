@@ -15,9 +15,7 @@ mod failure;
 mod run;
 mod watch;
 
-pub use children::{
-    kill_group, spawn, spawn_group, terminate_group, terminate_groups, try_wait_any,
-};
+pub use children::{kill_group, spawn, spawn_group, terminate_groups, try_wait_any};
 pub use command::{Environment, command, shown};
 pub use failure::Failure;
 pub use run::{Bound, Echo, Run, Runs, Stream, printed, run};

@@ -960,7 +960,6 @@ name = "process"
 version = "0.0.0"
 dependencies = [
  "expect-test",
- "libc",
  "rustix",
  "stdx",
  "tempfile",
