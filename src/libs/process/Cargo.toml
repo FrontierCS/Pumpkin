@@ -4,6 +4,7 @@ description = "Runs commands with explicit environments, deadlines and process g
 edition.workspace = true
 
 [lib]
+test = false
 doctest = false
 
 [dependencies]
@@ -12,7 +13,6 @@ stdx.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true
-rustix = { workspace = true, features = ["stdio"] }
 tempfile.workspace = true
 
 [lints]

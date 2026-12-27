@@ -5,7 +5,7 @@ use std::{fs, io};
 
 use embedded::Embedded;
 use lang::Finding;
-use process::{Bound, Echo, Environment, Failure, Run};
+use process::{Bound, Environment, Failure, Run};
 use serde::Deserialize;
 
 const ALWAYS: [&str; 2] = ["--config=off", "--type=default"];
@@ -209,7 +209,7 @@ impl Formatter {
     fn run(&self, args: &[&str], text: &str) -> Result<Output, Failure> {
         let mut command = process::command(&self.0, Environment::Only(&[]));
         command.args(ALWAYS).args(args);
-        let how = Run::new(Bound::Within(FORMAT_TIMEOUT), Echo::Silent).input(text.as_bytes());
+        let how = Run::new(Bound::Within(FORMAT_TIMEOUT)).input(text.as_bytes());
         process::run(&mut command, how)
     }
 }

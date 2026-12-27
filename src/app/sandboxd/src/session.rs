@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::{fmt, thread};
 
 use carrier::Carried;
-use process::{Bound, Echo, Environment, Run, printed};
+use process::{Bound, Environment, Run, printed};
 use schema::frame;
 use schema::ir::GpuModel;
 use schema::sandbox::{FromSandbox, Hello, MAX_HELLO_BYTES, ToSandbox};
@@ -57,7 +57,7 @@ pub fn serve(
 pub fn gpus() -> Option<Vec<GpuModel>> {
     let mut nvidia_smi = process::command("nvidia-smi", Environment::Inherited);
     nvidia_smi.args(["--query-gpu=name", "--format=csv,noheader"]);
-    let how = Run::new(Bound::Within(GPUS_TIMEOUT), Echo::Silent);
+    let how = Run::new(Bound::Within(GPUS_TIMEOUT));
     let names = printed(process::run(&mut nvidia_smi, how).ok()?).ok()?;
     let gpus = names
         .lines()

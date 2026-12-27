@@ -24,7 +24,7 @@ use config::{Find, Interface};
 use controller_protocol::link::USER;
 pub use listing::ls;
 use location::{Found, Located, Location};
-use process::{Echo, Environment, Run};
+use process::{Environment, Run};
 use stdx::Context as _;
 pub use viewing::Viewing;
 use voice::{next, say};
@@ -116,7 +116,7 @@ fn kept() -> Result<PathBuf, String> {
     let mut keygen = process::command("ssh-keygen", Environment::Only(&["PATH"]));
     keygen.args(["-q", "-t", "ed25519", "-N", "", "-C", "pumpkin", "-f"]);
     keygen.arg(made.path().join("key"));
-    let how = Run::new(process::Bound::Within(SHORT_TIMEOUT), Echo::Silent);
+    let how = Run::new(process::Bound::Within(SHORT_TIMEOUT));
     process::run(&mut keygen, how).map_err(|failure| failure.to_string())?;
     if let Err(error) = fs::rename(made.path(), &kept)
         && !kept.join("key.pub").exists()

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use controller_protocol::link::USER;
 pub use pin::{ReleasePin, valid_tag};
-use process::{Bound, Echo, Environment, Failure, Run};
+use process::{Bound, Environment, Failure, Run};
 pub use source::{Source, parameter_value};
 use stdx::Context as _;
 use voice::say;
@@ -93,10 +93,7 @@ pub fn command(program: &str, args: &[&str]) -> Command {
 }
 
 pub fn run(mut command: Command) -> Result<Output, Failure> {
-    process::run(
-        &mut command,
-        Run::new(Bound::Within(SYSTEM_TIMEOUT), Echo::Silent),
-    )
+    process::run(&mut command, Run::new(Bound::Within(SYSTEM_TIMEOUT)))
 }
 
 pub fn up_seconds() -> Result<u64, String> {
