@@ -24,12 +24,10 @@ A local run's record is `.pumpkin/runs/<id>/`, unless `--runs` names another dir
 | each model request and response                                                | `model/`                                          |
 | the sandboxes a reap deleted                                                   | `reaps.jsonl`                                     |
 
-From a record directory, these `jq` queries select sandbox startup and asset publication events:
+From a record directory, this `jq` query selects the events of sandbox startup and asset publication:
 
 ```sh
-jq --compact-output 'select(.event.kind == "sandbox_created" or .event.kind == "sandbox_met")' log.jsonl
-jq --compact-output 'select(.event.kind == "container_met")' log.jsonl
-jq --compact-output 'select(.event.kind == "asset_published")' log.jsonl
+jq --compact-output 'select(.event.kind | IN("sandbox_created", "sandbox_met", "container_met", "asset_published"))' log.jsonl
 ```
 
 If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.

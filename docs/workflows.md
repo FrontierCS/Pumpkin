@@ -2,7 +2,7 @@
 
 Define roles, grants, deadlines and the final call that returns a result.
 
-A workflow sets out the roles, their grants, the work deadline, and the final call that receives the agents' outputs and returns the run's result. A task's entry file declares it with one `workflow()` call. See the [workflow language](language.md) and the [Hello example](examples/hello/task.star).
+A task's entry file declares its workflow with one `workflow()` call. See the [workflow language](language.md) and the [Hello example](examples/hello/task.star).
 
 [Keys](#keys) gives what each key of a workflow means. Tasks may rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON.
 
@@ -27,8 +27,6 @@ An agent calls a grant by name. Pumpkin checks each call against the grant befor
 - A **job function** runs its body on a target. The reply gives the job number immediately. Use `sandboxctl status` for its state, remaining quota, and eventual return value. The agent has no direct access to the target.
 - An **output grant** lets an agent save its output, finish work, or do both in one call. The command returns a receipt immediately.
 - A **session** lets its holder open and close runner leases. To overlap other work, start a detached process from a command. Pumpkin doesn't time it or report its exit. On close, Pumpkin collects `main`'s `out/` and the log of a command still running in any container, but not a companion's `out/`.
-
-`pumpkin check` refuses a workflow whose grants and roles don't fit together, such as a target that no call names, and names the rule that it breaks.
 
 ## Agent output
 

@@ -1,16 +1,20 @@
 # Testing
 
-Run a crate's tests with `cargo xtask test --package <crate> [filter]`. Like CI, it runs each test in its own process. Nextest sets time limits in `.config/nextest.toml`.
+Run a crate's tests with `cargo xtask test --package <crate> [filter]`. Like CI, it runs each test in its own process.
 
 Test behavior that a caller relies on. Use an integration test when the public interface lets you exercise that behavior. When a test needs private access, put a `#[cfg(test)]` module beside the code it exercises and remove `test = false` from the target in `Cargo.toml`. Keep test helpers out of the public API.
 
 Each integration test binary links the package again. Keep at most one per package, with a single entry point under `tests/`.
+
+Make sure that a test passes until what it checks is broken. One that pins a whole message, page or transcript, or a number that no caller relies on, fails on changes that nobody would mind, and teaches people to update it unread. Check the part that a reader or a caller acts on. If there is none, delete the test.
 
 Make sure that a test fails when what it checks is broken. A bug often makes Pumpkin wait where it should act, as when it no longer kills a child. Nextest kills a test that runs for too long, so let a stand-in that must be killed outlast that limit.
 
 A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
 
 ## Snapshots
+
+Use a snapshot when all that it shows is what the test checks, such as the steps that a body takes, or how a problem shows its line and the calls it is in. Otherwise, assert the part that matters.
 
 Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. `cargo xtask update snapshots --package <crate> [filter]` rewrites each snapshot that differs; inspect the diff afterward.
 
@@ -51,6 +55,6 @@ The repository lint is the test `tidy_repository::repository_tidy`, in `src/tool
 
 CI retries a failed test. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run.
 
-Keep tests in `cargo xtask ci --full` independent of containerd, BuildKit, and external services. Loopback connections and temporary files are fine. A test depends only on what it sets up, never on the machine's own configuration, such as `/etc/pumpkin` or `~/.config`, so it passes the same on a laptop, a controller or CI.
+Keep tests in `cargo xtask ci --full` independent of containerd, BuildKit, and external services. Loopback connections, temporary files and a stand-in provider are fine. `cargo xtask live` runs the checks that need containerd and BuildKit. A test depends only on what it sets up, never on the machine's own configuration, such as `/etc/pumpkin` or `~/.config`, so it passes the same on a laptop, a controller or CI.
 
 The maintainer who makes a release chooses which release candidates get a live run. For those candidates, run the checks that `cargo xtask release --help` gives before teams upgrade.

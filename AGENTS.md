@@ -1,6 +1,6 @@
 # Working on Pumpkin
 
-Before you start, read each guide that covers your change: [style](docs/dev/style.md), [testing](docs/dev/testing.md), [writing](docs/dev/writing.md) for docs, comments and GitHub text, or [review](docs/dev/review.md).
+Before you start, read each guide that covers your change: [style](docs/dev/style.md), [testing](docs/dev/testing.md), [writing](docs/dev/writing.md) for docs, comments and GitHub text, or [review](docs/dev/review.md). The [architecture guide](docs/dev/architecture.md) says how Pumpkin runs a workflow and where each part's code lives.
 
 To write a commit message, follow [the commit skill](.agents/skills/writing-commit-messages/SKILL.md). To review a branch, follow [the review skill](.agents/skills/review-branch/SKILL.md).
 
@@ -13,16 +13,6 @@ To write a commit message, follow [the commit skill](.agents/skills/writing-comm
 - Format Starlark with `.pumpkin/bin/pumpkin fmt <file>...` on the files you changed. Name them, because without paths it also rewrites the language test fixtures, which pin source locations.
 - Run `cargo xtask ci` on the finished change, because it runs the checks every PR must pass. Also run `cargo xtask ci --full` when [the testing guide](docs/dev/testing.md#ci-and-release-checks) says to.
 - When you run a development build, pass `--config` to `check` and `run`, and `--config` or `--runs .pumpkin/runs` to `wait`, `ls`, `view`, `cancel`, and `reap`. Otherwise `pumpkin` reads `~/.config/pumpkin/pumpkin.toml`, which may send commands to a live controller.
-
-## Directory structure
-
-[`docs/dev/architecture.md`](docs/dev/architecture.md) explains how Pumpkin runs a workflow and where each part's code lives.
-
-- `src/app/` holds the CLI and runtime, and `src/libs/` the shared libraries.
-- `src/providers/` holds one crate for each sandbox provider: `containerd-provider`, `ec2` with its instances' `ec2-boot`, and `modal`.
-- `src/hosts/` holds one crate for each kind of host that a controller runs on: `aws-host` and `containerd-host`.
-- `src/tools/xtask/` holds contributor commands.
-- `docs/glossary.md` defines project terms.
 
 ## Issues and PRs
 
