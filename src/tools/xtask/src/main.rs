@@ -3,14 +3,20 @@
     clippy::print_stderr,
     reason = "a command line reports on its standard output and error"
 )]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a person at the terminal sees a command that hangs, and stops it"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Output};
+use std::process::{Command, ExitCode, ExitStatus, Output, Stdio};
 use std::time::Duration;
+use std::{env, iter};
 
 use flags::{LiveCmd, UpdateCmd, XtaskCmd};
 use process::{Bound, Echo, Environment, Run, Stream, printed};
@@ -43,6 +49,7 @@ fn main() -> ExitCode {
 
 fn try_main() -> Result<()> {
     tools::run_compiler_driver()?;
+    env::set_current_dir(root())?;
     let repo = Repo { root: root() };
     match flags::Xtask::from_env_or_exit().subcommand {
         XtaskCmd::Fmt(args) => fmt::run(&repo, args.check),
@@ -70,7 +77,7 @@ fn try_main() -> Result<()> {
             args.root,
             args.target.as_deref().unwrap_or(install::TARGET_TRIPLE),
         ),
-        XtaskCmd::Release(args) => release::run(&args.tag, args.publish),
+        XtaskCmd::Release(args) => release::make(&args.tag),
     }
 }
 
@@ -86,11 +93,34 @@ fn ran(command: &mut Command, how: Run<'_>) -> Result<Output> {
     Ok(process::run(command, how).map_err(|failure| failure.to_string())?)
 }
 
-fn read(command: &mut Command, bound: Duration) -> Result<String> {
-    let how = Run::new(Bound::Within(bound), Echo::Silent).stderr(Stream::Inherited);
-    let output = ran(command, how)?;
-    let shown = process::shown(command);
-    Ok(printed(output).context(format_args!("reading what `{shown}` printed failed"))?)
+/// Runs `command` on this terminal, after showing it.
+fn run(command: &mut Command) -> Result<()> {
+    eprintln!("$ {}", shown(command));
+    let status = command.status().context(shown(command))?;
+    ended(command, status)
+}
+
+/// What `command` prints, less its last newline.
+fn read(command: &mut Command) -> Result<String> {
+    let output = command.stderr(Stdio::inherit()).output();
+    let output = output.context(shown(command))?;
+    ended(command, output.status)?;
+    Ok(String::from_utf8(output.stdout)?
+        .trim_end_matches('\n')
+        .to_owned())
+}
+
+fn ended(command: &Command, status: ExitStatus) -> Result<()> {
+    if status.success() {
+        return Ok(());
+    }
+    Err(format!("`{}` failed with {status}", shown(command)).into())
+}
+
+fn shown(command: &Command) -> String {
+    let words = iter::once(command.get_program()).chain(command.get_args());
+    let words: Vec<_> = words.map(OsStr::to_string_lossy).collect();
+    words.join(" ")
 }
 
 fn cargo(args: &[&str]) -> Command {
@@ -118,7 +148,7 @@ fn root() -> &'static Path {
 
 fn metadata() -> Result<String> {
     let mut metadata = cargo(&["metadata", "--format-version", "1", "--no-deps", "--locked"]);
-    read(&mut metadata, STEP_TIMEOUT)
+    read(&mut metadata)
 }
 
 fn target_dir() -> Result<PathBuf> {
@@ -229,7 +259,7 @@ fn built_binary(artifacts: &[serde_json::Value], package: &str) -> Result<PathBu
 
 fn executables(mut build: Command) -> Result<Vec<serde_json::Value>> {
     build.args(["--message-format", "json-render-diagnostics"]);
-    built_executables(&read(&mut build, BUILD_TIMEOUT)?)
+    built_executables(&read(&mut build)?)
 }
 
 fn built_executables(messages: &str) -> Result<Vec<serde_json::Value>> {

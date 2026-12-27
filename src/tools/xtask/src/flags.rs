@@ -64,8 +64,6 @@ xflags::xflags! {
         cmd release {
             /// Use any tag for a local build. Pushing a tag runs the release workflow.
             required tag: String
-            /// Publish the existing assets as the latest GitHub release for this tag.
-            optional --publish
         }
     }
 }

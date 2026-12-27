@@ -24,4 +24,4 @@ jobs:
       - name: Publish the launcher, pin and archive
         env:
           GH_TOKEN: ${{ github.token }}
-        run: cargo xtask release "$TAG" --publish
+        run: gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes --latest "target/release-assets/$TAG/"*
