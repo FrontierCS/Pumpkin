@@ -10,6 +10,7 @@ use super::Name;
 /// `{"name": "box", "session": {…}}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct NamedSession {
     /// Unique among the target's sessions.
     pub name: Name,
@@ -30,6 +31,7 @@ pub struct NamedSession {
 /// target's limits are each call's: a call starts with all of them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Session {
     /// The runner role that each lease starts afresh. Distinct agents may lease the same runner
     /// role. A target's session names a runner no other session names. An agent's runner, and
@@ -46,8 +48,7 @@ pub struct Session {
     /// a lease's runner counting as one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<NonZeroU64>,
-    /// The most bytes of files each transfer may move, at most
-    /// [`MAX_TRANSFER_BYTES`](crate::sandbox::MAX_TRANSFER_BYTES) bytes: a tree that holds more is
-    /// refused as it is collected.
+    /// The most bytes of files each transfer may move: a tree that holds more is refused as it is
+    /// collected.
     pub transfer_bytes: NonZeroU64,
 }

@@ -8,6 +8,7 @@ use crate::ir::AbsolutePath;
 /// and the value holds no NUL byte.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct EnvVar {
     name: String,
     value: String,
@@ -67,6 +68,7 @@ impl From<EnvVar> for String {
 /// Environment entries, each name set once.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<EnvVar>", into = "Vec<EnvVar>")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Env(Vec<EnvVar>);
 
 pub fn with_home(env: &Env, home: &AbsolutePath) -> Env {

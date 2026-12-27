@@ -12,6 +12,7 @@ use super::{Argument, JobFunction, Label, Name, Session};
 /// Each is written as its `name`, an optional `help`, and one key, its function's kind, that holds
 /// the function.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Grant {
     /// Unique among the role's grants.
     pub name: Name,
@@ -26,6 +27,7 @@ pub struct Grant {
 /// What a grant's function is, by its kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum Function {
     /// A job function, whose body each call runs on `target`, as a job that the caller follows.
     Job(JobFunction),
@@ -37,6 +39,7 @@ pub enum Function {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum OutputMode {
     /// Replace the output and, with `--arg finalize=true`, lock it in the same call.
     Submit,

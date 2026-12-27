@@ -30,6 +30,7 @@ const MILLIS_PER_CPU: NonZeroU64 = NonZeroU64::new(ir::MILLIS_PER_CPU).unwrap();
 const MIB: NonZeroU64 = NonZeroU64::new(1 << 20).unwrap();
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Settings {
     /// The envelope's AWS region, which every call names.
     region: Region,
@@ -42,6 +43,7 @@ pub struct Settings {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Images {
     /// The `[registries.<name>]` that holds them.
     pub registry: Name,
@@ -89,6 +91,7 @@ impl Settings {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct Timer {
     /// The `EventBridge` Scheduler group that holds its schedules.
     group: GroupName,
@@ -98,6 +101,7 @@ struct Timer {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct GroupName(String);
 
 impl TryFrom<String> for GroupName {
@@ -119,11 +123,12 @@ impl TryFrom<String> for GroupName {
 const STARTUP_SECONDS: StartupSeconds =
     StartupSeconds::new(600 + 300 + 300 + 240 + 180 + 120).unwrap();
 
-pub fn default_startup_seconds() -> StartupSeconds {
+fn default_startup_seconds() -> StartupSeconds {
     STARTUP_SECONDS
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct InstanceClass {
     /// The launch template of the class's instances.
     template: TemplateId,
@@ -164,6 +169,7 @@ impl InstanceClass {
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(try_from = "NonZeroU64")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct MemoryMib(NonZeroU64);
 
 impl TryFrom<NonZeroU64> for MemoryMib {
@@ -200,6 +206,7 @@ fn reserved_mib(memory_mib: u64) -> u64 {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct TemplateId(String);
 
 impl TryFrom<String> for TemplateId {

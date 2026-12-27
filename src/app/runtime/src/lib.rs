@@ -58,7 +58,7 @@ pub use log::{
 use log::{Entry, Log, Targeted};
 use model::Served;
 use op::{Unanswered, accepts, request};
-pub use price::{MAX_USD_PER_MTOK, TokenPrices};
+pub use price::TokenPrices;
 use record::{Active, Payloads, log};
 pub use record::{
     BUILD, Build, Ending, KeptPart, KeptRequest, ReadError, Reaped, Record, RouteEntry, Writer,

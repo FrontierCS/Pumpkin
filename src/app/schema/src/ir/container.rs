@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 checked_string!(
     /// The name of a runner's companion, and its host name within the sandbox.
     ///
-    /// It is a DNS label of at most [`MAX_LABEL_BYTES`] characters of a-z, 0-9 and `-`, which
-    /// starts with a letter and ends with a letter or a digit. It is neither `main`, the name of
-    /// the runner's own container, nor `localhost`.
+    /// It is a DNS label of a-z, 0-9 and `-`, which starts with a letter and ends with a letter or
+    /// a digit. It is neither `main`, the name of the runner's own container, nor `localhost`.
     CompanionName,
     check_companion_name
 );
@@ -81,8 +80,8 @@ fn check_companion_name(name: &str) -> Result<(), String> {
     };
     if !label {
         return Err(format!(
-            "`{}` is not a companion's name: use 1 to 63 characters from a-z, 0-9 and `-`, \
-             starting with a letter and ending with a letter or a digit",
+            "`{}` is not a companion's name: use 1 to {MAX_LABEL_BYTES} characters from a-z, \
+             0-9 and `-`, starting with a letter and ending with a letter or a digit",
             name.escape_debug()
         ));
     }

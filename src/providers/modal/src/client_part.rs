@@ -16,6 +16,7 @@ use crate::{Images, SandboxClass};
     expecting = "a table of the `profile` and `classes` that the client brings to the controller's \
                  Modal providers"
 )]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ClientPart {
     /// The profile in Modal's configuration file, ~/.modal.toml, whose section each run is sent
     /// if the file has it. Its workspace is one that deploy/aws's `modal_workspaces` lists.

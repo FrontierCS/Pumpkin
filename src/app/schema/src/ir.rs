@@ -24,6 +24,7 @@ macro_rules! checked_string {
         $(#[$attr])*
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
+        #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
         pub struct $name(Cow<'static, str>);
 
         impl $name {
@@ -75,9 +76,7 @@ pub use label::{Label, Root};
 pub use session::{NamedSession, Session};
 pub use values::{
     AbsolutePath, Argv, AssetPath, CpuFlag, CpuModel, GpuModel, HeaderName, HttpsUrl, Image,
-    JsonPointer, MAX_HEADER_NAME_BYTES, MAX_NAME_BYTES, MAX_URL_BYTES, MAX_WORKFLOW_NAME_BYTES,
-    Mode, ModelName, Models, Name, RelativePath, RolePath, SHA256_HEX_DIGITS, Sha256Digest,
-    WorkflowName,
+    JsonPointer, Mode, ModelName, Models, Name, RelativePath, RolePath, Sha256Digest, WorkflowName,
 };
 
 pub use crate::env::{Env, EnvVar};
@@ -112,13 +111,12 @@ impl BodyStruct {
 /// [`Final`] call receives each agent's last saved output and returns its result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Workflow {
     /// The name that `ls` and the run's record give the workflow.
     pub name: WorkflowName,
     /// How long all agents may work, counted from their start, at the latest from the longest
-    /// agent startup bound after run start. With the longest finalize grace and the final call's
-    /// timeout, at most
-    /// [`MAX_RUN_SECONDS`](crate::workflow::MAX_RUN_SECONDS) seconds.
+    /// agent startup bound after run start.
     pub deadline_seconds: NonZeroU64,
     /// The sandboxes in declaration order, including at least one agent.
     pub roles: Vec<Role>,
@@ -129,6 +127,7 @@ pub struct Workflow {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Role {
     /// How grants, sessions and the final call name the role, unique among the roles.
     pub name: Name,
@@ -149,6 +148,7 @@ pub struct Role {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct User {
     /// The user's number.
     pub uid: NonZeroU32,
@@ -158,6 +158,7 @@ pub struct User {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Needs<M = NonZeroU64> {
     /// The CPU limit, in thousandths of a CPU.
     pub cpu_millis: NonZeroU64,
@@ -188,6 +189,7 @@ impl<M: Copy> Needs<M> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Gpu {
     /// How many of them each sandbox needs.
     pub count: NonZeroU32,
@@ -197,6 +199,7 @@ pub struct Gpu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Resources<M = NonZeroU64> {
     /// The CPU limit, in thousandths of a CPU.
     pub cpu_millis: NonZeroU64,
@@ -209,6 +212,7 @@ pub const MILLIS_PER_CPU: u64 = 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum Runtime {
     /// An agent harness, whose `files`, `stdin` and `env` the agent can read and the record keeps:
     /// keep secrets out of them.
@@ -222,6 +226,7 @@ pub enum Runtime {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct AgentRuntime {
     /// The command that launches the harness, as the role's user.
     pub command: Command,
@@ -257,6 +262,7 @@ pub struct AgentRuntime {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Dir {
     /// Where it is made.
     pub path: RolePath,
@@ -266,6 +272,7 @@ pub struct Dir {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct File {
     /// Where it is written.
     pub path: RolePath,
@@ -279,6 +286,7 @@ pub struct File {
 /// vector.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct RunnerRuntime {
     /// The directory each command starts in.
     pub cwd: AbsolutePath,
@@ -295,6 +303,7 @@ pub struct RunnerRuntime {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Companion {
     /// How a command or a copy names its container.
     pub name: CompanionName,
@@ -311,6 +320,7 @@ pub struct Companion {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum TargetLifetime {
     /// Each call owns its sandbox until its body ends.
     PerCall,
@@ -327,6 +337,7 @@ pub enum TargetLifetime {
 /// vector.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct TargetRuntime {
     /// Which calls share a sandbox. Absent, each call has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,13 +358,13 @@ pub struct TargetRuntime {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Command {
     /// The whole command line; the image's own `ENTRYPOINT` and `CMD` are not used.
     pub argv: Argv,
     /// Variables added to the image's environment. The image's variables come first, then
     /// Pumpkin's own `HOME=/pumpkin/home`, then these, each overriding the ones before. A command
-    /// that can make ops then has the directory of
-    /// [`SANDBOXCTL_PATH`](crate::sandbox::SANDBOXCTL_PATH) put first on `PATH`.
+    /// that can make ops then has `sandboxctl`'s directory put first on `PATH`.
     #[serde(default, skip_serializing_if = "Env::is_empty")]
     pub env: Env,
     /// The directory the command starts in.
@@ -362,6 +373,7 @@ pub struct Command {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Egress {
     /// The routes to the upstreams' models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -386,6 +398,7 @@ impl Egress {
 /// flight then are answered all the same, so the spend may pass the budget by what they cost.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ModelBudget {
     /// Millionths of a US dollar, such as `15 * USD` for $15.
     pub microusd: NonZeroU64,
@@ -436,6 +449,7 @@ impl fmt::Display for ModelBudget {
 /// API that allows its model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<ApiRoute>", into = "Vec<ApiRoute>")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ModelRoute(Vec<ApiRoute>);
 
 impl ModelRoute {
@@ -474,6 +488,7 @@ impl From<ModelRoute> for Vec<ApiRoute> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ApiRoute {
     /// The API that the requests are written in.
     pub api: Api,
@@ -504,6 +519,7 @@ pub struct ApiRoute {
     Deserialize
 )]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum Api {
     /// OpenAI's Responses API.
     Responses,

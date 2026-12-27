@@ -20,6 +20,8 @@ Make a snapshot show the behavior the test pins, so a diff shows the change it c
 
 A snapshot is an inline expectation, `expect![[...]]`, in the test's source, or an SVG file of styled terminal output beside the test.
 
+The tables of keys in the configuration and workflow guides come from the doc comments of the types they describe. `UPDATE_EXPECT=1 cargo test --package guides --all-features` rewrites them.
+
 CI runs neither containerd nor BuildKit, so it can't tell when a snapshot of a test that needs them goes stale. After a change to what such a test shows, refresh it on a machine with both by adding `--containerd`.
 
 [expect-test's inline expectations](https://github.com/rust-analyzer/expect-test/blob/9e616f9e8e94cd80b0f09155b7d9b4c57e133dbc/src/lib.rs#L21-L37)

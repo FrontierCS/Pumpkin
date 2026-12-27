@@ -8,6 +8,7 @@ test = false
 doctest = false
 
 [dependencies]
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

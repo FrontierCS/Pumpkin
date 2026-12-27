@@ -52,7 +52,8 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
             | Check::PageTests
             | Check::Starlark
             | Check::Nextest
-            | Check::Doctests => {}
+            | Check::Doctests
+            | Check::Guides => {}
         }
     }
     report.finish()?;
@@ -164,6 +165,10 @@ fn start_tests(runs: &mut Runs<(Check<'_>, String)>, nextest: Option<&Path>, ful
         doc.env_remove("UPDATE_EXPECT");
         Check::Doctests.start(runs, doc);
     }
+    // The other tests leave the feature off, so this builds the types again.
+    let mut guides = cargo(&["test", "--package", "guides", "--all-features", "--locked"]);
+    guides.arg("--quiet").env_remove("UPDATE_EXPECT");
+    Check::Guides.start(runs, guides);
 }
 
 enum Check<'a> {
@@ -174,6 +179,7 @@ enum Check<'a> {
     Starlark,
     Nextest,
     Doctests,
+    Guides,
     Rustfmt,
     Prettier,
     TypeScript,
@@ -190,6 +196,7 @@ impl Check<'_> {
             Self::Starlark => "pumpkin fmt",
             Self::Nextest => "cargo nextest run",
             Self::Doctests => "cargo test --doc",
+            Self::Guides => "cargo test --package guides",
             Self::Rustfmt => "cargo fmt",
             Self::Prettier => "prettier",
             Self::TypeScript => "tsc",
@@ -203,9 +210,12 @@ impl Check<'_> {
             Self::Nextest => Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent)
                 .stdout(Stream::Inherited)
                 .stderr(Stream::Inherited),
-            Self::Embed | Self::Clippy | Self::Rustdoc | Self::BuildTests(..) | Self::Doctests => {
-                Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent).foreground()
-            }
+            Self::Embed
+            | Self::Clippy
+            | Self::Rustdoc
+            | Self::BuildTests(..)
+            | Self::Doctests
+            | Self::Guides => Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent).foreground(),
             Self::Starlark => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent).foreground(),
             _ => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent),
         };
@@ -290,7 +300,8 @@ impl Report {
                     | Check::Rustfmt
                     | Check::Prettier
                     | Check::TypeScript
-                    | Check::PageTests => {}
+                    | Check::PageTests
+                    | Check::Guides => {}
                 }
                 return Some(output);
             }

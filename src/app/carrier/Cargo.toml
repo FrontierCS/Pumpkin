@@ -10,6 +10,7 @@ doctest = false
 [dependencies]
 rcgen.workspace = true
 schema.workspace = true
+schemars = { workspace = true, optional = true }
 stdx.workspace = true
 tls.workspace = true
 

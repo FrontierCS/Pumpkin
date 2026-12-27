@@ -8,6 +8,7 @@ use super::values::{AssetPath, HttpsUrl, RelativePath, Sha256Digest};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Asset {
     /// Where the asset is in each sandbox.
     pub path: AssetPath,
@@ -15,8 +16,8 @@ pub struct Asset {
     pub files: AssetFiles,
 }
 
-/// An asset's files, each pinned by its SHA-256: at least one, at most [`MAX_ASSET_FILES`], no two
-/// at one path, and none below another's path.
+/// An asset's files, each pinned by its SHA-256: at least one, no two at one path, and
+/// none below another's path.
 // A digest names them, by which a provider keeps them once for every asset that holds them. It is
 // `sha256:` and the SHA-256 of one line for each file, in the bytewise order of their paths. A
 // line is the file's SHA-256 as 64 hexadecimal digits, two spaces, its path and a newline. The
@@ -26,10 +27,12 @@ pub struct Asset {
 // https://github.com/golang/mod/blob/b71060237c896c7c9fc602ab66e33ea6079659fa/sumdb/dirhash/hash.go#L30-L65
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<AssetFile>", into = "Vec<AssetFile>")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct AssetFiles(Vec<AssetFile>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct AssetFile {
     /// Where it is below its asset's path. It holds no newline.
     pub path: RelativePath,

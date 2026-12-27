@@ -14,18 +14,18 @@ use super::{Body, Name};
 /// still being deleted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct JobFunction {
     /// The fresh or shared target on which the body runs.
     pub target: Name,
     /// The `def` that runs each call.
+    #[cfg_attr(feature = "schemars", schemars(with = "()"))]
     pub body: Body,
     /// The keyword arguments that each call passes the body, by the keyword-only parameter each
     /// names; absent, none.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub keywords: serde_json::Map<String, serde_json::Value>,
-    /// The most bytes a call's payload may hold, at most
-    /// [`MAX_OP_PAYLOAD_BYTES`](crate::sandbox::MAX_OP_PAYLOAD_BYTES) bytes, since it comes in an
-    /// op.
+    /// The most bytes a call's payload may hold.
     pub payload_max_bytes: NonZeroU64,
     /// The most calls the holder may make.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -10,28 +10,25 @@ use serde::{Deserialize, Serialize};
 use crate::{hex, path_holds};
 
 checked_string!(
-    /// A name: at most [`MAX_NAME_BYTES`] characters of a-z, 0-9, `_` and `-`, starting with a
-    /// letter.
+    /// A name made of a-z, 0-9, `_` and `-`, starting with a letter.
     Name,
     check_name
 );
 
 checked_string!(
-    /// A workflow's name, such as `vendor/task`: at most [`MAX_WORKFLOW_NAME_BYTES`] characters of
-    /// A-Z, a-z, 0-9, `.`, `_`, `-` and `/`, and not empty.
+    /// A workflow's name, such as `vendor/task`, made of A-Z, a-z, 0-9, `.`, `_`, `-` and `/`.
     WorkflowName,
     check_workflow_name
 );
 
 checked_string!(
-    /// An image, by the digest of its manifest: `sha256:` and its [`SHA256_HEX_DIGITS`] lowercase
-    /// hexadecimal digits.
+    /// An image, by the digest of its manifest: `sha256:` and lowercase hexadecimal digits.
     Image,
     check_image
 );
 
 checked_string!(
-    /// A content digest: `sha256:` and its [`SHA256_HEX_DIGITS`] lowercase hexadecimal digits.
+    /// A content digest: `sha256:` and lowercase hexadecimal digits.
     Sha256Digest,
     check_sha256_digest
 );
@@ -64,8 +61,7 @@ checked_string!(
 );
 
 checked_string!(
-    /// An `https://` URL with a host, of at most [`MAX_URL_BYTES`] bytes, with no user, and no
-    /// whitespace or control character.
+    /// An `https://` URL with a host, no user, and no whitespace or control character.
     HttpsUrl,
     check_https_url
 );
@@ -77,9 +73,8 @@ checked_string!(
 );
 
 checked_string!(
-    /// The name of an HTTP header that a model route's entry passes: at most
-    /// [`MAX_HEADER_NAME_BYTES`] lowercase characters of an HTTP token
-    /// ([RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2)).
+    /// The name of an HTTP header that a model route's entry passes: an
+    /// [HTTP token](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2) in lowercase.
     ///
     /// None names a header that carries a credential, picks an account, signs a request, frames a
     /// message or sets its coding, which the route passes for no workflow. The refusal covers
@@ -134,11 +129,11 @@ impl Name {
     }
 }
 
-pub const MAX_NAME_BYTES: usize = 64;
+const MAX_NAME_BYTES: usize = 64;
 
-pub const SHA256_HEX_DIGITS: usize = 64;
+const SHA256_HEX_DIGITS: usize = 64;
 
-pub const MAX_WORKFLOW_NAME_BYTES: usize = 128;
+const MAX_WORKFLOW_NAME_BYTES: usize = 128;
 
 const fn is_name(name: &str) -> bool {
     let [first, rest @ ..] = name.as_bytes() else {
@@ -391,7 +386,7 @@ fn check_asset_path(path: &str) -> Result<(), String> {
 
 // The least that RFC 9110 asks every sender and recipient to take:
 // https://www.rfc-editor.org/rfc/rfc9110.html#section-4.1
-pub const MAX_URL_BYTES: usize = 8000;
+const MAX_URL_BYTES: usize = 8000;
 
 fn check_https_url(url: &str) -> Result<(), String> {
     let refused = |url: &str, why: &str| {
@@ -478,7 +473,7 @@ fn check_model_name(name: &str) -> Result<(), String> {
 }
 
 /// The most bytes a [`HeaderName`] holds, as many as a [`Name`].
-pub const MAX_HEADER_NAME_BYTES: usize = MAX_NAME_BYTES;
+const MAX_HEADER_NAME_BYTES: usize = MAX_NAME_BYTES;
 
 fn check_header_name(name: &str) -> Result<(), String> {
     // HTTP `tchar`, letters in lowercase, as the gateway names a request's headers and the HTTP
@@ -604,6 +599,7 @@ fn is_device_name(name: &str) -> bool {
 /// `0644`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Mode(u16);
 
 impl Mode {
@@ -656,6 +652,7 @@ impl fmt::Display for Mode {
 /// A command's program and arguments. The program is not empty, and nothing holds a NUL byte.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>", into = "Vec<String>")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Argv {
     program: String,
     args: Vec<String>,
@@ -707,6 +704,7 @@ impl From<Argv> for Vec<String> {
 /// The models a route allows: at least one, each listed once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<ModelName>", into = "Vec<ModelName>")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Models(Vec<ModelName>);
 
 impl Models {

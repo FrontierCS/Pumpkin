@@ -36,6 +36,7 @@ const CALL_ENVIRONMENT: Environment = Environment::Only(&[
 /// An AWS region, such as `us-west-1`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Region(String);
 
 impl Region {
@@ -120,6 +121,7 @@ impl EcrHost {
 /// The ARN of an IAM role, such as `arn:aws:iam::123456789012:role/pumpkin-timer`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct RoleArn {
     arn: String,
     /// The AWS partition it is in, such as `aws`.

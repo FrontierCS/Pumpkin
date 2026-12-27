@@ -44,6 +44,7 @@ pub fn local_image_name(repository: &str, digest: &Tag) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum BuildKitHost {
     Unix(PathBuf),
     Tcp(RegistryAddress),
@@ -99,6 +100,7 @@ impl TryFrom<String> for BuildKitHost {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct BuildKitConfig {
     /// The daemon's address: `unix://<absolute-path>`, such as
     /// `unix:///run/buildkit/buildkitd.sock`, or `tcp://<host>:<port>`.

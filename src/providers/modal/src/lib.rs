@@ -32,6 +32,7 @@ mod sandboxes;
 pub use client_part::ClientPart;
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Settings {
     /// The profile of Modal's configuration file whose token reaches the workspace.
     profile: Profile,
@@ -70,6 +71,7 @@ impl Settings {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct SecretName(String);
 
 impl SecretName {
@@ -100,6 +102,7 @@ impl TryFrom<String> for SecretName {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Images {
     /// The `[registries.<name>]` that holds them.
     pub registry: Name,
@@ -110,6 +113,7 @@ pub struct Images {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct SandboxClass {
     /// The GPUs of each sandbox. A class with GPUs is offered only to roles that need them.
     gpu: Option<GpuTable>,
@@ -125,6 +129,7 @@ struct SandboxClass {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct GpuTable {
     /// The GPU as Modal names it, such as `A100-80GB:2` for two.
     name: Gpu,
@@ -134,6 +139,7 @@ struct GpuTable {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct Gpu {
     written: String,
     count: NonZeroU32,

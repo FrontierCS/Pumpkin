@@ -14,18 +14,18 @@ use super::{Label, Name};
 /// a value the run shows, in the order the body gives them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Final {
     /// The target that the call starts, which no job function names.
     pub target: Name,
     /// The `def` that the call runs.
+    #[cfg_attr(feature = "schemars", schemars(with = "()"))]
     pub body: FinalBody,
     /// The keyword arguments that the call passes the body, by the keyword-only parameter each
     /// names; absent, none.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub keywords: serde_json::Map<String, serde_json::Value>,
-    /// The most bytes of each agent's output, at most
-    /// [`MAX_OP_PAYLOAD_BYTES`](crate::sandbox::MAX_OP_PAYLOAD_BYTES) bytes, since each arrives in
-    /// an op.
+    /// The most bytes of each agent's output.
     pub payload_max_bytes: NonZeroU64,
     /// The call's timeout, counted from its target's start.
     pub timeout_seconds: NonZeroU64,

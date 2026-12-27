@@ -140,6 +140,7 @@ impl OpCall {
 /// The owner's answer to an op: the reply for the op's kind, or a refusal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum OpReply {
     /// The reply to `sandboxctl ops`.
     Ops(OpsReply),
@@ -173,6 +174,7 @@ impl OpReply {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct OpsReply {
     /// The caller's role.
     pub role: Name,
@@ -185,19 +187,19 @@ pub struct OpsReply {
     pub grants: Vec<Grant>,
 }
 
-/// The reply to [`OpCall::Call`], by the kind of the function called.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum CallReply {
-    /// A job function's: the job that runs the call, queued, which `status` follows, and what the
-    /// function has left now that the call counts against it.
+    /// A job function replies with the job that runs the call, queued, which `status` follows.
     Job(JobReply),
-    /// An output grant's: what the call did with the caller's output.
+    /// An output grant replies with what the call did with the caller's output.
     Output(OutputReply),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum Receipt {
     /// The payload replaced the caller's output, and its work goes on.
     Stored,
@@ -209,6 +211,7 @@ pub enum Receipt {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct OutputReply {
     /// What the call did, under the name a completed job's status gives its result, so that
     /// `sandboxctl call --wait` prints what came back as `returned` for either kind of grant.
@@ -221,6 +224,7 @@ pub struct OutputReply {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum Grant {
     /// A job function, with the limits that the workflow gives it.
     Job(JobFunction),
@@ -232,6 +236,7 @@ pub enum Grant {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct JobFunction {
     /// The public description of the call, its payload and its result, shown to its caller.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -253,6 +258,7 @@ pub struct JobFunction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct SessionGrant {
     /// The public description of the call, its payload and its result, shown to its caller.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -279,6 +285,7 @@ pub struct SessionGrant {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct OutputGrant {
     /// The public description of the call and its payload, shown to its caller.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -294,6 +301,7 @@ pub struct OutputGrant {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct JobReply {
     /// The job's number, which `sandboxctl status` takes.
     pub job: u64,
@@ -303,6 +311,7 @@ pub struct JobReply {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Remaining {
     /// The calls left, or `null` if the function doesn't limit them.
     pub calls: Option<u64>,
@@ -313,6 +322,7 @@ pub struct Remaining {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StatusJson", into = "StatusJson")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct StatusReply {
     pub job: u64,
     pub state: JobState,
@@ -338,6 +348,7 @@ pub enum JobState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 /// What a body returned, by name, each with its value.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Returned(Map<String, Value>);
 
 impl FromIterator<(String, Value)> for Returned {
@@ -348,6 +359,7 @@ impl FromIterator<(String, Value)> for Returned {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Failure {
     /// What went wrong.
     pub code: FailureCode,
@@ -357,6 +369,7 @@ pub struct Failure {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum FailureCode {
     /// The call's body ran past its timeout.
     CallTimeout,
@@ -366,6 +379,7 @@ pub enum FailureCode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct LeaseReply {
     /// The lease's number, which the session's other functions take.
     pub lease: u64,
@@ -376,6 +390,7 @@ pub struct LeaseReply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Each time is in whole seconds, rounded down.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct LeaseRemaining {
     /// How many more of the session's leases may be open now.
     pub instances: u32,
@@ -392,6 +407,7 @@ pub struct LeaseRemaining {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// It goes to the lease's holder alone, since it carries the ends of its commands' output.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct LeaseStatusReply {
     /// The lease's number.
     pub lease: u64,
@@ -404,8 +420,7 @@ pub struct LeaseStatusReply {
     pub busy_seconds: u64,
     /// The rest of the time it has been charged for, likewise.
     pub idle_seconds: u64,
-    /// Why its runner failed, as the run and its provider said it, of at most [`REASON_BYTES`]
-    /// bytes; `null` unless it has.
+    /// Why its runner failed, as the run and its provider said it; `null` unless it has.
     pub failure: Option<String>,
     /// The last command or transfer it ran; `null` until it has run one.
     pub last: Option<Last>,
@@ -415,6 +430,7 @@ pub struct LeaseStatusReply {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum Last {
     /// A program that it ran.
     Command(CommandStatus),
@@ -424,6 +440,7 @@ pub enum Last {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum LeaseState {
     /// Its runner is starting.
     Starting,
@@ -446,13 +463,13 @@ pub enum LeaseState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct CommandStatus {
     /// Its number among the lease's commands and transfers, from 0.
     pub command: u64,
     /// How it ended; `null` while it runs, and for one that ran when its lease ended.
     pub end: Option<CommandEnd>,
-    /// The end of what it wrote to its standard output, at most [`OUTPUT_TAIL_BYTES`] bytes as
-    /// JSON writes it; empty until it has ended.
+    /// The end of what it wrote to its standard output; empty until it has ended.
     pub stdout: String,
     /// The same of its standard error.
     pub stderr: String,
@@ -460,6 +477,7 @@ pub struct CommandStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct TransferStatus {
     /// Its number among the lease's commands and transfers, from 0.
     pub transfer: u64,
@@ -469,6 +487,7 @@ pub struct TransferStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum TransferEnd {
     /// The whole tree arrived at its destination.
     Moved {
@@ -477,14 +496,14 @@ pub enum TransferEnd {
         /// How many bytes of files arrived.
         bytes: u64,
     },
-    /// It failed, or was cut short by its lease's end, for this reason, of at most
-    /// [`REASON_BYTES`] bytes in a status: what of the tree arrived before then stays at its
-    /// destination.
+    /// It failed, or was cut short by its lease's end, for this reason: what of the tree
+    /// arrived before then stays at its destination.
     Failed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum CommandEnd {
     /// It exited, or a signal killed it.
     Exited(ExitStatus),
@@ -505,6 +524,7 @@ pub struct RunnerOutput {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct StatusJson {
     /// The job's number.
     job: u64,
@@ -526,6 +546,7 @@ struct StatusJson {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 enum StateName {
     /// Accepted; its body hasn't started.
     Queued,

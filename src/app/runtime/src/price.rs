@@ -6,11 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::Tokens;
 
-pub const MAX_USD_PER_MTOK: f64 = 1e6;
+const MAX_USD_PER_MTOK: f64 = 1e6;
 
-/// Each kind's price, in US dollars a million tokens, at most [`MAX_USD_PER_MTOK`].
+/// Each kind's price, in US dollars a million tokens.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(try_from = "Stated")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct TokenPrices {
     input: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -22,6 +23,7 @@ pub struct TokenPrices {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct Stated {
     /// The input that the upstream neither read from its cache nor wrote to it.
     input: f64,
@@ -50,7 +52,7 @@ impl TryFrom<Stated> for TokenPrices {
             } else {
                 Err(format!(
                     "`{kind}` is {usd}, not a price in US dollars a million tokens: give one from \
-                     0 to 1000000, such as 1.25"
+                     0 to {MAX_USD_PER_MTOK}, such as 1.25"
                 ))
             }
         };
