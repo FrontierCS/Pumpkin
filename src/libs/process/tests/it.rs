@@ -3,12 +3,8 @@
     reason = "a test helper fails the test that calls it"
 )]
 
-use std::env;
-use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead as _, BufReader};
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
@@ -16,7 +12,7 @@ use std::process::{Child, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use expect_test::{Expect, expect};
-use process::{Bound, Echo, Environment, Failure, Run, Stream};
+use process::{Bound, Environment, Failure, Run};
 use rustix::process::{Pid, Signal, WaitOptions};
 use stdx::Deadline;
 
@@ -30,14 +26,14 @@ const LONG_BOUND: Bound = Bound::Within(Duration::from_mins(1));
 
 #[derive(Clone, Copy)]
 enum Caller<'a> {
-    /// Silent, within this long of the stand-in's start, or twice that, and so on, until the
-    /// stand-in has started its process by then, with its standard error sent as said.
-    Waits(Duration, Stream),
-    /// Silent, by a deadline this long from now, or twice that, and so on, until the stand-in
-    /// had started by then.
+    /// Within this long of the stand-in's start, or twice that, and so on, until the stand-in has
+    /// started its process by then.
+    Waits(Duration),
+    /// By a deadline this long from now, or twice that, and so on, until the stand-in had started
+    /// by then.
     Until(Duration),
-    /// Echoed, by a deadline that has passed, in a directory that doesn't exist, where the
-    /// stand-in can't start.
+    /// By a deadline that has passed, in a directory that doesn't exist, where the stand-in can't
+    /// start.
     Late,
     Runs(Run<'a>),
 }
@@ -51,22 +47,21 @@ fn scratch() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-/// Runs `script` with `sh`, from `caller`, in a directory of its own, and checks how it ended,
-/// what this process printed meanwhile, and how each process whose ID it wrote, a line each, to
-/// `pids` there ended, against `expect`. A script writes an ID once it has started that process,
-/// so a test that waits for the ID never rests on how slowly this machine starts `sh`. A script
-/// whose run kills its group, and that keeps running after it starts a process, runs its last
-/// command with `exec`: a shell killed while it waits for a child can reap that process before
-/// this one does. A process still running once the run has ended is ended by SIGTERM.
+/// Runs `script` with `sh`, from `caller`, in a directory of its own, and checks how it ended, and
+/// how each process whose ID it wrote, a line each, to `pids` there ended, against `expect`. A
+/// script writes an ID once it has started that process, so a test that waits for the ID never
+/// rests on how slowly this machine starts `sh`. A script whose run kills its group, and that keeps
+/// running after it starts a process, runs its last command with `exec`: a shell killed while it
+/// waits for a child can reap that process before this one does. A process still running once the
+/// run has ended is ended by SIGTERM.
 fn check(script: &str, caller: Caller<'_>, expect: &Expect) {
     // Adopted, a process the script left can be waited for.
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
     let dir = scratch();
     let pids = || fs::read_to_string(dir.path().join("pids")).unwrap_or_default();
-    let printing = Printing::start();
     let ended = match caller {
-        Caller::Waits(mut limit, stderr) => loop {
-            let how = Run::new(Bound::Within(limit), Echo::Silent).stderr(stderr);
+        Caller::Waits(mut limit) => loop {
+            let how = Run::new(Bound::Within(limit));
             match run(script, dir.path(), how) {
                 // Killed before it wrote what it started, so this run says nothing of what the
                 // kill reaches. A process it had started by then was killed with it.
@@ -78,25 +73,22 @@ fn check(script: &str, caller: Caller<'_>, expect: &Expect) {
             }
         },
         Caller::Until(mut limit) => loop {
-            let how = Run::new(Bound::By(Deadline::after(limit)), Echo::Silent);
+            let how = Run::new(Bound::By(Deadline::after(limit)));
             match run(script, dir.path(), how) {
                 Err(Failure::Unended { started: false, .. }) => limit = limit.saturating_mul(2),
                 ran => break ended(&ran),
             }
         },
         Caller::Late => {
-            let how = Run::new(Bound::By(Deadline::after(Duration::ZERO)), Echo::Line);
+            let how = Run::new(Bound::By(Deadline::after(Duration::ZERO)));
             ended(&run(script, &dir.path().join("absent"), how))
         }
         Caller::Runs(how) => ended(&run(script, dir.path(), how)),
     };
-    let printed = printing.stop();
     let started: Vec<String> = (pids().lines())
         .map(|pid| reaped(pid.parse().unwrap()))
         .collect();
-    expect.assert_eq(&format!(
-        "{ended}\n{printed}the processes it started: {started:?}"
-    ));
+    expect.assert_eq(&format!("{ended}\nthe processes it started: {started:?}"));
 }
 
 fn run(script: &str, dir: &Path, how: Run<'_>) -> Result<Output, Failure> {
@@ -122,47 +114,6 @@ fn written(output: &Output) -> String {
     )
 }
 
-/// This process's standard output and error, sent to files of their own until [`Printing::stop`].
-struct Printing {
-    dir: tempfile::TempDir,
-    stdout: OwnedFd,
-    stderr: OwnedFd,
-}
-
-impl Printing {
-    fn start() -> Self {
-        let dir = scratch();
-        let stdout = saved(rustix::stdio::stdout());
-        let stderr = saved(rustix::stdio::stderr());
-        rustix::stdio::dup2_stdout(File::create(dir.path().join("stdout")).unwrap()).unwrap();
-        rustix::stdio::dup2_stderr(File::create(dir.path().join("stderr")).unwrap()).unwrap();
-        Self {
-            dir,
-            stdout,
-            stderr,
-        }
-    }
-
-    /// Gives this process's standard output and error back, and shows what each took meanwhile.
-    fn stop(self) -> String {
-        rustix::stdio::dup2_stdout(&self.stdout).unwrap();
-        rustix::stdio::dup2_stderr(&self.stderr).unwrap();
-        let shown = ["stdout", "stderr"].map(|stream| {
-            let printed = fs::read_to_string(self.dir.path().join(stream)).unwrap();
-            if printed.is_empty() {
-                return String::new();
-            }
-            format!("this process's {stream}: {printed:?}\n")
-        });
-        shown.concat()
-    }
-}
-
-/// A copy of `fd` that no child gets.
-fn saved(fd: impl AsFd) -> OwnedFd {
-    rustix::io::fcntl_dupfd_cloexec(fd, 0).unwrap()
-}
-
 /// How process `pid`, which [`check`] made this process's child, ended, once it has, as SIGTERM
 /// ends it if it still runs.
 fn reaped(pid: i32) -> String {
@@ -179,7 +130,7 @@ fn reaped(pid: i32) -> String {
 fn captures() {
     check(
         "head --bytes=200000 /dev/zero; head --bytes=300000 /dev/zero >&2",
-        Caller::Runs(Run::new(LONG_BOUND, Echo::Silent)),
+        Caller::Runs(Run::new(LONG_BOUND)),
         &expect![[r#"
             exited with exit status: 0, with 200000 bytes of standard output and 300000 of standard error
             the processes it started: []"#]],
@@ -187,94 +138,10 @@ fn captures() {
 }
 
 #[test]
-fn a_completion_starts_work_while_another_child_waits() {
-    let dir = scratch();
-    let shell = |script: &str| {
-        let mut command = process::command("sh", Environment::Only(&["PATH"]));
-        command.args(["-c", script]).current_dir(dir.path());
-        command
-    };
-    // Both write more than a pipe holds. The first can finish only after the successor runs.
-    let mut first = shell(
-        "head --bytes=200000 /dev/zero; touch first; while test ! -e successor; do sleep 0.01; done; cat",
-    );
-    let mut second = shell(
-        "head --bytes=300000 /dev/zero >&2; while test ! -e first; do sleep 0.01; done; exit 7",
-    );
-    let mut absent = process::command("pumpkin-absent", Environment::Only(&[]));
-    let how = Run::new(LONG_BOUND, Echo::Silent);
-    let brief =
-        Run::new(Bound::Within(Duration::from_millis(10)), Echo::Silent).stderr(Stream::Inherited);
-    let mut runs = process::Runs::default();
-    runs.start("first", &mut first, how.input(b"hello"));
-    runs.start("absent", &mut absent, how);
-    runs.start("hanging", &mut shell("exec sleep 60"), brief);
-    runs.start("second", &mut second, how);
-
-    let mut ends = Vec::new();
-    while let Some((tag, result)) = runs.next() {
-        ends.push(tag);
-        match tag {
-            "first" => {
-                let output = result.unwrap();
-                assert_eq!(output.stdout.len(), 200_005);
-                assert!(output.stdout.ends_with(b"hello"));
-            }
-            "absent" => assert!(matches!(result, Err(Failure::Unstarted { .. }))),
-            "hanging" => assert!(matches!(
-                result,
-                Err(Failure::Unended { started: true, .. })
-            )),
-            "second" => {
-                assert!(matches!(result, Err(Failure::Exited { output, .. })
-                    if output.status.code() == Some(7) && output.stderr.len() == 300_000));
-                runs.start("successor", &mut shell("touch successor"), how);
-            }
-            "successor" => assert!(result.is_ok()),
-            _ => panic!("unexpected completion {tag}"),
-        }
-    }
-    ends.sort_unstable();
-    assert_eq!(ends, ["absent", "first", "hanging", "second", "successor"]);
-}
-
-#[test]
-fn the_set_reaps_children_on_completion_and_drop() {
-    let dir = scratch();
-    let mut waiting = process::command("sh", Environment::Only(&["PATH"]));
-    waiting
-        .current_dir(dir.path())
-        .args(["-c", "echo $$ > pid; exec sleep 60"]);
-    let mut ready = process::command("sh", Environment::Only(&["PATH"]));
-    ready
-        .current_dir(dir.path())
-        .args(["-c", "while test ! -s pid; do sleep 0.01; done; echo $$"]);
-    let mut runs = process::Runs::default();
-    let how = Run::new(LONG_BOUND, Echo::Silent);
-    runs.start("waiting", &mut waiting, how);
-    runs.start("ready", &mut ready, how);
-    let (tag, output) = runs.next().unwrap();
-    assert_eq!(tag, "ready");
-    let completed = process::printed(output.unwrap()).unwrap();
-    assert_reaped(&completed);
-    drop(runs);
-    let waiting = fs::read_to_string(dir.path().join("pid")).unwrap();
-    assert_reaped(&waiting);
-}
-
-fn assert_reaped(pid: &str) {
-    let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
-    assert!(matches!(
-        rustix::process::waitpid(Some(pid), WaitOptions::NOHANG),
-        Err(rustix::io::Errno::CHILD)
-    ));
-}
-
-#[test]
 fn leaves() {
     check(
         "sleep 60 & echo $! >>pids",
-        Caller::Waits(LIMIT, Stream::Captured),
+        Caller::Waits(LIMIT),
         &expect![[r#"
             killed at its bound
             the processes it started: ["signal: 9 (SIGKILL)"]"#]],
@@ -286,29 +153,16 @@ fn leaves() {
 fn leaves_closed() {
     check(
         "sleep 60 >/dev/null 2>&1 & echo $! >>pids",
-        Caller::Runs(Run::new(LONG_BOUND, Echo::Silent)),
+        Caller::Runs(Run::new(LONG_BOUND)),
         &expect![[r#"
             exited with exit status: 0, with 0 bytes of standard output and 0 of standard error
             the processes it started: ["signal: 9 (SIGKILL)"]"#]],
     );
 }
 
-// In this process's group, the command alone is killed at the bound. Its sleep is short, as a
-// run killed before it wrote its ID leaves one that no one ends.
-#[test]
-fn hangs_inherited() {
-    check(
-        "sleep 3 & echo $! >>pids; wait",
-        Caller::Waits(LIMIT, Stream::Inherited),
-        &expect![[r#"
-            killed at its bound
-            the processes it started: ["signal: 15 (SIGTERM)"]"#]],
-    );
-}
-
 #[test]
 fn unended() {
-    let how = Run::new(Bound::Within(Duration::from_millis(1)), Echo::Silent);
+    let how = Run::new(Bound::Within(Duration::from_millis(1)));
     check(
         "exec sleep 60",
         Caller::Runs(how),
@@ -333,7 +187,7 @@ fn unended_by() {
 #[test]
 fn unended_fed() {
     let input = vec![b'x'; 1 << 20];
-    let how = Run::new(Bound::Within(Duration::from_millis(500)), Echo::Silent).input(&input);
+    let how = Run::new(Bound::Within(Duration::from_millis(500))).input(&input);
     check(
         "exec 3<&0; sleep 60 <&3 >/dev/null 2>&1 3<&- & exit 0",
         Caller::Runs(how),
@@ -356,7 +210,7 @@ fn late() {
 
 #[test]
 fn zero_bound() {
-    let how = Run::new(Bound::Within(Duration::ZERO), Echo::Line);
+    let how = Run::new(Bound::Within(Duration::ZERO));
     check(
         "echo $$ >>pids",
         Caller::Runs(how),
@@ -370,7 +224,7 @@ fn zero_bound() {
 fn at_cap() {
     check(
         "head --bytes=134217728 /dev/zero",
-        Caller::Runs(Run::new(LONG_BOUND, Echo::Silent)),
+        Caller::Runs(Run::new(LONG_BOUND)),
         &expect![[r#"
             exited with exit status: 0, with 134217728 bytes of standard output and 0 of standard error
             the processes it started: []"#]],
@@ -383,7 +237,7 @@ fn at_cap() {
 fn capped() {
     check(
         "sleep 60 & echo $! >>pids; exec head --bytes=134217729 /dev/zero",
-        Caller::Runs(Run::new(LONG_BOUND, Echo::Silent)),
+        Caller::Runs(Run::new(LONG_BOUND)),
         &expect![[r#"
             running `sh` failed: its standard output passed the 128 MiB that a run captures, so it was killed: expected less
             the processes it started: ["signal: 9 (SIGKILL)"]"#]],
@@ -395,7 +249,7 @@ fn capped() {
 #[test]
 fn fed() {
     let input = vec![b'x'; 300_000];
-    let how = Run::new(LONG_BOUND, Echo::Silent).input(&input);
+    let how = Run::new(LONG_BOUND).input(&input);
     check(
         "cat",
         Caller::Runs(how),
@@ -409,7 +263,7 @@ fn fed() {
 #[test]
 fn fed_unread() {
     let input = vec![b'x'; 300_000];
-    let how = Run::new(LONG_BOUND, Echo::Silent).input(&input);
+    let how = Run::new(LONG_BOUND).input(&input);
     check(
         "exit 4",
         Caller::Runs(how),
@@ -422,45 +276,13 @@ fn fed_unread() {
 
 #[test]
 fn exited() {
-    let how = Run::new(LONG_BOUND, Echo::Silent).named("the script");
+    let how = Run::new(LONG_BOUND).named("the script");
     check(
         "echo some words; printf '  it broke.\\n\\n' >&2; exit 3",
         Caller::Runs(how),
         &expect![[r#"
             `the script` failed with exit status: 3: it broke: fix what it reports
             exited with exit status: 3, with 11 bytes of standard output and 13 of standard error
-            the processes it started: []"#]],
-    );
-}
-
-#[test]
-fn echoed_inherited() {
-    let how = Run::new(LONG_BOUND, Echo::Line)
-        .stdout(Stream::Inherited)
-        .stderr(Stream::Inherited);
-    check(
-        "echo out; echo err >&2; exit 1",
-        Caller::Runs(how),
-        &expect![[r#"
-            `sh` failed with exit status: 1: fix what it printed above
-            exited with exit status: 1, with 0 bytes of standard output and 0 of standard error
-            this process's stdout: "out\n"
-            this process's stderr: "$ sh -c 'echo out; echo err >&2; exit 1'\nerr\n"
-            the processes it started: []"#]],
-    );
-}
-
-#[test]
-fn discarded() {
-    let how = Run::new(LONG_BOUND, Echo::Silent)
-        .stdout(Stream::Discarded)
-        .stderr(Stream::Discarded);
-    check(
-        "echo out; echo err >&2; exit 1",
-        Caller::Runs(how),
-        &expect![[r#"
-            `sh` failed with exit status: 1, its standard error discarded: expected it to exit with 0
-            exited with exit status: 1, with 0 bytes of standard output and 0 of standard error
             the processes it started: []"#]],
     );
 }
@@ -484,35 +306,8 @@ fn group(how: Run<'_>) -> (String, Vec<u8>) {
 
 #[test]
 fn own_group() {
-    let how = Run::new(LONG_BOUND, Echo::Silent);
+    let how = Run::new(LONG_BOUND);
     expect!["the group that it leads"].assert_eq(&group(how).0);
-}
-
-#[test]
-fn callers_group() {
-    let how = Run::new(LONG_BOUND, Echo::Silent).stderr(Stream::Inherited);
-    expect!["this process's group"].assert_eq(&group(how).0);
-}
-
-#[test]
-fn foreground_captured() {
-    let how = Run::new(LONG_BOUND, Echo::Silent)
-        .foreground()
-        .input(b"diagnostic");
-    let (group, stderr) = group(how);
-    expect!["this process's group"].assert_eq(&group);
-    assert_eq!(stderr, b"diagnostic");
-}
-
-#[test]
-fn cargo_environment() {
-    // Cargo sets them for the test it runs.
-    assert!(env::var_os("CARGO_PKG_NAME").is_some() && env::var_os("PATH").is_some());
-    let mut command = process::command("sh", Environment::Cargo);
-    let script = "echo ${CARGO_PKG_NAME-unset} ${CARGO_MANIFEST_DIR-unset} ${PATH+set}";
-    command.args(["-c", script]);
-    let ran = process::run(&mut command, Run::new(LONG_BOUND, Echo::Silent));
-    expect!["unset unset set"].assert_eq(&process::printed(ran.unwrap()).unwrap());
 }
 
 // Its last 4096 bytes start within a character of two bytes, and it ends with a period.
@@ -522,7 +317,7 @@ fn reported() {
     input.extend(b"x.\n");
     let mut command = process::command("sh", Environment::Only(&["PATH"]));
     command.args(["-c", "cat >&2; exit 1"]);
-    let how = Run::new(LONG_BOUND, Echo::Silent).input(&input);
+    let how = Run::new(LONG_BOUND).input(&input);
     let failure = process::run(&mut command, how).unwrap_err();
     let reported = failure.reported();
     let chars: Vec<char> = reported.chars().collect();
@@ -540,7 +335,7 @@ fn unstarted() {
     let dir = scratch();
     let only = Environment::Only(&["PATH"]);
     let run = |command: &mut std::process::Command| {
-        let failure = process::run(command, Run::new(LONG_BOUND, Echo::Silent));
+        let failure = process::run(command, Run::new(LONG_BOUND));
         failure.unwrap_err().to_string()
     };
     let in_dir = |dir: &Path| {
@@ -580,35 +375,6 @@ fn unstarted() {
         `true` didn't start: Not a directory (os error 20): expected its working directory `$DIR/script` to be a directory
         `sh` didn't start: Argument list too long (os error 7): fix what the error says
         `pumpkin-absent` didn't start: No such file or directory (os error 2): install `pumpkin-absent` on `PATH`"#]]
-    .assert_eq(&shown);
-}
-
-#[test]
-fn shown() {
-    let mut command = process::command("git", Environment::Only(&[]));
-    let words: [&OsStr; 9] = [
-        "-C".as_ref(),
-        "a/b-c.d".as_ref(),
-        "".as_ref(),
-        "two words".as_ref(),
-        "it's".as_ref(),
-        "$HOME".as_ref(),
-        "key=value,x@y:z%+".as_ref(),
-        "ü".as_ref(),
-        OsStr::from_bytes(b"\xff"),
-    ];
-    command.args(words).env("SECRET", "kept");
-    let programs = ["a=b", "if", "done", "time"].map(|program| {
-        let mut command = process::command(program, Environment::Only(&[]));
-        process::shown(command.args(["if", "x=y"]))
-    });
-    let shown = format!("{}\n{}", process::shown(&command), programs.join("\n"));
-    expect![[r#"
-        git -C a/b-c.d '' 'two words' 'it'"'"'s' '$HOME' key=value,x@y:z%+ 'ü' '�'
-        'a=b' if x=y
-        'if' if x=y
-        'done' if x=y
-        'time' if x=y"#]]
     .assert_eq(&shown);
 }
 

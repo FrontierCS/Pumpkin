@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use aws::ParameterArn;
 use host::{ADMIN, ReleasePin, Source, searchable, settings};
-use process::{Bound, Echo, Environment, Run};
+use process::{Bound, Environment, Run};
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
@@ -228,11 +228,8 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
     ])
     .arg(&tarball)
     .arg(&url);
-    process::run(
-        &mut curl,
-        Run::new(Bound::Within(DOWNLOAD_TIMEOUT), Echo::Silent),
-    )
-    .map_err(|failure| failure.to_string())?;
+    process::run(&mut curl, Run::new(Bound::Within(DOWNLOAD_TIMEOUT)))
+        .map_err(|failure| failure.to_string())?;
     let (actual, _) = controller_protocol::manifest::file_sha256(&tarball)?;
     if actual != *pin.sha256() {
         return Err(format!(
@@ -248,11 +245,8 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
         .arg(&tarball)
         .arg("--directory")
         .arg(&unpacked);
-    process::run(
-        &mut tar,
-        Run::new(Bound::Within(EXTRACT_TIMEOUT), Echo::Silent),
-    )
-    .map_err(|failure| failure.to_string())?;
+    process::run(&mut tar, Run::new(Bound::Within(EXTRACT_TIMEOUT)))
+        .map_err(|failure| failure.to_string())?;
     fs::set_permissions(&unpacked, fs::Permissions::from_mode(0o755))
         .context(unpacked.display())?;
     verify_unpacked(&unpacked, pin)?;
@@ -292,11 +286,8 @@ fn verify_unpacked(unpacked: &Path, pin: &ReleasePin) -> Result<(), String> {
     }
     let mut check = process::command(&admin, Environment::Only(&["PATH"]));
     check.arg("--version");
-    process::run(
-        &mut check,
-        Run::new(Bound::Within(VERSION_TIMEOUT), Echo::Silent),
-    )
-    .map_err(|failure| format!("release {} failed `--version`: {failure}", pin.tag()))?;
+    process::run(&mut check, Run::new(Bound::Within(VERSION_TIMEOUT)))
+        .map_err(|failure| format!("release {} failed `--version`: {failure}", pin.tag()))?;
     Ok(())
 }
 
@@ -306,11 +297,8 @@ fn handoff_install(release_dir: &Path, args: &[OsString]) -> Result<(), String> 
         .join(install::File::PumpkinAdmin.name());
     let mut install = process::command(&admin, Environment::Only(&["PATH"]));
     install.args(args);
-    let output = process::run(
-        &mut install,
-        Run::new(Bound::Within(INSTALL_TIMEOUT), Echo::Silent),
-    )
-    .map_err(|failure| failure.to_string())?;
+    let output = process::run(&mut install, Run::new(Bound::Within(INSTALL_TIMEOUT)))
+        .map_err(|failure| failure.to_string())?;
     for line in String::from_utf8_lossy(&output.stderr).lines() {
         let line = line.trim_prefix("pumpkin: ");
         if !line.is_empty() {

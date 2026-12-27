@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use process::{Bound, Echo, Environment, Failure, Run};
+use process::{Bound, Environment, Failure, Run};
 use serde::Deserialize;
 
 use super::{CredentialHelper, Login, RegistryAddress};
@@ -37,8 +37,8 @@ pub fn get(helper: &CredentialHelper, address: &RegistryAddress) -> Result<Login
     let mut command = process::command(&program, Environment::Inherited);
     command.arg("get");
     // Docker's credential helper client sends the server URL without a trailing newline.
-    let run = Run::new(Bound::Within(HELPER_TIMEOUT), Echo::Silent)
-        .input(docker_credential_key(address).as_bytes());
+    let run =
+        Run::new(Bound::Within(HELPER_TIMEOUT)).input(docker_credential_key(address).as_bytes());
     let output = process::run(&mut command, run).map_err(|failure| match failure {
         Failure::Unstarted { name, error, .. } => Failure::Unstarted {
             name,

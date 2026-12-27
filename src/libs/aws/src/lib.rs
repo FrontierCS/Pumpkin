@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 pub use problem::Problem;
-use process::{Echo, Environment, Failure, Run};
+use process::{Environment, Failure, Run};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use stdx::Deadline;
@@ -419,7 +419,7 @@ fn bounded(bound: Bound) -> Run<'static> {
         Bound::Call => process::Bound::Within(CALL_TIMEOUT),
         Bound::By(by) => process::Bound::By(by),
     };
-    Run::new(bound, Echo::Silent)
+    Run::new(bound)
 }
 
 // Diagnostics identify the call without including user-supplied arguments.

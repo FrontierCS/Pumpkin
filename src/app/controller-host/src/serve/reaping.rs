@@ -9,7 +9,7 @@ use controller_link::cancel;
 use controller_link::stream::refuse;
 use controller_protocol::link::{CancelAnswer, CancelRequest, ReapHead, ReapRequest};
 use members::Member;
-use process::{Bound, Echo, Environment, Run};
+use process::{Bound, Environment, Run};
 use provider::RunTag;
 use reap::Scope;
 use runtime::{Record, Writer};
@@ -108,7 +108,7 @@ fn stop(id: &RunTag, held: &Path) -> Result<(), String> {
         ]),
     );
     ctl.arg("--user").arg("stop").arg(&unit);
-    let how = Run::new(Bound::Within(Duration::from_mins(10)), Echo::Silent);
+    let how = Run::new(Bound::Within(Duration::from_mins(10)));
     if let Err(failure) = process::run(&mut ctl, how) {
         return if super::exists(held)? {
             Err(failure.to_string())

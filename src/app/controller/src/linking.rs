@@ -6,7 +6,7 @@ use controller_link::retry::{self, AGAIN, Attempt};
 use controller_link::stream::Unanswered;
 use controller_protocol::link::{self, Request};
 use controller_protocol::manifest;
-use process::{Bound, Echo, Failure, Run};
+use process::{Bound, Failure, Run};
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use stdx::terminal::Text;
@@ -283,7 +283,7 @@ fn install(reached: &Reached, build: &Build, at: &Located) -> Result<(), Unlinke
     let bytes = fs::read(pumpkin).context(pumpkin.display())?;
     let mut ssh = Reached::ssh_command();
     reached.remote(&mut ssh, at, &installing(&build.digest));
-    let how = Run::new(Bound::Within(SHORT_TIMEOUT), Echo::Silent).input(&bytes);
+    let how = Run::new(Bound::Within(SHORT_TIMEOUT)).input(&bytes);
     match process::run(&mut ssh, how) {
         Ok(_) => Ok(()),
         Err(Failure::Exited { output, .. })

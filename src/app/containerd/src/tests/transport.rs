@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use process::{Bound, Echo, Environment, Run};
+use process::{Bound, Environment, Run};
 use prost::Message as _;
 use schema::ir::AbsolutePath;
 use stdx::Deadline;
@@ -1397,10 +1397,7 @@ fn pull_image_two_socket_poll_with_auth_and_errors() {
     ])
     .env("PATH", joined_path)
     .env("PUMPKIN_TEST_PULL_DIR", dir.path());
-    let output = process::run(
-        &mut cmd,
-        Run::new(Bound::Within(Duration::from_secs(30)), Echo::Silent),
-    );
+    let output = process::run(&mut cmd, Run::new(Bound::Within(Duration::from_secs(30))));
     assert!(output.is_ok(), "subprocess failed: {output:?}");
 }
 

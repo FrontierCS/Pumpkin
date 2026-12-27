@@ -4,7 +4,7 @@ use std::time::Duration;
 use std::{fmt, fs};
 
 use embedded::Embedded;
-use process::{Bound, Echo, Failure, Run};
+use process::{Bound, Failure, Run};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use stdx::{Context as _, Deadline};
@@ -275,7 +275,7 @@ struct Call {
 
 impl Call {
     fn run<T: DeserializeOwned>(mut self, by: Deadline, expected: &str) -> Result<T, String> {
-        let how = Run::new(Bound::By(by), Echo::Silent).input(self.input.as_bytes());
+        let how = Run::new(Bound::By(by)).input(self.input.as_bytes());
         answer(self.name, process::run(&mut self.uv, how), expected)
     }
 }

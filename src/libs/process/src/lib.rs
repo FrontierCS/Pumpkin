@@ -16,9 +16,9 @@ mod run;
 mod watch;
 
 pub use children::{kill_group, spawn, spawn_group, terminate_groups, try_wait_any};
-pub use command::{Environment, command, shown};
+pub use command::{Environment, command};
 pub use failure::Failure;
-pub use run::{Bound, Echo, Run, Runs, Stream, printed, run};
+pub use run::{Bound, Run, printed, run};
 
 const FIRST_PAUSE: Duration = Duration::from_millis(1);
 

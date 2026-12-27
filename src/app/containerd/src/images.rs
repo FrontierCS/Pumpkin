@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use process::{Bound, Echo, Environment, Failure, Run};
+use process::{Bound, Environment, Failure, Run};
 use prost::Message as _;
 use rustix::event::{self, PollFd, PollFlags};
 use rustix::io::Errno;
@@ -689,8 +689,7 @@ fn invoke_credential_helper(
     let program = format!("docker-credential-{helper}");
     let mut command = process::command(&program, Environment::Inherited);
     command.arg("get");
-    let run =
-        Run::new(Bound::By(deadline), Echo::Silent).input(docker_credential_key(host).as_bytes());
+    let run = Run::new(Bound::By(deadline)).input(docker_credential_key(host).as_bytes());
     let output = process::run(&mut command, run).map_err(|failure| match failure {
         Failure::Exited { ref output, .. }
             if output.stderr.is_empty() && !output.stdout.is_empty() =>

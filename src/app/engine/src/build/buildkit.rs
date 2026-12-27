@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use process::{Bound, Echo, Environment, Run};
+use process::{Bound, Environment, Run};
 use recipe::Given;
 use schema::ir::{Image, Sha256Digest};
 use schema::sandbox::RelativePath;
@@ -140,7 +140,7 @@ impl BuildKit {
         ]);
         let output = process::run(
             &mut command,
-            Run::new(Bound::Within(CALL_TIMEOUT), Echo::Silent).named("buildctl debug workers"),
+            Run::new(Bound::Within(CALL_TIMEOUT)).named("buildctl debug workers"),
         )
         .map_err(|error| {
             format!(
@@ -330,7 +330,7 @@ impl BuildKit {
         let mut command = self.build_command(scratch, &launch)?;
         match process::run(
             &mut command,
-            Run::new(Bound::Within(PUSH_TIMEOUT), Echo::Silent).named("buildctl build"),
+            Run::new(Bound::Within(PUSH_TIMEOUT)).named("buildctl build"),
         ) {
             Ok(_) => {
                 let bytes = fs::read(&metadata).context(metadata.display())?;

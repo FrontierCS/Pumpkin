@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::{env, fmt, fs, io};
 
-use super::{Bound, Stream};
+use super::Bound;
 
 // Programs often put the cause last, after a long traceback.
 const REPORTED_BYTES: usize = 4096;
@@ -34,13 +34,8 @@ pub enum Failure {
         bound: Bound,
         started: bool,
     },
-    /// It exited with a status other than 0, or a signal ended it: `output` holds what it wrote to
-    /// each stream that was captured, and `stderr` says where its standard error went.
-    Exited {
-        name: String,
-        output: Output,
-        stderr: Stream,
-    },
+    /// It exited with a status other than 0, or a signal ended it, after it wrote `output`.
+    Exited { name: String, output: Output },
 }
 
 pub fn unstarted(command: &Command, name: String, error: io::Error) -> Failure {
@@ -53,15 +48,10 @@ pub fn unstarted(command: &Command, name: String, error: io::Error) -> Failure {
 }
 
 impl Failure {
-    /// The tail of captured stderr, trimmed for inclusion in a diagnostic.
-    /// Empty unless the command exited unsuccessfully with stderr captured.
+    /// The tail of what it wrote to its standard error, trimmed for inclusion in a diagnostic.
+    /// Empty unless the command exited unsuccessfully.
     pub fn reported(&self) -> Cow<'_, str> {
-        let Self::Exited {
-            output,
-            stderr: Stream::Captured,
-            ..
-        } = self
-        else {
+        let Self::Exited { output, .. } = self else {
             return Cow::Borrowed("");
         };
         let tail = &output.stderr[output.stderr.len().saturating_sub(REPORTED_BYTES)..];
@@ -99,32 +89,18 @@ impl Failure {
                 let (wrong, expected) = unended(name, *bound, *started);
                 (wrong, Some(expected))
             }
-            Self::Exited {
-                name,
-                output,
-                stderr,
-            } => {
+            Self::Exited { name, output } => {
                 let status = output.status;
-                let (wrong, expected) = match stderr {
-                    Stream::Captured => match self.reported() {
-                        reported if reported.is_empty() => (
-                            format!(
-                                "`{name}` failed with {status} and wrote nothing to standard error"
-                            ),
-                            "expected it to exit with 0",
+                let (wrong, expected) = match self.reported() {
+                    reported if reported.is_empty() => (
+                        format!(
+                            "`{name}` failed with {status} and wrote nothing to standard error"
                         ),
-                        reported => (
-                            format!("`{name}` failed with {status}: {reported}"),
-                            "fix what it reports",
-                        ),
-                    },
-                    Stream::Inherited => (
-                        format!("`{name}` failed with {status}"),
-                        "fix what it printed above",
-                    ),
-                    Stream::Discarded => (
-                        format!("`{name}` failed with {status}, its standard error discarded"),
                         "expected it to exit with 0",
+                    ),
+                    reported => (
+                        format!("`{name}` failed with {status}: {reported}"),
+                        "fix what it reports",
                     ),
                 };
                 (wrong, Some(expected))

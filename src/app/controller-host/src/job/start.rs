@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use controller_protocol::link::{self, JobStart, Secrets, StartAnswer};
 use jobs::JOBS;
 use members::Member;
-use process::{Bound, Echo, Environment, Failure, Run};
+use process::{Bound, Environment, Failure, Run};
 use retention::KEPT_DAYS;
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
@@ -168,7 +168,7 @@ fn launch(
             "run",
         ])
         .args(start.words);
-    let how = Run::new(Bound::Within(START_TIMEOUT), Echo::Silent);
+    let how = Run::new(Bound::Within(START_TIMEOUT));
     let (problem, exited) = match &process::run(&mut unit, how) {
         Ok(_) => return Ok(StartAnswer::Started { unrecorded: None }),
         Err(failure @ (Failure::Unstarted { .. } | Failure::Unended { started: false, .. })) => {
@@ -197,7 +197,7 @@ fn after_launch(
     let absent = exited && {
         let mut show = process::command("systemctl", SYSTEMD);
         show.args(["--user", "show", "--property=LoadState", "--value", name]);
-        let how = Run::new(Bound::Within(Duration::from_secs(10)), Echo::Silent);
+        let how = Run::new(Bound::Within(Duration::from_secs(10)));
         let state = process::run(&mut show, how);
         state.is_ok_and(|state| state.stdout == b"not-found\n")
     };

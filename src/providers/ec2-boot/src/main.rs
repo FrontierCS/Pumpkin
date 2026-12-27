@@ -27,7 +27,7 @@ use ec2_boot::{
     ATTESTATION_DIR, CONSOLE_PREFIX, CONTAINERD_NAMESPACE, Identity, Start, USER_DATA_FILE,
     start_in,
 };
-use process::{Bound, Echo, Environment, Run, command, printed};
+use process::{Bound, Environment, Run, command, printed};
 use schema::ir::{AbsolutePath, Argv};
 use schema::sandbox::{SANDBOXCTL_PATH, SANDBOXD_ATTESTATION, SANDBOXD_PATH};
 use stdx::{Context as _, Deadline};
@@ -350,7 +350,7 @@ fn setup_network(by: Deadline) -> Result<(), String> {
     ];
     for args in ip_cmds {
         let mut cmd = command("ip", Environment::Inherited);
-        stdout(cmd.args(*args), silently(by).named("ip"))?;
+        stdout(cmd.args(*args), Run::new(Bound::By(by)).named("ip"))?;
     }
     let forward = Path::new("/proc/sys/net/ipv4/ip_forward");
     fs::write(forward, b"1\n").context(format_args!("enabling {} failed", forward.display()))?;
@@ -380,7 +380,11 @@ fn power_off_at(at_unix_seconds: u64, by: Deadline) -> Result<(), String> {
         &micros,
     ];
     let mut busctl = command("busctl", Environment::Inherited);
-    stdout(busctl.args(call), silently(by).named("busctl call")).map(drop)
+    stdout(
+        busctl.args(call),
+        Run::new(Bound::By(by)).named("busctl call"),
+    )
+    .map(drop)
 }
 
 fn lock_down(gateway: SocketAddrV4, by: Deadline) -> Result<(), String> {
@@ -411,7 +415,7 @@ table ip pumpkin_nat {{
 "
     );
     let mut nft = command("nft", Environment::Inherited);
-    let loaded = silently(by).input(rules.as_bytes());
+    let loaded = Run::new(Bound::By(by)).input(rules.as_bytes());
     stdout(nft.args(["--file", "-"]), loaded).map(drop)
 }
 
@@ -427,7 +431,7 @@ fn identity(by: Deadline) -> Result<Identity, String> {
             &max_time,
         ];
         curl.args(options).args(args);
-        let output = process::run(&mut curl, silently(by).named("curl"));
+        let output = process::run(&mut curl, Run::new(Bound::By(by)).named("curl"));
         let output = output.map_err(|failure| failure.to_string())?;
         String::from_utf8(output.stdout)
             .map_err(|error| format!("`curl` printed what isn't UTF-8: {}", error.utf8_error()))
@@ -501,10 +505,6 @@ fn tail_log(path: &Path, max_lines: usize) -> Result<String, String> {
 
 fn stdout(command: &mut Command, how: Run<'_>) -> Result<String, String> {
     printed(process::run(command, how).map_err(|failure| failure.to_string())?)
-}
-
-fn silently(by: Deadline) -> Run<'static> {
-    Run::new(Bound::By(by), Echo::Silent)
 }
 
 fn say(text: impl fmt::Display) {
