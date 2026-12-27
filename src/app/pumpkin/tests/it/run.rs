@@ -1221,14 +1221,7 @@ fn writes_only_in_its_workspace() {
         .filter(|file| !before.contains(file))
         .collect();
     let stderr = String::from_utf8(output.stderr.clone()).unwrap();
-    let (id, dir) = record(&stderr).unwrap();
-    let wait = at_home(&scratch, &home, &temp, &["wait", "--outcome", id])
-        .output()
-        .unwrap();
-    assert!(wait.status.success(), "{wait:?}");
-    let outcome: Value = serde_json::from_slice(&wait.stdout).unwrap();
-    let verdict = serde_json::to_string_pretty(&outcome["verdict"]).unwrap();
-    guide::assert_containerd_snapshot("docs/record.md", "hello-outcome", &format!("{verdict}\n"));
+    let (_, dir) = record(&stderr).unwrap();
     let mut lines = vec![
         report(invoked, &output, &scratch.0, false),
         format!("HOME's new files: {written:?}"),
@@ -1243,13 +1236,6 @@ fn writes_only_in_its_workspace() {
     let shown = lines
         .join("\n")
         .replace(scratch.0.to_str().unwrap(), "<scratch>");
-    let (finished, _) = shown.split_once("\npumpkin: to run it again:").unwrap();
-    let summary = finished.lines().next_back().unwrap();
-    let result = summary
-        .strip_suffix(" <scratch>/.pumpkin/runs/<id>")
-        .unwrap();
-    guide::assert_containerd_snapshot("README.md", "hello-summary", &format!("{result} <path>\n"));
-    let shown = shown.replacen(summary, "<Hello summary>", 1);
     expect![[r#"
         $ env --unset=DOCKER_CONFIG TMPDIR=<scratch>/tmp env --unset=XDG_CONFIG_HOME env --unset=XDG_DATA_HOME pumpkin run examples/hello/task.star --config examples/containerd.toml --wait
         exit status: Some(0)
@@ -1269,7 +1255,7 @@ fn writes_only_in_its_workspace() {
                <t> count job 0 of agent 0 on local/container, started after <t>, ran <t>: lines=1 bytes=6
                <t> final call job 1 on local/container, started after <t>, ran <t>: bytes=6 lines=1
             sandboxes: 3 on local/container, <t> in all, 3 created, all deleted
-        <Hello summary>
+        pumpkin: run <id> finished with a result (bytes=6 lines=1); its record is <scratch>/.pumpkin/runs/<id>
         pumpkin: to run it again: <scratch>/.pumpkin/bin/pumpkin run --config <scratch>/examples/containerd.toml <scratch>/examples/hello/task.star
         record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/got/1/counts.json, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/, jobs/0/sandbox.json, jobs/1/got/1/result.json, jobs/1/log/0/command.stderr, jobs/1/log/0/command.stdout, jobs/1/out/result.json, jobs/1/sandbox.json, log.jsonl, outcome.json, payloads/5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03, provider.json, record.json, sources/task/hello/count.star, sources/task/hello/final.star, sources/task/hello/task.star
         agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}

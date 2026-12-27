@@ -92,8 +92,6 @@ address = "lab.example.org:2222"
 
 A key's path joins the names of the tables that hold it with `.`, and `[]` stands for each entry of a list. A required key is required in its table.
 
-<!-- snapshot: configuration-keys -->
-
 <!-- prettier-ignore -->
 | Key | Required | Meaning |
 | --- | --- | --- |
@@ -173,5 +171,3 @@ A key's path joins the names of the tables that hold it with `.`, and `[]` stand
 | `controllers.<name>.aws.modal.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`, at most 1000000: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
 | `controllers.<name>.ssh` |  | Or: One elsewhere, which the client never starts. |
 | `controllers.<name>.ssh.address` | yes | The address of its sshd. A host, by its name or its IP address, and a port: `host:port`. |
-
-<!-- endsnapshot -->

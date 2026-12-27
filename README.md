@@ -25,14 +25,9 @@ mkdir pumpkin-hello && cd pumpkin-hello && sh -eu -c '
 
 With the bundled [local configuration](docs/examples/containerd.toml), you can check Hello without starting any containers:
 
-<!-- snapshot: hello-check -->
-
-<!-- prettier-ignore -->
 ```sh
 ./pumpkin check "$(./pumpkin examples --path hello)" --config "$(./pumpkin examples --path containerd.toml)"
 ```
-
-<!-- endsnapshot -->
 
 To run it, start local containerd and [BuildKit](docs/providers.md) with its containerd worker in the `pumpkin` namespace. Put `buildctl` on `PATH`. If your daemons use other sockets, copy the configuration beside the launcher, edit the copy and pass its path to `--config`.
 
@@ -40,16 +35,7 @@ To run it, start local containerd and [BuildKit](docs/providers.md) with its con
 ./pumpkin run "$(./pumpkin examples --path hello)" --config "$(./pumpkin examples --path containerd.toml)" --wait
 ```
 
-The run's summary includes this line, where the ID and record path vary:
-
-<!-- snapshot: hello-summary -->
-
-<!-- prettier-ignore -->
-```text
-pumpkin: run <id> finished with a result (bytes=6 lines=1); its record is <path>
-```
-
-<!-- endsnapshot -->
+The run's summary gives its result and the path of its record.
 
 To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, pin a release in a directory of your choice, as [Installing](docs/running.md#installing) says.
 
@@ -57,21 +43,6 @@ To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prin
 
 Use `./pumpkin docs` and `./pumpkin examples` to list the guides and examples in your release. Try `./pumpkin docs workflows#roles` to read a section or `./pumpkin examples hello` to read the task.
 
-<!-- snapshot: guides -->
-
-<!-- prettier-ignore -->
-| Guide | Description |
-| --- | --- |
-| [configuration](docs/configuration.md) | Configure providers, controllers and model upstreams in `pumpkin.toml`. |
-| [controller](docs/controller.md) | Install a controller, manage member access and check the deployment. |
-| [glossary](docs/glossary.md) | Look up the terms used in Pumpkin's commands and guides. |
-| [language](docs/language.md) | Write and format tasks in Pumpkin's subset of Starlark. |
-| [models](docs/models.md) | Choose models, set budgets and configure upstreams and prices. |
-| [providers](docs/providers.md) | Compare sandbox features, isolation and lifetimes, and submit work to a controller. |
-| [record](docs/record.md) | Inspect a run's files, outcome, model exchanges and costs. |
-| [running](docs/running.md) | Install Pumpkin, check a task, start a run and follow or stop it. |
-| [workflows](docs/workflows.md) | Define roles, grants, deadlines and the final call that returns a result. |
-
-<!-- endsnapshot -->
+The guides cover [installing Pumpkin and running tasks](docs/running.md), [writing a workflow](docs/workflows.md) in [the workflow language](docs/language.md), [models, budgets and prices](docs/models.md), [the machine's configuration](docs/configuration.md), [providers](docs/providers.md), [a team's controller](docs/controller.md) and [a run's record](docs/record.md). The [glossary](docs/glossary.md) defines Pumpkin's terms.
 
 [Examples](docs/examples/README.md) include complete tasks you can adapt.

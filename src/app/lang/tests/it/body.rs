@@ -13,7 +13,7 @@ use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES};
 use schema::workflow::body::Target;
 use serde_json::{Value, json};
 
-use crate::{Case, Sources, assert_snapshot, files, on_stack};
+use crate::{Case, Sources, files, on_stack};
 
 /// What the host's `get` gives, of the one file it has.
 const RESULT: (&str, &str) = (
@@ -948,11 +948,9 @@ def verify(target, payload):
                 the value, a `Target`, is made at lib/verify.star:1:5
                 it is `handle` of what `verify` returns, as JSON"#]],
     );
-    let diagnostic = shown(
-        Bounds::WORKFLOW,
+    check(
         "train_call",
         BodyKind::Job,
-        json!({}),
         json!({}),
         r#"
 #- //lib/verify.star
@@ -962,11 +960,12 @@ def _verified(target: Target):
 def train_call(target, payload):
     _verified(payload)
 "#,
-    );
-    assert_snapshot(
-        "docs/language.md",
-        "type-diagnostic",
-        &format!("{diagnostic}\n"),
+        &expect![[r#"
+            lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target`
+                5 |     _verified(payload)
+                  |     ^^^^^^^^^^^^^^^^^^
+                the argument, the payload, is made at lib/verify.star:4:5
+                in `train_call()`, called at lib/verify.star:4:5"#]],
     );
     check(
         "train_call",

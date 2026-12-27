@@ -13,9 +13,9 @@
 //! boot run there before it, and the container never reaches the metadata:
 //! <https://github.com/spiffe/spire/blob/a676d95d6e6992ce73715f01c17525e60b50b5e8/doc/plugin_server_nodeattestor_aws_iid.md#L86-L91>.
 //!
-//! The key is the one in AWS's certificate for the region ([`IDENTITY_CERTIFICATES`], which
-//! `cargo xtask aws-certificates` writes from AWS's page), whose dates go unchecked, as SPIRE
-//! checks none of its certificate's and AWS's own steps take the key alone out of it:
+//! The key is the one in AWS's certificate for the region ([`IDENTITY_CERTIFICATES`]), whose dates
+//! go unchecked, as SPIRE checks none of its certificate's and AWS's own steps take the key alone
+//! out of it:
 //! <https://github.com/spiffe/spire/blob/a676d95d6e6992ce73715f01c17525e60b50b5e8/pkg/server/plugin/nodeattestor/awsiid/awsca.go#L10-L42>,
 //! <https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/verify-iid.html>.
 
@@ -64,8 +64,8 @@ impl Documents {
         let Some(certificate) = certificate else {
             return Err(format!(
                 "the provider holds no AWS certificate for region `{region}`, whose key signs \
-                 the identity documents of its instances: `cargo xtask aws-certificates` adds \
-                 it to `IDENTITY_CERTIFICATES`, from \
+                 the identity documents of its instances: add to \
+                 `IDENTITY_CERTIFICATES` the certificate in the `RSA` tab of \
                  https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/regions-certs.html"
             ));
         };

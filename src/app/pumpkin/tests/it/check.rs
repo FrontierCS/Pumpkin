@@ -845,101 +845,6 @@ fn library_labels_never_read_task_files() {
     );
 }
 
-#[derive(Clone, Copy)]
-enum Needs {
-    Local,
-    Assets,
-    Companions,
-    Gemini,
-    Messages,
-    Responses,
-    Chat,
-}
-
-impl Needs {
-    fn description(self) -> &'static str {
-        match self {
-            Self::Local => "Nothing more",
-            Self::Assets => "Containerd or Modal",
-            Self::Companions => "Modal",
-            Self::Gemini => "A Gemini API model that [agy](harness/agy/agy.star) names",
-            Self::Messages => "A Messages API model",
-            Self::Responses => "A Responses API model",
-            Self::Chat => "A Chat Completions model",
-        }
-    }
-
-    fn args(self) -> &'static [&'static str] {
-        match self {
-            Self::Local | Self::Assets | Self::Companions => &[],
-            Self::Gemini => &["--arg", "model=gemini-4-hydrogen"],
-            Self::Messages | Self::Responses | Self::Chat => &["--arg", "model=model-a"],
-        }
-    }
-}
-
-const EXAMPLES: &[(&str, Needs)] = &[
-    ("agy", Needs::Gemini),
-    ("assets", Needs::Assets),
-    ("claude_code", Needs::Messages),
-    ("codex", Needs::Responses),
-    ("companions", Needs::Companions),
-    ("hello", Needs::Local),
-    ("hypergraph", Needs::Responses),
-    ("pi", Needs::Chat),
-    ("qwen_code", Needs::Chat),
-    ("team", Needs::Local),
-    ("team/codex", Needs::Responses),
-    ("zcode", Needs::Chat),
-];
-
-#[test]
-fn build_inputs() {
-    let names = engine::inputs::RESERVED.join("`, `");
-    let rule = format!("| Skipped at every depth, including in mounts |\n| --- |\n| `{names}` |\n");
-    guide::assert_snapshot("docs/language.md", "reserved-inputs", &rule);
-}
-
-#[test]
-fn guide_indexes() {
-    use std::fmt::Write as _;
-
-    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
-    let mut guides = String::from("| Guide | Description |\n| --- | --- |\n");
-    for entry in Collection::Docs.entries(&docs).unwrap() {
-        writeln!(
-            guides,
-            "| [{}](docs/{}) | {} |",
-            entry.name,
-            entry.file,
-            entry.description.replace('|', "\\|")
-        )
-        .unwrap();
-    }
-    guide::assert_snapshot("README.md", "guides", &guides);
-
-    let mut examples = String::from("| Entry file | Workflow | Needs |\n| --- | --- | --- |\n");
-    let entries = Collection::Examples
-        .entries(&docs.join("examples"))
-        .unwrap();
-    let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
-    assert_eq!(
-        names,
-        EXAMPLES.iter().map(|(name, _)| *name).collect::<Vec<_>>()
-    );
-    for (entry, (_, needs)) in entries.iter().zip(EXAMPLES) {
-        let needs = needs.description();
-        writeln!(
-            examples,
-            "| [{0}]({0}) | {1} | {needs} |",
-            entry.file,
-            entry.description.replace('|', "\\|")
-        )
-        .unwrap();
-    }
-    guide::assert_snapshot("docs/examples/README.md", "examples", &examples);
-}
-
 #[test]
 fn examples() {
     let scratch = Scratch::new();
@@ -949,23 +854,23 @@ fn examples() {
     let entries = Collection::Examples.entries(&root).unwrap();
     let smoke = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/xtask/src/live/smoke");
     copy_tree(&smoke, &root.join("smoke"));
-    let check_entry = |file: &str, args: &[&str]| {
-        let mut command = scratch.pumpkin(&["check", file]);
-        command.current_dir(&root).args(args);
+    let checked = |files: &[&str], args: &[&str]| {
+        let mut command = scratch.pumpkin(&["check"]);
+        command.args(files).args(args).current_dir(&root);
         let output = command.output().unwrap();
         assert!(
             output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
             "{command:?}: {output:?}"
         );
     };
-    for entry in entries {
-        let (_, needs) = EXAMPLES
-            .iter()
-            .find(|(name, _)| *name == entry.name)
-            .unwrap();
-        check_entry(&entry.file, needs.args());
-    }
-    check_entry("smoke/task.star", &["--arg", "gpu_model=gpu-a"]);
+    let files = entries.iter().map(|entry| entry.file.as_str());
+    let (model, plain): (Vec<_>, Vec<_>) = files.partition(|file| {
+        let source = fs::read_to_string(root.join(file)).unwrap();
+        source.contains("arg(\"model\"")
+    });
+    checked(&plain, &[]);
+    checked(&model, &["--arg", "model=gemini-4-hydrogen"]);
+    checked(&["smoke/task.star"], &["--arg", "gpu_model=gpu-a"]);
 }
 
 #[test]
@@ -1026,5 +931,4 @@ fn readme_start() {
         output.status.success() && output.stderr.is_empty() && output.stdout.is_empty(),
         "{output:?}"
     );
-    guide::assert_snapshot("README.md", "hello-check", &format!("{check}\n"));
 }

@@ -33,15 +33,10 @@ The build verifies `PUMPKIN_RELEASE`'s SHA-256. The container runs `pumpkin-inst
 
 Members add the controller to `~/.config/pumpkin/pumpkin.toml` and run commands from a task repository pinning this or a compatible later release:
 
-<!-- include: deploy/containerd/client.toml -->
-
-<!-- prettier-ignore -->
 ```toml
 [controllers.lab.ssh]
 address = "lab.example.org:2222"
 ```
-
-<!-- endinclude -->
 
 ## Members
 
@@ -74,19 +69,7 @@ The settings carry an `envelope` version, `M.m`. The [example settings](settings
 
 ## Volumes and backups
 
-The container (`pumpkin-controller-1`) runs systemd with its own inner containerd and BuildKit daemons. Compose pins the project name to `pumpkin`, so these volumes persist across upgrades from any checkout's `deploy/containerd`:
-
-<!-- include: deploy/containerd/compose.yaml#controller-volumes -->
-
-<!-- prettier-ignore -->
-```yaml
-- containerd:/var/lib/containerd
-- buildkit:/var/lib/buildkit
-- home:/home
-- host-key:/etc/ssh/keys
-```
-
-<!-- endinclude -->
+The container (`pumpkin-controller-1`) runs systemd with its own inner containerd and BuildKit daemons. Compose pins the project name to `pumpkin`, so the volumes that `compose.yaml` names persist across upgrades from any checkout's `deploy/containerd`.
 
 Back up `pumpkin_home` (run records) and `pumpkin_host-key` (pinned SSH host key) after draining and running `nerdctl compose stop`.
 

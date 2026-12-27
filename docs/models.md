@@ -14,19 +14,9 @@ Keep harness adapters and their version pins with your tasks. Copy the adapters 
 
 List the route's entries under the role's `egress.model`. The [Codex harness](examples/harness/codex/codex.star) lets its agent use the model that the workflow selects, through the Responses API.
 
-<!-- include: docs/examples/harness/codex/codex.star#model-route -->
-
-<!-- prettier-ignore -->
 ```python
-"egress": {"model": [{
-    "api": "responses",
-    "models": [model],
-    "request_headers": _REQUEST_HEADERS,
-    "response_headers": _RESPONSE_HEADERS,
-}]},
+"egress": {"model": [{"api": "responses", "models": [model]}]},
 ```
-
-<!-- endinclude -->
 
 Choose an `api` from its [values](workflows.md#keys).
 

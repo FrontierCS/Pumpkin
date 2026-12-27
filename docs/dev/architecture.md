@@ -20,72 +20,13 @@ A run takes five steps.
 
 ## Code map
 
-Each crate lives under `src/`, in the directory of its kind: `src/libs/` holds the libraries that any crate can use, `src/providers/` the places where sandboxes run, `src/hosts/` the hosts that a controller runs on, `src/app/` the rest of Pumpkin, and `src/tools/` the contributors' tools. A crate's `description` in its manifest is the one statement of its purpose. The test `tidy_repository::manifests::code_map` makes these tables from the manifests and from the lists that the repository lint checks dependencies against, and `cargo xtask update snapshots --package xtask code_map` rewrites them.
+Each crate lives under `src/`, in the directory of its kind: `src/libs/` holds the libraries that any crate can use, `src/providers/` the places where sandboxes run, `src/hosts/` the hosts that a controller runs on, `src/app/` the rest of Pumpkin, and `src/tools/` the contributors' tools. This command lists each crate with its purpose:
 
-<!-- snapshot: crates -->
+```sh
+rg --no-heading '^description' --glob Cargo.toml src
+```
 
-<!-- prettier-ignore -->
-| Crate | Directory | Purpose |
-| --- | --- | --- |
-| `aws` | `src/libs/aws` | Runs AWS's command line for the calls that Pumpkin declares. |
-| `http-client` | `src/libs/http-client` | Makes HTTP/1.1 requests on a connection that its caller owns. |
-| `markdown` | `src/libs/markdown` | Finds links and sections in Pumpkin's Markdown guides. |
-| `process` | `src/libs/process` | Runs commands with explicit environments, deadlines and process groups. |
-| `recipe` | `src/libs/recipe` | Checks that a Dockerfile's instructions name only pinned images and sources. |
-| `stdx` | `src/libs/stdx` | Extends the standard library for every Pumpkin crate. |
-| `tls` | `src/libs/tls` | Carries sessions and other connections over TLS. |
-| `containerd-provider` | `src/providers/containerd-provider` | Runs sandboxes as containers on local containerd. |
-| `ec2` | `src/providers/ec2` | Runs each sandbox on an EC2 instance of its own. |
-| `ec2-boot` | `src/providers/ec2-boot` | Boots an EC2 sandbox's instance and runs its container. |
-| `modal` | `src/providers/modal` | Runs sandboxes in a Modal workspace. |
-| `aws-host` | `src/hosts/aws` | Holds the AWS calls and policies of a controller that `deploy/aws` makes. |
-| `containerd-host` | `src/hosts/containerd` | Holds the settings and address of a controller in the privileged container that `deploy/containerd` makes. |
-| `carrier` | `src/app/carrier` | Carries a session between the gateway and a sandbox's `sandboxd`. |
-| `config` | `src/app/config` | Reads a machine's configuration, `pumpkin.toml`. |
-| `containerd` | `src/app/containerd` | Drives containerd over gRPC to run confined containers. |
-| `controller` | `src/app/controller` | Runs a client's commands on its controller. |
-| `controller-host` | `src/app/controller-host` | Serves a controller's clients and runs their jobs. |
-| `controller-link` | `src/app/controller-link` | Frames the streams of a controller's answers, which its client retries. |
-| `controller-protocol` | `src/app/controller-protocol` | Defines what a client and its controller send each other. |
-| `decision` | `src/app/decision` | Decides a run's next actions from what has happened. |
-| `embedded` | `src/app/embedded` | Embeds the files that `pumpkin` runs and extracts them on first use. |
-| `engine` | `src/app/engine` | Builds and publishes sandbox images with BuildKit and prunes old ones from containerd. |
-| `gateway` | `src/app/gateway` | Serves the host's end of the sessions that sandboxes open. |
-| `host` | `src/app/host` | Holds what a controller's host shares with each kind of host. |
-| `install` | `src/app/install` | Lays out the files of a Pumpkin install. |
-| `jobs` | `src/app/jobs` | Lays out where a controller keeps its jobs. |
-| `lang` | `src/app/lang` | Evaluates Pumpkin's subset of Starlark to a workflow. |
-| `members` | `src/app/members` | Parses a team's members and the keys that `sshd` admits. |
-| `placement` | `src/app/placement` | Places each workflow role in a sandbox class. |
-| `progress` | `src/app/progress` | Says what a run is doing or did. |
-| `provider` | `src/app/provider` | Defines the interface that every sandbox provider implements. |
-| `pumpkin` | `src/app/pumpkin` | Runs workflows as the `pumpkin` command. |
-| `reap` | `src/app/reap` | Stops runs and removes what they left on their providers. |
-| `retention` | `src/app/retention` | Decides what a controller's prune removes. |
-| `route` | `src/app/route` | Admits an agent's model requests and forwards them upstream. |
-| `runtime` | `src/app/runtime` | Drives a run and writes its record. |
-| `sandboxd` | `src/app/sandboxd` | Supervises the commands in each sandbox. |
-| `schema` | `src/app/schema` | Defines the JSON that Pumpkin's parts exchange and record. |
-| `task` | `src/app/task` | Evaluates a task and builds its images. |
-| `view` | `src/app/view` | Serves runs' records to a browser. |
-| `voice` | `src/app/voice` | Speaks to the person at the terminal. |
-| `workspace` | `src/app/workspace` | Locates `pumpkin`'s files on this machine. |
-| `guide` | `src/tools/guide` | Keeps the guides' marked blocks in step with their sources. |
-| `test-support` | `src/tools/test-support` | Holds the test code that several crates share. |
-| `xtask` | `src/tools/xtask` | Runs contributor commands as `cargo xtask`. |
-
-<!-- endsnapshot -->
-
-<!-- snapshot: dependency-rules -->
-
-<!-- prettier-ignore -->
-| Crates under | Depend on | May be used by | So that |
-| --- | --- | --- | --- |
-| `src/libs/` | only each other, but in their tests | any crate | any crate of the workspace can use them |
-| `src/providers/` | any crate | `config`, `controller-host`, `pumpkin`, `reap` and `xtask` in its tests, their provider's other crates (`ec2` and `ec2-boot`) and the hosts that deploy them (`aws-host` deploys `ec2` and `modal`, `containerd-host` deploys `containerd-provider`) | the rest of the workspace knows providers only through `provider::Provider` |
-| `src/hosts/` | any crate | `controller`, `controller-host`, `pumpkin` and `xtask` in its tests | each host's code stays in its own crate |
-
-<!-- endsnapshot -->
+A crate under `src/libs/` depends on no crate of the workspace outside that directory, except in its tests, so any crate can use it. The rest of the workspace knows a provider only through `provider::Provider`, so only the crates that choose among the providers or deploy them depend on a provider's crate. Each kind of host stays in a crate of its own.
 
 ## Cross-cutting concerns
 

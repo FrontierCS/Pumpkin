@@ -126,7 +126,11 @@ fn provider_capabilities() {
             row(name, &offers);
         }
     }
-    guide::assert_snapshot("docs/providers.md", "provider-capabilities", &table);
+    let guide = include_str!("../../../../../../docs/providers.md");
+    assert!(
+        guide.contains(&table),
+        "docs/providers.md lacks this table:\n{table}"
+    );
 }
 
 #[test]

@@ -56,29 +56,6 @@ After the README's [Hello run](../README.md#start), replace `<run-id>` with the 
 ./pumpkin wait --runs .pumpkin/runs --outcome '<run-id>' | jq '.verdict'
 ```
 
-<!-- snapshot: hello-outcome -->
-
-<!-- prettier-ignore -->
-```json
-{
-  "kind": "returned",
-  "result": {
-    "values": [
-      {
-        "name": "bytes",
-        "value": 6
-      },
-      {
-        "name": "lines",
-        "value": 1
-      }
-    ]
-  }
-}
-```
-
-<!-- endsnapshot -->
-
 `pumpkin ls`, the `pumpkin wait` summary, and the page shorten long results and failure reasons. The log keeps each call's return value or failure reason in full.
 
 `usage` lists sandbox counts and lifetimes by provider and class, and model request and token counts. A work target's sandbox counts once across all its calls. If cleanup deletes a sandbox whose role is unknown, `usage.unplaced_sandbox` marks the cost as partial. That sandbox counts toward no class's count, time, or price.

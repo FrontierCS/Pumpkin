@@ -88,8 +88,6 @@ Agents, and commands in a `per_call` target that holds sessions, can make [ops](
 
 `sandboxctl` prints each reply as JSON on one line, and its `kind` names it.
 
-<!-- snapshot: op-replies -->
-
 <!-- prettier-ignore -->
 | Key | Present | Meaning |
 | --- | --- | --- |
@@ -211,11 +209,7 @@ Agents, and commands in a `per_call` target that holds sessions, can make [ops](
 | `message` | yes | The reason. |
 | `busy` |  | True if the caller can retry this uncharged call once the current call ends. |
 
-<!-- endsnapshot -->
-
 ## Keys
-
-<!-- snapshot: workflow-keys -->
 
 <!-- prettier-ignore -->
 | Key | Required | Meaning |
@@ -338,5 +332,3 @@ Agents, and commands in a `per_call` target that holds sessions, can make [ops](
 | `final.keywords` |  | The keyword arguments that the call passes the body, by the keyword-only parameter each names; absent, none. |
 | `final.payload_max_bytes` | yes | The most bytes of each agent's output, at most 64 MiB, since each arrives in an op. |
 | `final.timeout_seconds` | yes | The call's timeout, counted from its target's start. |
-
-<!-- endsnapshot -->
