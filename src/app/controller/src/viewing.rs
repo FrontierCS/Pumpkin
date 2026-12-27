@@ -2,6 +2,7 @@ use std::io;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
 use aws::Cli;
+use aws::ec2::State;
 use aws_host::client::{self, answers, unanswered};
 use config::{Find, Interface};
 use controller_protocol::link::ViewRequest;
@@ -122,11 +123,16 @@ impl Viewing {
             }
         };
         let (cli, interface) = connected(cli, reached).map_err(Unviewed::Failed)?;
-        let (state, address) =
-            client::state(cli, name, instance, interface).map_err(Unviewed::Failed)?;
-        let down = match (state.as_str(), address) {
-            ("running", None) => client::unaddressed(name, instance, interface),
-            ("running", Some(address)) => {
+        let state = client::state(cli, instance, interface).map_err(Unviewed::Failed)?;
+        let Some((state, address)) = state else {
+            return Err(Unviewed::Down(format!(
+                "controller `{name}`, {instance}, is no longer there: stop this view and start it \
+                 again, which finds the controller anew"
+            )));
+        };
+        let down = match (state, address) {
+            (State::Running, None) => client::unaddressed(name, instance, interface),
+            (State::Running, Some(address)) => {
                 if address != *found {
                     *found = address;
                     *linked = None;
@@ -140,17 +146,15 @@ impl Viewing {
                     ),
                 }
             }
-            ("stopped", _) => return Err(Unviewed::Stopped),
-            ("pending", _) => format!("controller `{name}` is starting"),
-            ("stopping", _) => {
+            (State::Stopped, _) => return Err(Unviewed::Stopped),
+            (State::Pending, _) => format!("controller `{name}` is starting"),
+            (State::Stopping, _) => {
                 format!("controller `{name}` is stopping: start it once it has stopped")
             }
-            (state, _) => {
-                return Err(Unviewed::Failed(format!(
-                    "controller `{name}`, {instance}, is {state}: stop this view and start it \
-                     again, which finds the controller anew"
-                )));
-            }
+            (State::ShuttingDown | State::Terminated, _) => format!(
+                "controller `{name}`, {instance}, is {state}: stop this view and start it again, \
+                 which finds the controller anew"
+            ),
         };
         Err(Unviewed::Down(down))
     }

@@ -13,6 +13,7 @@ use stdx::Deadline;
 
 use crate::iam::Allow;
 
+pub mod ec2;
 pub mod iam;
 pub mod imds;
 mod problem;

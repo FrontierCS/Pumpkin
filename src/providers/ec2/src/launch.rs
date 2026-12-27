@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::{fmt, process, thread};
 
 use aws::Bound;
+use aws::ec2::{InstanceState, State};
 use ec2_boot::{Start, boot_lines};
 use jiff::Timestamp;
 use provider::{
@@ -559,23 +560,6 @@ impl ListedInstance {
 struct Tag {
     key: String,
     value: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct InstanceState {
-    name: State,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum State {
-    Pending,
-    Running,
-    ShuttingDown,
-    Terminated,
-    Stopping,
-    Stopped,
 }
 
 #[derive(Deserialize)]

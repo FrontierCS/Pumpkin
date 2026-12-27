@@ -283,7 +283,7 @@ fn tagged(cli: &Cli, region: &Region, name: &Name) -> Result<Instance, Problem> 
     let instances: Vec<Instance> = controller_instances::instances(cli, &CHECK.instances, &filter)
         .map_err(|error| Problem::unread(&resource, "looking for its instance", error))?;
     let mut live: Vec<Instance> = (instances.into_iter())
-        .filter(|instance| controller_instances::live(&instance.state.name))
+        .filter(|instance| controller_instances::live(instance.state.name))
         .collect();
     let tag = controller_instances::tag(name.as_str());
     let region = region.as_str();

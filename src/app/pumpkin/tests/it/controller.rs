@@ -3397,6 +3397,20 @@ fn view_asks_ec2_once_no_link_opens() {
     scratch.write_executable(&format!("home/.pumpkin/{hex}/bin/pumpkin"), b"#!/bin/sh\n");
     let window = format!("/api/runs/{ended}/log?at=0");
     let mut steps = vec![got(&served, &window, &["end"])];
+    let terminated = json!([{ "Instances": [{
+        "InstanceId": INSTANCE,
+        "State": { "Name": "terminated" },
+        "LaunchTime": "2026-11-08T12:00:00Z",
+    }] }]);
+    for reservations in [terminated, json!([])] {
+        let script = format!(
+            "#!/bin/sh\necho '{}'\n",
+            json!({ "Reservations": reservations })
+        );
+        scratch.write_executable("bin/aws", script.as_bytes());
+        steps.push(got(&served, &window, &["end"]));
+    }
+    scratch.write_executable("bin/aws", b"#!/bin/sh\nexit 1\n");
     fs::rename(&aside, &exe).unwrap();
     steps.push(got(&served, &window, &["end"]));
     drop(driver);
@@ -3411,6 +3425,12 @@ fn view_asks_ec2_once_no_link_opens() {
             GET /api/runs/<ended>/log?at=0
             HTTP/1.1 502 Bad Gateway
             "controller `alice` didn't answer: ended before its hello; asking EC2 whether it runs failed too: `aws --version` failed with exit status: 1 and wrote nothing to standard error: expected it to exit with 0"
+            GET /api/runs/<ended>/log?at=0
+            HTTP/1.1 503 Service Unavailable
+            "controller `alice`, i-0c00000000000a11c, is terminated: stop this view and start it again, which finds the controller anew"
+            GET /api/runs/<ended>/log?at=0
+            HTTP/1.1 503 Service Unavailable
+            "controller `alice`, i-0c00000000000a11c, is no longer there: stop this view and start it again, which finds the controller anew"
             GET /api/runs/<ended>/log?at=0
             HTTP/1.1 200 OK
             end: <log bytes>"#]],

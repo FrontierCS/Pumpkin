@@ -2,6 +2,7 @@ use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
+use aws::ec2::{InstanceState, State};
 use aws::{Bound, Cli, Region};
 use config::Interface;
 use config::controller::Name;
@@ -30,16 +31,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 struct Instance {
     #[serde(rename = "InstanceId")]
     id: String,
-    state: State,
+    state: InstanceState,
     launch_time: String,
     private_ip_address: Option<IpAddr>,
     public_ip_address: Option<IpAddr>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct State {
-    name: String,
 }
 
 pub struct Found {
@@ -49,7 +44,7 @@ pub struct Found {
 
 pub fn find(region: &Region, name: &Name, interface: Interface) -> Result<Found, String> {
     let cli = Cli::connect(region.clone())?;
-    let live = |instance: &Instance| live(&instance.state.name);
+    let live = |instance: &Instance| live(instance.state.name);
     let found: Vec<Instance> = instances(&cli, &CLIENT.describe, &tagged(name.as_str()))?;
     let mut instances = found.into_iter().filter(live);
     let (Some(instance), None) = (instances.next(), instances.next()) else {
@@ -67,10 +62,14 @@ fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Found
     let by = Deadline::after(START_TIMEOUT);
     let mut started = None;
     loop {
-        let instance = instance(cli, name, id)?;
-        match instance.state.name.as_str() {
-            "running" => return answering(name, instance, interface, started),
-            "stopped" if started.is_none() => {
+        let Some(instance) = instance(cli, id)? else {
+            return Err(format!(
+                "controller `{name}`, {id}, is no longer there: run the command again"
+            ));
+        };
+        match instance.state.name {
+            State::Running => return answering(name, instance, interface, started),
+            State::Stopped if started.is_none() => {
                 say(format_args!(
                     "starting controller `{name}`, {id}, which is stopped"
                 ));
@@ -79,10 +78,10 @@ fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Found
                 continue;
             }
             // On its way to running, or to being stopped, which a start then follows.
-            "pending" | "stopping" | "stopped" => {}
-            state => {
+            State::Pending | State::Stopping | State::Stopped => {}
+            state @ (State::ShuttingDown | State::Terminated) => {
                 return Err(format!(
-                    "controller `{name}`, {id}, is {state}: start it again once it can be"
+                    "controller `{name}`, {id}, is {state}: run the command again"
                 ));
             }
         }
@@ -97,15 +96,14 @@ fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Found
     }
 }
 
+/// The state of instance `id` and its address, or `None` once EC2 has forgotten it.
 pub fn state(
     cli: &Cli,
-    name: &Name,
     id: &str,
     interface: Interface,
-) -> Result<(String, Option<IpAddr>), String> {
-    let instance = instance(cli, name, id)?;
-    let address = instance.address(interface);
-    Ok((instance.state.name, address))
+) -> Result<Option<(State, Option<IpAddr>)>, String> {
+    let instance = instance(cli, id)?;
+    Ok(instance.map(|instance| (instance.state.name, instance.address(interface))))
 }
 
 pub fn start(cli: &Cli, id: &str) -> Result<(), String> {
@@ -122,12 +120,10 @@ impl Instance {
     }
 }
 
-fn instance(cli: &Cli, name: &Name, id: &str) -> Result<Instance, String> {
+fn instance(cli: &Cli, id: &str) -> Result<Option<Instance>, String> {
     let filter = format!("Name=instance-id,Values={id}");
     let found: Vec<Instance> = instances(cli, &CLIENT.describe, &filter)?;
-    found.into_iter().next().ok_or_else(|| {
-        format!("controller `{name}`, {id}, is no longer there: run the command again")
-    })
+    Ok(found.into_iter().next())
 }
 
 fn answering(
