@@ -142,15 +142,11 @@ const CONTROLLER_PROFILE: Placeholder = Placeholder::new("controller_profile_arn
 /// The ARN of the controller's role.
 const CONTROLLER_ROLE: Placeholder = Placeholder::new("controller_role_arn");
 
-pub fn allows(principal: Principal) -> Vec<&'static Allow> {
-    principal_allows(principal)
-}
-
 // A call that its crate declares but lists in no principal's statements compiles all the same.
 // IAM then refuses it with `AccessDenied` once a deployment applies these policies.
-fn principal_allows(principal: Principal) -> Vec<&'static Allow> {
+pub fn allows(principal: Principal) -> Vec<&'static Allow> {
     match principal {
-        Principal::Controller => controller_allows(true, true),
+        Principal::Controller => controller(true, true),
         Principal::Timer => ec2::timer().collect(),
         Principal::Sandbox => ec2::sandbox().collect(),
         Principal::ModalPull => MODAL_PULL.allows().collect(),
@@ -179,10 +175,6 @@ fn principal_allows(principal: Principal) -> Vec<&'static Allow> {
 }
 
 pub fn controller(runs_modal: bool, uses_cache: bool) -> Vec<&'static Allow> {
-    controller_allows(runs_modal, uses_cache)
-}
-
-fn controller_allows(runs_modal: bool, uses_cache: bool) -> Vec<&'static Allow> {
     let Job { settings } = &JOB;
     let Host {
         settings: host_settings,
@@ -200,5 +192,5 @@ fn controller_allows(runs_modal: bool, uses_cache: bool) -> Vec<&'static Allow> 
 }
 
 pub fn policy(principal: Principal) -> String {
-    iam::policy(&principal_allows(principal))
+    iam::policy(&allows(principal))
 }

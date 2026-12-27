@@ -6,8 +6,6 @@ use std::time::{Duration, SystemTime};
 
 use test_support::TestDir;
 
-const OWN: &str = "pumpkin";
-
 #[path = "../../src/release/layout.rs"]
 mod layout;
 
@@ -114,7 +112,7 @@ fn proc_exe_releases_handles_deleted_suffix() {
 }
 
 #[test]
-fn keep_three_pruning_protects_active_and_current_releases() {
+fn pruning_keeps_the_newest_three_and_what_runs_or_is_current() {
     let dir = TestDir::new();
     let releases = dir.path().join("releases");
     fs::create_dir_all(&releases).unwrap();
@@ -143,42 +141,17 @@ fn keep_three_pruning_protects_active_and_current_releases() {
         proc_dir.join("1234/exe"),
     )
     .unwrap();
-    let jobs_dir = dir.path().join("home/jobs");
-    let runtime_jobs = dir.path().join("run/pumpkin");
-    fs::create_dir_all(runtime_jobs.join("20261207-000001-abcd1234")).unwrap();
-    fs::create_dir_all(jobs_dir.join("20261207-000001-abcd1234")).unwrap();
-    symlink(
-        releases.join("v0.3.0/bin/pumpkin"),
-        jobs_dir.join("20261207-000001-abcd1234").join(OWN),
-    )
-    .unwrap();
 
-    let mut protected = BTreeSet::new();
+    let mut protected = layout::proc_exe_releases(&proc_dir, &releases);
     protected.extend(layout::current_release_tag(&current));
-    protected.extend(layout::proc_exe_releases(&proc_dir, &releases));
-    protected.extend(layout::active_job_releases(
-        &jobs_dir,
-        &runtime_jobs,
-        OWN,
-        &releases,
-    ));
-    assert_eq!(
-        protected,
-        BTreeSet::from([
-            "v0.1.0".to_owned(),
-            "v0.2.0".to_owned(),
-            "v0.3.0".to_owned(),
-        ])
-    );
 
-    assert_eq!(layout::KEEP_RELEASES, 3);
-    let (removed, warnings) = layout::prune_releases_in(&releases, &protected, 2);
+    let (removed, warnings) = layout::prune_releases_in(&releases, &protected);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-    assert_eq!(removed, vec!["v0.4.0".to_owned()]);
-    assert!(!releases.join("v0.4.0").exists());
+    assert_eq!(removed, vec!["v0.3.0".to_owned()]);
+    assert!(!releases.join("v0.3.0").exists());
     assert!(!stage_leftover.exists());
     assert!(!removing_leftover.exists());
-    for kept in ["v0.1.0", "v0.2.0", "v0.3.0", "v0.5.0", "v0.6.0"] {
+    for kept in ["v0.1.0", "v0.2.0", "v0.4.0", "v0.5.0", "v0.6.0"] {
         assert!(releases.join(kept).is_dir(), "{kept} should be kept");
     }
 }

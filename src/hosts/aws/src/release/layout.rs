@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use host::valid_tag;
 use stdx::Context as _;
 
-pub const KEEP_RELEASES: usize = 3;
+const KEEP_RELEASES: usize = 3;
 
 pub const STAGE_PREFIX: &str = ".stage.";
 pub const REMOVING_PREFIX: &str = ".removing.";
@@ -137,38 +137,9 @@ pub fn proc_exe_releases(proc_dir: &Path, releases_dir: &Path) -> BTreeSet<Strin
     tags
 }
 
-pub fn active_job_releases(
-    jobs_dir: &Path,
-    runtime_jobs: &Path,
-    own_link: &str,
-    releases_dir: &Path,
-) -> BTreeSet<String> {
-    let mut tags = BTreeSet::new();
-    let Ok(entries) = fs::read_dir(runtime_jobs) else {
-        return tags;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if !name
-            .to_str()
-            .is_some_and(|id| id.starts_with(|c: char| c.is_ascii_digit()))
-        {
-            continue;
-        }
-        let link = jobs_dir.join(&name).join(own_link);
-        if let Ok(target) = fs::read_link(&link)
-            && let Some(tag) = release_tag_in(&target, releases_dir)
-        {
-            tags.insert(tag);
-        }
-    }
-    tags
-}
-
 pub fn prune_releases_in(
     releases_dir: &Path,
     protected: &BTreeSet<String>,
-    keep: usize,
 ) -> (Vec<String>, Vec<String>) {
     let mut warnings = sweep_temp_dirs(releases_dir);
     let entries = match fs::read_dir(releases_dir) {
@@ -200,7 +171,7 @@ pub fn prune_releases_in(
     // Newest first, tie-broken deterministically by tag descending.
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     let mut removed = Vec::new();
-    for (_, name) in candidates.into_iter().skip(keep) {
+    for (_, name) in candidates.into_iter().skip(KEEP_RELEASES) {
         if protected.contains(&name) {
             continue;
         }

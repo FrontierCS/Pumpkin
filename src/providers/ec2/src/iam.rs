@@ -75,7 +75,8 @@ const TEMPLATE_RESOURCE: Condition = Condition::new(
     Values::Are(&[Part::Text("true")]),
 );
 
-// The timer and a delete end only an instance that carries the run's tag.
+// A launch must tag what it makes with its run, as `SANDBOXES` lets the timer and a delete end only
+// an instance with that tag.
 const RUN_TAGGED: Condition = Condition::new(
     Test::Null,
     Key::RequestTag(RUN_TAG),

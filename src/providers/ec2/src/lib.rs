@@ -140,7 +140,6 @@ struct InstanceClass {
     /// Without it, the class states no model.
     cpu_model: Option<CpuModel>,
     /// What an instance costs. With it, `ls` and a run's summary price the class's sandboxes.
-    #[serde(skip_serializing_if = "Option::is_none")]
     usd_per_hour: Option<UsdPerHour>,
     /// How long an instance's start may take, its images' pulls included. A leased runner has as
     /// long again to be frozen and collected once its lease ends.

@@ -182,9 +182,7 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
         return Read::default();
     };
     let envelopes = ENVELOPES;
-    let deployment = settings::deployment(&mut tables.clone(), NAMED, envelopes);
-    let deployment = deployment.map(|(_, deployment)| deployment);
-    let taken = deployment
+    let taken = settings::deployment(&mut tables.clone(), NAMED, envelopes)
         .and_then(|deployment| Ok((deployment, settings::take(&mut tables, NAMED, envelopes)?)));
     let (deployment, Taken { envelope, drain: _ }) = match taken {
         Ok(taken) => taken,

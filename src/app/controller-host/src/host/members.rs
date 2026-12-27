@@ -42,9 +42,7 @@ fn deployment(target: &Target) -> Result<Deployment, String> {
     let tables = settings::tables(&value, &named);
     let tables = tables.map_err(|error| format!("{error}: correct them"));
     let envelopes = target.envelopes();
-    let deployment =
-        tables.and_then(|mut tables| settings::deployment(&mut tables, &named, envelopes));
-    let (_, deployment) = deployment
-        .map_err(|error| format!("{error}; until then, the members' keys stay as last copied"))?;
-    Ok(deployment)
+    tables
+        .and_then(|mut tables| settings::deployment(&mut tables, &named, envelopes))
+        .map_err(|error| format!("{error}; until then, the members' keys stay as last copied"))
 }

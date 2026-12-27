@@ -10,7 +10,6 @@ use std::time::{Duration, SystemTime};
 
 use aws::ParameterArn;
 use host::{ADMIN, ReleasePin, Source, searchable, settings};
-use jobs::OWN;
 use process::{Bound, Echo, Environment, Run};
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
@@ -95,7 +94,7 @@ pub fn release(settings: &ParameterArn, install: &[OsString]) -> Result<Exit, St
     let value = source.read(&HOST.settings)?;
     let named = format!("the controller's settings, {source},");
     let mut tables = settings::tables(&value, &named)?;
-    let (_, deployment) = settings::deployment(&mut tables, &named, ENVELOPES)?;
+    let deployment = settings::deployment(&mut tables, &named, ENVELOPES)?;
     let Some(pin) = deployment.release else {
         return Ok(Exit::Success);
     };
@@ -332,23 +331,12 @@ fn active_protected() -> BTreeSet<String> {
     {
         protected.insert(tag);
     }
-    if let Ok(Some(passwd)) = host::user_passwd() {
-        let jobs_dir = passwd.home.join(jobs::JOBS);
-        let runtime_jobs = jobs::runtime_jobs_for(passwd.uid);
-        protected.extend(layout::active_job_releases(
-            &jobs_dir,
-            &runtime_jobs,
-            OWN,
-            releases_dir,
-        ));
-    }
     protected
 }
 
 fn prune_releases() {
     let protected = active_protected();
-    let (removed, warnings) =
-        layout::prune_releases_in(Path::new(RELEASES_DIR), &protected, layout::KEEP_RELEASES);
+    let (removed, warnings) = layout::prune_releases_in(Path::new(RELEASES_DIR), &protected);
     for warning in warnings {
         say(warning);
     }
