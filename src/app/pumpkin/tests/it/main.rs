@@ -344,6 +344,7 @@ fn with_room(command: &mut Command) -> Output {
             let building = [
                 "pumpkin: building an image in ",
                 "pumpkin: built an image in ",
+                "pumpkin: waiting for another build ",
             ];
             let stderr: String = (stderr.lines())
                 .filter(|line| !building.iter().any(|said| line.starts_with(said)))

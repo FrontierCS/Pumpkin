@@ -309,6 +309,10 @@ impl<'a, M: ExportMode> Builds<'a, M> {
                     self.record_building(index, repository, &stage, started);
                 }
                 Ok(TryStarted::Contended(pending)) => {
+                    say(format_args!(
+                        "waiting for another build of the same inputs before building an image in \
+                         {repository}{stage}"
+                    ));
                     self.waiting.push(WaitingBuild {
                         index,
                         repository: repository.to_owned(),

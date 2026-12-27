@@ -1,6 +1,7 @@
 use std::fs::{self, File, TryLockError};
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use containerd_provider::Reached;
@@ -261,6 +262,48 @@ esac
     (child_pid, grandchild_pid, ca_pem)
 }
 
+/// Starts `pumpkin run` on the task whose build [`setup_fake_buildkit_build`] stands in for.
+fn run_build(scratch: &Scratch, ca_pem: &Path) -> Child {
+    let mut path = vec![scratch.0.join("bin")];
+    if let Some(existing) = std::env::var_os("PATH") {
+        path.extend(std::env::split_paths(&existing));
+    }
+    let args = ["--runs", "runs", "--config", "pumpkin.toml"];
+    let mut cmd = scratch.pumpkin(&["run", "build/task.star"]);
+    cmd.args(args)
+        .env("PATH", std::env::join_paths(path).unwrap())
+        .env("SSL_CERT_FILE", ca_pem)
+        // Runs that build the same inputs lock a file here, so a copy of the test in another
+        // checkout would hold up this one.
+        .env("XDG_RUNTIME_DIR", scratch.0.join("run"));
+    process::spawn(&mut cmd, Stdio::null(), Stdio::piped(), Stdio::piped()).unwrap()
+}
+
+#[test]
+fn a_run_says_that_it_waits_for_another_build() {
+    let scratch = Scratch::new();
+    let (build_pid, _, ca_pem) = setup_fake_buildkit_build(&scratch, &start_stub_registry());
+    let first = run_build(&scratch, &ca_pem);
+    poll(|| {
+        fs::read_to_string(&build_pid)
+            .ok()
+            .filter(|pid| pid.ends_with('\n'))
+    });
+    let mut second = run_build(&scratch, &ca_pem);
+    let mut said = String::new();
+    let mut stderr = BufReader::new(second.stderr.take().unwrap());
+    stderr.read_line(&mut said).unwrap();
+    assert_eq!(
+        said,
+        "pumpkin: waiting for another build of the same inputs before building an image in \
+         pumpkin/build\n"
+    );
+    for (run, name) in [(second, "INT"), (first, "TERM")] {
+        assert!(signal(name, run.id().into()));
+        assert_eq!(run.wait_with_output().unwrap().status.code(), Some(1));
+    }
+}
+
 #[test]
 fn signal_to_run_during_build_terminates_build_process_group() {
     let registry_addr = start_stub_registry();
@@ -268,27 +311,7 @@ fn signal_to_run_during_build_terminates_build_process_group() {
         let scratch = Scratch::new();
         let (child_pid_file, grandchild_pid_file, ca_pem) =
             setup_fake_buildkit_build(&scratch, &registry_addr);
-        let mut path = vec![scratch.0.join("bin")];
-        if let Some(existing) = std::env::var_os("PATH") {
-            path.extend(std::env::split_paths(&existing));
-        }
-        let mut cmd = scratch.pumpkin(&[
-            "run",
-            "build/task.star",
-            "--runs",
-            "runs",
-            "--config",
-            "pumpkin.toml",
-        ]);
-        cmd.env("PATH", std::env::join_paths(path).unwrap())
-            .env("SSL_CERT_FILE", &ca_pem);
-        let child = process::spawn(
-            &mut cmd,
-            std::process::Stdio::null(),
-            std::process::Stdio::piped(),
-            std::process::Stdio::piped(),
-        )
-        .unwrap();
+        let child = run_build(&scratch, &ca_pem);
         let run_pid = i64::from(child.id());
 
         let read_pid = |p: &Path| {
