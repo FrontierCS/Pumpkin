@@ -23,7 +23,7 @@ pub struct Ready {
 
 /// The tag that every sandbox of a run carries: an ASCII letter or digit, then any of ASCII
 /// letters, digits, `_`, `.` and `-`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct RunTag(String);
 
