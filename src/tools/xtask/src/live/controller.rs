@@ -482,16 +482,6 @@ fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
 }
 
 fn reaped_after_restart(compose: &Compose, client: &Client) -> Result<()> {
-    // Exercise an in-place upgrade before replacing the controller's container.
-    let old = "/etc/systemd/system/pumpkin-boot.service";
-    let link = "/etc/systemd/system/multi-user.target.wants/pumpkin-boot.service";
-    compose.exec(&["test", "!", "-e", old])?;
-    compose.exec(&["cp", "/etc/systemd/system/pumpkin-members.service", old])?;
-    compose.exec(&["ln", "--symbolic", old, link])?;
-    compose.exec(&["systemctl", "restart", "pumpkin-install.service"])?;
-    compose.exec(&["test", "!", "-L", link])?;
-    compose.exec(&["test", "!", "-e", old])?;
-
     let pumpkin = |args: &[&str]| client.pumpkin(args);
     let id = holding(&pumpkin)?;
     let alias = format!("[127.0.0.1]:{}", compose.port);

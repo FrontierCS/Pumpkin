@@ -150,7 +150,6 @@ macro_rules! program {
             $(cmd $action:ident ($brief:literal) {
                 $( [$($item:tt)+] $explain:tt; )*
             })*
-            $(hidden $internal:ident $body:tt)*
         })*
         $(hidden $hidden:ident $private:tt)*
     }) => {
@@ -160,7 +159,6 @@ macro_rules! program {
                 $(cmd $name $(- $tail)* {
                     $($($arg)+)*
                     $(cmd $action { $($($item)+)* })*
-                    $(cmd $internal $body)*
                 })*
                 $(cmd $hidden $private)*
             }

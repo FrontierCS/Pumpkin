@@ -83,13 +83,7 @@ fn install_units(target: &Target) -> Result<(), String> {
     units.extend_from_slice(target.units());
     let mut timers = vec![MEMBERS_TIMER];
     timers.extend_from_slice(target.timers());
-    let unit = "pumpkin-boot.service";
-    let path = Path::new(UNITS_DIR).join(unit);
-    let mut changed = path.try_exists().context(path.display())?;
-    if changed {
-        systemctl(&["disable", "--no-reload", unit])?;
-        fs::remove_file(&path).context(path.display())?;
-    }
+    let mut changed = false;
     for &(file, text) in &units {
         changed |= wrote(
             &Path::new(UNITS_DIR).join(file),

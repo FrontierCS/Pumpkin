@@ -6,28 +6,12 @@ use stdx::Context as _;
 use workspace::guides::Collection;
 
 pub struct Request {
-    collection: Collection,
-    name: Option<String>,
-    path: bool,
+    pub collection: Collection,
+    pub name: Option<String>,
+    pub path: bool,
 }
 
 impl Request {
-    pub fn docs(name: Option<String>, path: bool) -> Self {
-        Self {
-            collection: Collection::Docs,
-            name,
-            path,
-        }
-    }
-
-    pub fn examples(name: Option<String>, path: bool) -> Self {
-        Self {
-            collection: Collection::Examples,
-            name,
-            path,
-        }
-    }
-
     pub fn render(self) -> Result<String, String> {
         let dir = self.collection.directory()?;
         let command = match self.collection {

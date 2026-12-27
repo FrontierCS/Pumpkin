@@ -40,12 +40,6 @@ fn image(digit: char) -> String {
 
 const EMPTY_TREE: &str = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 
-fn controllers(scratch: &Scratch) -> PathBuf {
-    scratch
-        .0
-        .join(format!("home/.pumpkin/{PINNED}/bin/pumpkin"))
-}
-
 const UPSTREAMS: &str = r#"[upstreams.gateway]
 url = "https://gateway.example/v1"
 key_file = "gateway.key"
@@ -118,7 +112,9 @@ fn job_refusals() {
     let job = |tree: &str| {
         let args = ["controller", "job", &id, "--tree", tree];
         let mut job = scratch.program(
-            controllers(&scratch),
+            scratch
+                .0
+                .join(format!("home/.pumpkin/{PINNED}/bin/pumpkin")),
             &[&args[..], &["--", "run", "stand-in/task.star"]].concat(),
         );
         job.env("XDG_RUNTIME_DIR", scratch.0.join("run"));
@@ -160,27 +156,6 @@ fn job_refusals() {
             exit status: Some(1)
             pumpkin: the job's working directory, <scratch>, isn't its tree, <scratch>/home/trees/<project>/<id>, which its start makes: run the job there, as its unit does
             made the file outside a job's tree: false"#]],
-    );
-}
-
-#[test]
-fn an_older_hosts_boot_leaves_lost_runs_for_the_operator() {
-    let scratch = Scratch::new();
-    install(&scratch, &format!("home/.pumpkin/{PINNED}/bin"));
-    let id = "20261108-120210-0a00000e";
-    write_record(&scratch, id, true, None);
-    move_runs(&scratch, "home/.pumpkin/runs");
-    let output = scratch
-        .program(controllers(&scratch), &["controller", "boot"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("pumpkin reap"));
-    assert!(
-        !scratch
-            .0
-            .join(format!("home/.pumpkin/runs/{id}/outcome.json"))
-            .exists()
     );
 }
 
@@ -385,7 +360,7 @@ fn found_at(dir: &Path) {
         return;
     }
     fs::create_dir_all(dir).unwrap();
-    let found = json!({ "instance": INSTANCE, "address": "255.255.255.255" });
+    let found = json!({ "ec2": { "instance": INSTANCE, "address": "255.255.255.255" } });
     fs::write(&file, found.to_string()).unwrap();
     fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap();
 }
@@ -935,7 +910,7 @@ fn target_refusals() {
             pumpkin: ../several.toml: it names no controller `bob`: name one of `alice`, `lab` with `--controller`
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --runs runs
             exit status: Some(1)
-            pumpkin: `--runs` names this machine's, but its configuration sends runs to controller `alice`: leave it out
+            pumpkin: `--runs` names a directory of this machine's, but its configuration sends runs to controller `alice`: leave it out
             calls of aws and ssh: 0"#]],
     );
 }
@@ -3117,7 +3092,6 @@ fn a_copy_is_noted_only_while_the_record_holds_what_it_sent() {
         .output()
         .unwrap();
     assert!(waited.status.success(), "{waited:?}");
-    assert!(!scratch.0.join(format!("home/jobs/{id}/copied")).exists());
     let revision: serde_json::Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
     let noted = fs::read(&marker).unwrap();
     let modified = fs::metadata(&marker).unwrap().modified().unwrap();

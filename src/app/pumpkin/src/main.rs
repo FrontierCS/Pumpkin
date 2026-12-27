@@ -1,8 +1,7 @@
+use std::env;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use std::{env, fmt};
 
-use engine::{BuildKit, BuildKitConfig};
 use runtime::Record;
 use rustix::fs::Mode;
 use rustix::process::umask;
@@ -54,7 +53,7 @@ fn main() -> Exit {
         Ok(cli::Command::Wait(flags)) => wait(flags),
         Ok(cli::Command::Ls(flags)) => ls(flags),
         Ok(cli::Command::Cancel(flags)) => cancel(flags),
-        Ok(cli::Command::Reap(flags)) => reap(flags),
+        Ok(cli::Command::Reap(reach)) => reap(&reach),
         Ok(cli::Command::Check(flags)) => check(flags),
         Ok(cli::Command::Fmt(flags)) => fmt(flags),
         Ok(cli::Command::View(flags)) => view(flags),
@@ -74,9 +73,16 @@ fn main() -> Exit {
             show(&Text::escaped(&usage));
             return Exit::Usage;
         }
-        Err(refusal) => return usage_error(refusal),
+        Err(cli::Refusal { message, help }) => {
+            say(message);
+            say(format_args!("to read how to use it: {help}"));
+            return Exit::Usage;
+        }
     };
-    finish(done)
+    done.unwrap_or_else(|message| {
+        say(message);
+        Exit::Failure
+    })
 }
 
 fn printed(text: &str) -> Result<Exit, String> {
@@ -84,44 +90,10 @@ fn printed(text: &str) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-fn usage_error(refusal: cli::Refusal) -> Exit {
-    let cli::Refusal { message, help } = refusal;
-    say(message);
-    say(format_args!("to read how to use it: {help}"));
-    Exit::Usage
-}
-
-fn finish(done: Result<Exit, String>) -> Exit {
-    match done {
-        Ok(exit) => exit,
-        Err(message) => {
-            say(message);
-            Exit::Failure
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reader {
-    Operator,
-    Follower,
-}
-
-impl Reader {
-    const ALL: [Self; 2] = [Self::Operator, Self::Follower];
-
-    fn word(self) -> &'static str {
-        match self {
-            Self::Operator => "operator",
-            Self::Follower => "follower",
-        }
-    }
-}
-
-fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
+fn runs_dir(given: Option<&str>) -> Result<(String, String), String> {
     if let Some(runs) = given {
-        let absolute = workspace::absolute_utf8(&runs, "the runs directory")?;
-        return Ok((runs, absolute));
+        let absolute = workspace::absolute_utf8(runs, "the runs directory")?;
+        return Ok((runs.to_owned(), absolute));
     }
     let runs = Workspace::find()?.runs_utf8()?;
     Ok((runs.clone(), runs))
@@ -181,44 +153,28 @@ fn run(flags: cli::Run) -> Result<Exit, String> {
     if let Some(client) = config::client(flags.config.as_deref(), controller)? {
         let cli::Run {
             entry,
-            args: cli::TaskArgs(args),
+            args,
             recording,
             config: _,
-            wait: cli::Waiting(wait),
+            wait,
         } = flags;
-        let runs = matches!(recording, cli::Recording::Here(Some(_)));
-        unsendable(&client, &[("`--runs`", runs)])?;
+        if recording.runs().is_some() {
+            return Err(format!(
+                "`--runs` names a directory of this machine's, but its configuration sends runs \
+                 to controller `{}`: leave it out",
+                client.controller.name
+            ));
+        }
         return controller::run(&client, &entry, &args, wait);
     }
-    start(
-        &runtime::new_id(SystemTime::now())?,
-        flags,
-        Reader::Operator,
-    )
-}
-
-fn unsendable(client: &config::Client, flags: &[(&str, bool)]) -> Result<(), String> {
-    let given: Vec<&str> = flags
-        .iter()
-        .filter(|(_, given)| *given)
-        .map(|(flag, _)| *flag)
-        .collect();
-    if given.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "{} names this machine's, but its configuration sends runs to controller `{}`: leave it \
-         out",
-        given.join(" and "),
-        client.controller.name
-    ))
+    start(&runtime::new_id(SystemTime::now())?, &flags)
 }
 
 fn wait(flags: cli::Wait) -> Result<Exit, String> {
     let cli::Wait {
         run,
         reach,
-        printed: cli::Outcome(printed),
+        printed,
     } = flags;
     if let Some((client, prefix)) = client_of(&run, &reach)? {
         return controller::wait(&client, prefix, printed);
@@ -258,8 +214,8 @@ fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-fn reap(reach: cli::Reach) -> Result<Exit, String> {
-    if let Some(client) = reaching(&reach)? {
+fn reap(reach: &cli::Reach) -> Result<Exit, String> {
+    if let Some(client) = reaching(reach)? {
         return controller::reap(&client);
     }
     let runs = reach.runs();
@@ -306,10 +262,10 @@ fn job(flags: cli::Job) -> Result<Exit, String> {
     let run = cli::Run {
         recording: cli::Recording::On(controller),
         config: Some(config),
-        wait: cli::Waiting(None),
+        wait: None,
         ..run
     };
-    let exit = start(&id, run, Reader::Follower)?;
+    let exit = start(&id, &run)?;
     if exit == Exit::Success {
         let runs = Workspace::find()?.runs_utf8()?;
         let record = Record::open(&Path::new(&runs).join(id.as_str()))?;
@@ -334,7 +290,7 @@ fn view(flags: cli::View) -> Result<Exit, String> {
     match view::view(runs, &serving, port)? {}
 }
 
-fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, String), String> {
+fn found(run: cli::RunName, runs: Option<&str>) -> Result<(Record, String), String> {
     let path = match run {
         cli::RunName::Record(path) => path,
         cli::RunName::Prefix(prefix) => {
@@ -355,7 +311,7 @@ fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, String), St
 fn check(flags: cli::Check) -> Result<Exit, String> {
     let cli::Check {
         entries,
-        args: cli::TaskArgs(args),
+        args,
         config,
     } = flags;
     let formatter = task::Formatter::embedded().map_err(|error| {
@@ -478,24 +434,4 @@ fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
         "to format {them}{again}: {}",
         next::again("fmt", &[], &failed)
     ))
-}
-
-fn config_path(given: Option<String>) -> Result<PathBuf, String> {
-    given.map_or_else(config::default_path, |config| Ok(PathBuf::from(config)))
-}
-
-fn closing_problems(has: fmt::Arguments<'_>, count: usize) -> String {
-    let problems = counted(count, "problem");
-    format!("{has} {problems}")
-}
-
-fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result<BuildKit, String> {
-    let workspace = Workspace::find()?;
-    let mut buildkit = BuildKit::connect(config, &workspace.buildkit())?;
-    if reader == Reader::Follower
-        && let Some(scratch) = controller_host::staging_dir(workspace.parent())?
-    {
-        buildkit = buildkit.with_staging_dir(scratch);
-    }
-    Ok(buildkit)
 }

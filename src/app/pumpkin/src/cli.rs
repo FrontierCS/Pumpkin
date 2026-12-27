@@ -13,10 +13,11 @@ use progress::ending::Printed;
 use provider::RunTag;
 use schema::ir::Sha256Digest;
 use task::Entry;
+use workspace::guides::Collection;
 
 use self::flags::PROGRAM as PUMPKIN;
 use self::help::{Page, Program};
-use crate::{Reader, guides};
+use crate::guides;
 
 /// What a `pumpkin` or `pumpkin-admin` command line asks for.
 pub enum Command {
@@ -43,62 +44,11 @@ pub enum Command {
     Usage(String),
 }
 
-impl Command {
-    /// The `run` that this command line asks for, if it asks for one.
-    pub fn into_run(self) -> Option<Run> {
-        match self {
-            Self::Run(run) => Some(run),
-            Self::Wait(_)
-            | Self::Ls(_)
-            | Self::Cancel(_)
-            | Self::Reap(_)
-            | Self::Check(_)
-            | Self::Fmt(_)
-            | Self::View(_)
-            | Self::Job(_)
-            | Self::Driver(_)
-            | Self::Install(_)
-            | Self::CheckDeployment(_)
-            | Self::Idle
-            | Self::Members
-            | Self::Release
-            | Self::Active { .. }
-            | Self::CheckMembers(_)
-            | Self::Serve(_)
-            | Self::Guide(_)
-            | Self::Print(_)
-            | Self::Usage(_) => None,
-        }
-    }
-}
-
-/// The `--arg` flag of the commands that evaluate a task, each value read as
-/// [`lang::Args::parse`] reads it.
-pub struct TaskArgs(pub lang::Args);
-
-/// The `--outcome` flag: what a command that says how a run ended prints.
-pub struct Outcome(pub Printed);
-
-impl Outcome {
-    fn new(outcome: bool) -> Self {
-        Self(if outcome {
-            Printed::Outcome
-        } else {
-            Printed::Nothing
-        })
-    }
-}
-
-/// Whether `run` follows the run to its end (`Some`), and what it then prints.
-pub struct Waiting(pub Option<Printed>);
-
-impl Waiting {
-    fn new(wait: bool, outcome: bool) -> Result<Self, String> {
-        if outcome && !wait {
-            return Err("--outcome needs --wait: give both, or neither".to_owned());
-        }
-        let Outcome(printed) = Outcome::new(outcome);
-        Ok(Self(wait.then_some(printed)))
+fn to_print(outcome: bool) -> Printed {
+    if outcome {
+        Printed::Outcome
+    } else {
+        Printed::Nothing
     }
 }
 
@@ -113,7 +63,7 @@ pub enum Reach {
 }
 
 impl Reach {
-    pub fn runs(self) -> Option<String> {
+    pub fn runs(&self) -> Option<&str> {
         match self {
             Self::Runs(runs) => Some(runs),
             Self::Configured { .. } => None,
@@ -175,18 +125,17 @@ fn controller_of(value: OsString) -> Result<Controller, String> {
     invalid("--controller", Controller::try_from(name))
 }
 
-fn task_args(given: Vec<OsString>) -> Result<TaskArgs, String> {
+fn task_args(given: Vec<OsString>) -> Result<lang::Args, String> {
     let why = ", as every arg's name and value is: give it in UTF-8";
     let given: Result<Vec<String>, String> = (given.into_iter())
         .map(|arg| utf8("--arg", arg, why))
         .collect();
-    let args = lang::Args::parse(given?.iter().map(String::as_str)).map_err(|problems| {
+    lang::Args::parse(given?.iter().map(String::as_str)).map_err(|problems| {
         let Some(first) = problems.into_iter().next() else {
             unreachable!("`lang::Args::parse` failed with no problem, though it fails with each")
         };
         first
-    })?;
-    Ok(TaskArgs(args))
+    })
 }
 
 fn reach(
@@ -216,28 +165,27 @@ fn reach(
 /// same files.
 pub struct Run {
     pub entry: Entry,
-    pub args: TaskArgs,
+    pub args: lang::Args,
     pub recording: Recording,
     pub config: Option<String>,
-    pub wait: Waiting,
+    /// What `run` prints once it has followed the run to its end, if it follows it.
+    pub wait: Option<Printed>,
 }
 
 /// Where a run is recorded: in a directory of this machine's, which `--runs` may name, or by the
-/// controller that `--controller` names.
+/// controller that `--controller` names. `run` sends the latter to that controller, so only a job
+/// drives one.
 pub enum Recording {
     Here(Option<String>),
     On(Controller),
 }
 
-impl Run {
-    /// The path flags that were given, each as `(flag, value)`, in the order of the usage.
-    pub fn given(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        let runs = match &self.recording {
-            Recording::Here(runs) => runs.as_ref(),
-            Recording::On(_) => None,
-        };
-        let flags = [("--runs", runs), ("--config", self.config.as_ref())];
-        (flags.into_iter()).filter_map(|(flag, value)| Some((flag, value?.as_str())))
+impl Recording {
+    pub fn runs(&self) -> Option<&str> {
+        match self {
+            Self::Here(runs) => runs.as_deref(),
+            Self::On(_) => None,
+        }
     }
 }
 
@@ -267,12 +215,16 @@ fn run_of(flags: flags::Run) -> Result<Run, String> {
             );
         }
     };
+    let wait = match (wait, outcome) {
+        (false, true) => return Err("--outcome needs --wait: give both, or neither".to_owned()),
+        (wait, outcome) => wait.then_some(to_print(outcome)),
+    };
     Ok(Run {
         entry: entry_of(needed("<entry>", entry, ENTRY)?)?,
         args: task_args(arg)?,
         recording,
         config,
-        wait: Waiting::new(wait, outcome)?,
+        wait,
     })
 }
 
@@ -281,7 +233,7 @@ fn run_of(flags: flags::Run) -> Result<Run, String> {
 pub struct Wait {
     pub run: RunName,
     pub reach: Reach,
-    pub printed: Outcome,
+    pub printed: Printed,
 }
 
 pub struct View {
@@ -332,7 +284,7 @@ pub struct Cancel {
 
 pub struct Check {
     pub entries: Vec<Entry>,
-    pub args: TaskArgs,
+    pub args: lang::Args,
     pub config: Option<String>,
 }
 
@@ -363,12 +315,10 @@ pub struct Job {
 pub struct Driver {
     pub run_pid: u32,
     pub id: RunTag,
-    pub reader: Reader,
     pub run: Vec<OsString>,
 }
 
 /// A run named by its record's path, which has a `/`, or by its id or a prefix of it.
-#[derive(Clone)]
 pub enum RunName {
     Record(String),
     Prefix(String),
@@ -388,10 +338,6 @@ fn run_name(run: Option<OsString>) -> Result<RunName, String> {
 
 fn run_tag(id: String) -> Result<RunTag, String> {
     invalid("<id>", RunTag::try_from(id))
-}
-
-fn job_tag(id: Option<String>) -> Result<RunTag, String> {
-    run_tag(needed("<id>", id, "name the job's id")?)
 }
 
 /// A command line that is refused.
@@ -429,25 +375,34 @@ impl Asked {
 }
 
 /// Reads `args`, which leave out the program's name, into the command that they ask for.
-/// `-h` or `--help` before `--` is answered as [`Command::Print`], and `-V` or `--version` before
-/// the command, not refused.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusal> {
+    read(&PUMPKIN, args, |args| {
+        let parsed = flags::Pumpkin::from_vec(args).map_err(|error| error.to_string())?;
+        command_of(parsed.subcommand)
+    })
+}
+
+/// Reads `args`, a command line of `program` without its name.
+fn read(
+    program: &Program,
+    args: impl IntoIterator<Item = OsString>,
+    command: impl FnOnce(Vec<OsString>) -> Result<Command, String>,
+) -> Result<Command, Refusal> {
     let args: Vec<OsString> = args.into_iter().collect();
-    let asked = Asked::of(&PUMPKIN, &args);
-    if let Some(print) = printed(&PUMPKIN, &args, &asked) {
+    let asked = Asked::of(program, &args);
+    if let Some(print) = printed(program, &args, &asked) {
         return Ok(print);
     }
+    let name = program.top.name;
     let help = match (asked.command, asked.action) {
         (Some(command), Some(action)) => {
-            format!("pumpkin {} {} --help", command.name, action.name)
+            format!("{name} {} {} --help", command.name, action.name)
         }
-        (Some(command), None) => format!("pumpkin help {}", command.name),
-        (None, _) => "pumpkin help".to_owned(),
+        (Some(command), None) => format!("{name} help {}", command.name),
+        (None, _) => format!("{name} help"),
     };
-    let parsed = named(&PUMPKIN, &args, &asked)
-        .and_then(|()| flags::Pumpkin::from_vec(args).map_err(|error| error.to_string()));
-    parsed
-        .and_then(|parsed| command_of(parsed.subcommand))
+    named(program, &args, &asked)
+        .and_then(|()| command(args))
         .map_err(|message| Refusal { message, help })
 }
 
@@ -517,7 +472,7 @@ fn command_of(command: flags::PumpkinCmd) -> Result<Command, String> {
         Cmd::Wait(wait) => Command::Wait(Wait {
             run: run_name(wait.run)?,
             reach: reach(wait.runs, wait.config, wait.controller)?,
-            printed: Outcome::new(wait.outcome),
+            printed: to_print(wait.outcome),
         }),
         Cmd::Ls(ls) => Command::Ls(ls_of(ls)?),
         Cmd::Cancel(cancel) => Command::Cancel(Cancel {
@@ -544,11 +499,18 @@ fn command_of(command: flags::PumpkinCmd) -> Result<Command, String> {
         Cmd::Driver(driver) => Command::Driver(Driver {
             run_pid: driver.run_pid,
             id: run_tag(driver.id)?,
-            reader: one_of("<reader>", &Reader::ALL, Reader::word, Some(driver.reader))?,
             run: driver.command,
         }),
-        Cmd::Docs(flags) => Command::Guide(guides::Request::docs(flags.topic, flags.path)),
-        Cmd::Examples(flags) => Command::Guide(guides::Request::examples(flags.name, flags.path)),
+        Cmd::Docs(flags) => Command::Guide(guides::Request {
+            collection: Collection::Docs,
+            name: flags.topic,
+            path: flags.path,
+        }),
+        Cmd::Examples(flags) => Command::Guide(guides::Request {
+            collection: Collection::Examples,
+            name: flags.name,
+            path: flags.path,
+        }),
         Cmd::Help(topic) => help_of(&PUMPKIN, topic.command)?,
     })
 }
@@ -562,7 +524,7 @@ fn controller_command(action: flags::ControllerCmd) -> Result<Command, String> {
                  tree's manifest",
             )?;
             Command::Job(Job {
-                id: job_tag(job.id)?,
+                id: run_tag(needed("<id>", job.id, "name the job's id")?)?,
                 tree,
                 run: job_run(job.command)?,
             })
@@ -570,17 +532,15 @@ fn controller_command(action: flags::ControllerCmd) -> Result<Command, String> {
         Action::Serve(serve) => {
             Command::Serve(invalid("--member", Member::try_from(serve.member))?)
         }
-        Action::Boot(_) => {
-            Command::Print("this build leaves lost runs for `pumpkin reap` from a client\n".into())
-        }
     })
 }
 
 fn job_run(command: Vec<OsString>) -> Result<Run, String> {
-    let parsed = parse(command).map_err(|refusal| refusal.message)?;
-    parsed
-        .into_run()
-        .ok_or_else(|| "the job's command isn't `run`: give one".to_owned())
+    match parse(command) {
+        Ok(Command::Run(run)) => Ok(run),
+        Ok(_) => Err("the job's command isn't `run`: give one".to_owned()),
+        Err(refusal) => Err(refusal.message),
+    }
 }
 
 fn help_of(program: &Program, name: Option<String>) -> Result<Command, String> {
