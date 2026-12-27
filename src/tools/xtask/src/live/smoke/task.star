@@ -13,7 +13,7 @@ DEADLINE = arg("deadline_seconds", int, default = 600)
 GPU_MODEL = arg("gpu_model", str, default = "")
 
 # With `hold`, the agent opens a lease of each session and holds them, and probes nothing, until its
-# deadline: a run that `cargo xtask live controller --lost` loses once they are ready.
+# deadline.
 HOLD = arg("hold", bool, default = False)
 
 IMAGE = image("Dockerfile")

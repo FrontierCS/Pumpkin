@@ -7,10 +7,7 @@ use std::time::Instant;
 use process::{Bound, Echo, Failure, Run, Runs, Stream};
 
 use crate::repo::{Repo, STEP_TIMEOUT};
-use crate::terraform::{EXAMPLE, MODULE, Terraform};
-use crate::{
-    BUILD_TIMEOUT, Result, cargo, doc_examples, fmt, root, star, target_dir, tests_pumpkin, tools,
-};
+use crate::{BUILD_TIMEOUT, Result, cargo, doc_examples, fmt, root, star, target_dir, tests_pumpkin, tools};
 
 pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
     let started = Instant::now();
@@ -18,15 +15,11 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
     let mut report = Report::new(full);
     report.record(doc_examples::check(repo));
 
-    let terraform = full.then(|| report.record(Terraform::prepare())).flatten();
     let star = report.record(star::files(repo));
     let nextest = report.record(tools::fetched(tools::NEXTEST));
 
     let mut runs = Runs::default();
     repository_checks(repo, &mut report, &mut runs);
-    if let Some(tf) = &terraform {
-        Check::TerraformFmt(tf).start(&mut runs, tf.fmt());
-    }
     Check::Embed.start(&mut runs, embed(full));
     let mut waiting = if full { 2 } else { 1 };
 
@@ -40,14 +33,6 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
             continue;
         };
         match check {
-            Check::TerraformFmt(tf) => {
-                for directory in [MODULE, EXAMPLE] {
-                    Check::TerraformInit(tf, directory).start(&mut runs, tf.init(directory));
-                }
-            }
-            Check::TerraformInit(tf, directory) => {
-                Check::TerraformValidate(directory).start(&mut runs, tf.validate(directory));
-            }
             Check::Embed | Check::Rustdoc => {
                 waiting -= 1;
                 if waiting == 0 {
@@ -66,7 +51,6 @@ pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
             | Check::Prettier
             | Check::TypeScript
             | Check::PageTests
-            | Check::TerraformValidate(_)
             | Check::Starlark
             | Check::Nextest
             | Check::Doctests => {}
@@ -195,9 +179,6 @@ enum Check<'a> {
     Prettier,
     TypeScript,
     PageTests,
-    TerraformFmt(&'a Terraform),
-    TerraformInit(&'a Terraform, &'static str),
-    TerraformValidate(&'static str),
 }
 
 impl Check<'_> {
@@ -214,9 +195,6 @@ impl Check<'_> {
             Self::Prettier => "prettier",
             Self::TypeScript => "tsc",
             Self::PageTests => "node --test",
-            Self::TerraformFmt(_) => "terraform fmt",
-            Self::TerraformInit(_, dir) => return format!("terraform init {dir}"),
-            Self::TerraformValidate(dir) => return format!("terraform validate {dir}"),
         }
         .to_owned()
     }
@@ -313,10 +291,7 @@ impl Report {
                     | Check::Rustfmt
                     | Check::Prettier
                     | Check::TypeScript
-                    | Check::PageTests
-                    | Check::TerraformFmt(_)
-                    | Check::TerraformInit(..)
-                    | Check::TerraformValidate(_) => {}
+                    | Check::PageTests => {}
                 }
                 return Some(output);
             }
@@ -329,9 +304,6 @@ impl Report {
                     append_output(&mut message, &output.stdout);
                 }
                 append_output(&mut message, &output.stderr);
-                if let Check::TerraformFmt(tf) = check {
-                    append_output(&mut message, tf.format_error().as_bytes());
-                }
                 message
             }
             failure => format!("{failure}\n$ {command}"),

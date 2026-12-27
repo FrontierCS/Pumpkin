@@ -1819,7 +1819,6 @@ dependencies = [
  "syn 3.0.9",
  "tempfile",
  "test-support",
- "toml",
  "xflags",
 ]
 

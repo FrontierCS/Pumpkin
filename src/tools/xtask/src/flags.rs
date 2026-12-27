@@ -14,11 +14,6 @@ xflags::xflags! {
             /// Also run the slower checks that a release needs.
             optional --full
         }
-        /// Check a Markdown draft for links to code at a revision that moves, and retired words.
-        cmd prose {
-            required file: PathBuf
-            repeated more_files: PathBuf
-        }
         /// Run tests with CI's test runner, each in its own process.
         cmd test {
             /// Build and run this package's tests alone, with its own dependency features.
@@ -44,8 +39,6 @@ xflags::xflags! {
         cmd aws-certificates {}
         /// Run checks that need containerd and BuildKit.
         cmd live {
-            /// For `controller`, kill the smoke job and check `pumpkin reap` after restart.
-            optional --lost
             /// Run the ignored tests against PUMPKIN_CONTAINERD_SOCKET and PUMPKIN_BUILDKIT_HOST.
             cmd containerd {}
             /// Start a local controller, run src/tools/xtask/src/live/smoke and check its members.
@@ -70,17 +63,13 @@ xflags::xflags! {
         /// Build the archive, launcher and pin from HEAD in target/release-assets/<tag>/.
         ///
         /// Check a release candidate from a clean checkout of its commit, before teams upgrade.
-        /// Run `live containerd`, `live controller` and `live controller --lost`, which need only
-        /// local containerd and BuildKit, and record the commit, the run IDs and the results.
+        /// Run `live containerd` and `live controller`, which need only local containerd and
+        /// BuildKit, and record the commit, the run IDs and the results.
         cmd release {
             /// Use any tag for a local build. Pushing a tag runs the release workflow.
             required tag: String
             /// Publish the existing assets as the latest GitHub release for this tag.
             optional --publish
-            /// Rebuild from this checkout and compare the pin and archive with the published tag.
-            optional --reproduce
         }
-        /// Fetch pinned contributor tools for offline use.
-        cmd install-tools {}
     }
 }

@@ -34,10 +34,7 @@ impl Release<'_> {
     }
 }
 
-pub fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
-    if publish && reproduce {
-        return Err("choose either --publish or --reproduce".into());
-    }
+pub fn run(tag: &str, publish: bool) -> Result<()> {
     if !tag.starts_with(|c: char| c.is_ascii_alphanumeric())
         || !tag
             .bytes()
@@ -80,43 +77,9 @@ pub fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
         output.display()
     ))?;
     package(staging.path(), &output, &release)?;
-    if reproduce {
-        compare_published(&output, staging.path(), &release)?;
-    }
     Ok(staging
         .close()
         .context("removing the staging directory failed")?)
-}
-
-fn compare_published(rebuilt: &Path, published: &Path, release: &Release<'_>) -> Result<()> {
-    let mut download = program("gh", root());
-    download
-        .args([
-            "release",
-            "download",
-            release.tag,
-            "--pattern",
-            "pumpkinversion",
-            "--pattern",
-            &release.archive,
-            "--dir",
-        ])
-        .arg(published);
-    ran(&mut download, step(STEP_TIMEOUT))?;
-    for name in ["pumpkinversion", &release.archive] {
-        let expected = read_file(&published.join(name))?;
-        let actual = read_file(&rebuilt.join(name))?;
-        if actual != expected {
-            return Err(format!(
-                "{name} differs for tag {}: published SHA-256 {}, rebuilt SHA-256 {}",
-                release.tag,
-                tools::sha256(&expected),
-                tools::sha256(&actual),
-            )
-            .into());
-        }
-    }
-    Ok(())
 }
 
 fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {

@@ -9,7 +9,7 @@ use std::time::Duration;
 use process::{Bound, Echo, Environment, Failure, Run, Stream};
 
 pub use self::controller::controller;
-use crate::repo::{Repo, STEP_TIMEOUT};
+use crate::repo::Repo;
 use crate::{BUILD_TIMEOUT, Result, embedded, root, step, subcommand, target_dir, tools, wait};
 
 const PUMPKIN_TIMEOUT: Duration = Duration::from_hours(1);
@@ -89,39 +89,6 @@ fn held(mut wait: Command, id: &str, leases: usize) -> Result<()> {
         .into());
     }
     Ok(())
-}
-
-fn kill_job(home: &Path, host: &str, port: Option<u16>, alias: &str, id: &str) -> Result<()> {
-    let kill = format!("systemctl --user kill --signal=KILL pumpkin-job-{id}");
-    let mut ssh = ssh(home, port, alias);
-    ssh.arg(format!("pumpkin@{host}")).arg(&kill);
-    let how = Run::new(Bound::Within(STEP_TIMEOUT), Echo::Line).named("ssh");
-    process::run(&mut ssh, how).map_err(|failure| failure.to_string())?;
-    Ok(())
-}
-
-fn ssh(home: &Path, port: Option<u16>, alias: &str) -> Command {
-    let kept = home.join(".config/pumpkin/ssh");
-    let known_hosts = format!("UserKnownHostsFile={}", kept.join("known_hosts").display());
-    let mut ssh = process::command("ssh", Environment::Inherited);
-    ssh.args(["-F", "/dev/null", "-i"])
-        .arg(kept.join("key"))
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            &known_hosts,
-            "-o",
-            &format!("HostKeyAlias={alias}"),
-        ]);
-    if let Some(port) = port {
-        ssh.args(["-o", &format!("Port={port}")]);
-    }
-    ssh
 }
 
 fn head_commit() -> Result<String> {
