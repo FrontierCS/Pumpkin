@@ -10,10 +10,4 @@ Give a Responses API model that supports Codex's native tools, from a configurat
 ./pumpkin run "$(./pumpkin examples --path hypergraph)" --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait
 ```
 
-The run ends with `score=1` only for the exact vector.
-
-To set a $0.50 model budget, add `--arg budget_microusd=500000`, as [model budgets](../../models.md#a-budget) explain.
-
-## How it works
-
-Each `eval` call and the final call enumerate vertex subsets in a fresh sandbox, and only the exact vector earns a point.
+Each `eval` call and the final call enumerate vertex subsets in a fresh sandbox. The run ends with `score=1` only for the exact vector.

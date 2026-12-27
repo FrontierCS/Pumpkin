@@ -23,7 +23,7 @@ mkdir pumpkin-hello && cd pumpkin-hello && sh -eu -c '
 '
 ```
 
-These instructions require a release with `./pumpkin examples`. If your release lacks that command, follow the README at the tag in `.pumpkinversion`. With the bundled [local configuration](docs/examples/containerd.toml), you can check Hello without starting any containers:
+With the bundled [local configuration](docs/examples/containerd.toml), you can check Hello without starting any containers:
 
 <!-- snapshot: hello-check -->
 

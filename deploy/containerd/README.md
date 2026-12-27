@@ -29,7 +29,7 @@ Start the controller:
 nerdctl compose up --detach --build
 ```
 
-The build verifies `PUMPKIN_RELEASE`'s SHA-256 and runs `pumpkin-install` at each start before SSH opens. On failure, inspect `nerdctl compose exec controller journalctl --unit=pumpkin-install`, fix `conf/`, and run `nerdctl compose restart`.
+The build verifies `PUMPKIN_RELEASE`'s SHA-256. The container runs `pumpkin-install` at each start, before SSH opens. If that fails, inspect `nerdctl compose exec controller journalctl --unit=pumpkin-install`, fix `conf/`, and run `nerdctl compose restart`.
 
 Members add the controller to `~/.config/pumpkin/pumpkin.toml` and run commands from a task repository pinning this or a compatible later release:
 
@@ -63,7 +63,7 @@ Removing a line from `conf/members` revokes new connections within a minute. If 
 ## Upgrade
 
 1. Set `drain = {}` (or `drain = { reason = "upgrading host" }`) at the top level of `conf/settings.toml` (immediately after `envelope`). New jobs are refused while active ones finish; check progress with `./pumpkin ls --controller lab`.
-2. Once idle, check out the new tag and update `PUMPKIN_RELEASE` in `.env`. If the tag's `settings.toml` has another `envelope` major than `conf/settings.toml`, rewrite `conf/settings.toml` in its form, keeping your values. For 3.0, move `[containerd]`'s keys into `[providers.local.containerd]`. Then rebuild without cache so Ubuntu security updates are pulled in: `nerdctl compose build --no-cache && nerdctl compose up --detach`. If replacement interrupted a job, run `./pumpkin reap --controller lab` with the build that started it.
+2. Once idle, check out the new tag and update `PUMPKIN_RELEASE` in `.env`. If the tag's `settings.toml` has another `envelope` major than `conf/settings.toml`, rewrite `conf/settings.toml` in its form, keeping your values. Then rebuild without cache so Ubuntu security updates are pulled in: `nerdctl compose build --no-cache && nerdctl compose up --detach`. If replacement interrupted a job, run `./pumpkin reap --controller lab` with the build that started it.
 3. After `./pumpkin ls --controller lab` reaches the new controller, remove `drain`.
 
 To pick up Ubuntu security updates between releases, repeat these steps on the current tag.

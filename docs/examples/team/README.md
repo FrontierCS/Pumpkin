@@ -20,13 +20,11 @@ Alice and Bob work in separate sandboxes. Alice uses `post` to publish a test gr
 
 The board processes one Python command at a time on a [work target](../../glossary.md#work-target), one sandbox that lasts throughout work. Posts and private messages accept UTF-8 text. Each agent's `sandboxctl ops` lists its call limits for `post`, `send`, and `eval`. Every successful post or send replaces `board.json`. Operators can inspect public and private messages in the run record at `shared/board/out/board.json`.
 
-Each agent selects its source with `submit`. The final call stages each source file in the `judge` sandbox to check that it is UTF-8 and record its SHA-256 digest. Using `target.with_runner("cpp", ...)`, it compiles each source once in a fresh runner. It runs the program on the graph above and a [larger graph](judge/graph.json), then releases the runner. The `judge` sandbox enumerates all vertex subsets to check each output, and each correct vector earns one point. These small graphs test correctness only. Compiler startup and sandbox overhead dominate the elapsed time, so the score ignores it.
+Each agent selects its source with `submit`. The final call stages each source file in the `judge` sandbox to check that it is UTF-8 and record its SHA-256 digest. Using `target.with_runner("cpp", ...)`, it compiles each source once in a fresh runner. It runs the program on the graph above and a [larger graph](judge/graph.json), then releases the runner. The `judge` sandbox enumerates all vertex subsets to check each output, and each correct vector earns one point. The score ignores the programs' speed, but a run over 3 seconds scores the source 0.
 
 ## Run two Codex agents
 
 Give a Responses API model that supports Codex's native tools, from a configuration with its upstream, as [the examples' guide](../README.md) says.
-
-For a $0.25 budget per agent, add `--arg budget_microusd=250000`, as [model budgets](../../models.md#a-budget) explain.
 
 The prompt asks Alice to implement the definition directly and Bob to use an incidence-list peeling algorithm. It asks each to save source once it compiles, exchange a test, send drafts to `eval`, and select its best evaluated source. `eval` compiles and scores drafts in fresh runners.
 

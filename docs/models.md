@@ -50,6 +50,6 @@ For each upstream, add an `[upstreams.<name>]` table to the machine's configurat
 
 If a model goes quiet while producing a response, you can allow longer gaps with its upstream's `idle_read_timeout_seconds`. If the agent itself gives up sooner, increasing this setting won't extend the agent's wait.
 
-The driver reads the key and adds it to admitted requests. See the [record](record.md) for exchanges and the prices in effect at startup.
+See the [record](record.md) for exchanges and the prices in effect at startup.
 
 `pumpkin run` reads each upstream's key file as it starts a run, and the run uses that key until it ends. A run on a controller gets the key that `pumpkin run` read on the member's machine. So a replaced key file affects only the runs started after it, and the old key can be revoked once the earlier runs have ended.

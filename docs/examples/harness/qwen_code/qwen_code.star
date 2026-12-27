@@ -41,7 +41,8 @@ def qwen_code(
       model: model name to request through the route.
       effort: value from `_EFFORTS` for the request's `reasoning_effort`.
       workspace: absolute working directory that holds the harness's home.
-      prompt: nonempty task description.
+      prompt: nonempty task description. Say in it how to submit, as this adapter does not
+        add the grant guide.
       finalize_grace_seconds: how long the agent may run after a call ends its work.
       max_output_tokens: positive token limit for each answer (`max_tokens`).
       context_tokens: size of the model's context window in tokens.

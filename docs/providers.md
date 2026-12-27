@@ -70,8 +70,6 @@ A run's [hard end](glossary.md#hard-end) sets the deadline for stopping its remo
 - the longest `finalize_grace_seconds` among its agents;
 - the final call's `timeout_seconds` and its class's `startup_seconds`.
 
-The bounds on a workflow's deadline and on a class's `startup_seconds` keep a hard end within the providers' timers.
-
 ## The controller
 
 A controller runs `pumpkin controller` and admits only the SSH keys on its members list. Each job records the [member](glossary.md#member) who submitted it.
@@ -87,7 +85,7 @@ Members are not isolated from one another. Every member's job runs as the contro
 
 You can [submit a bundled example](running.md#running-an-example-on-a-controller) or run a task from any [task root](glossary.md#task-root). The client sends `PUMPKIN.star`, the entry file, the files it loads and each declared image's [build inputs](language.md#build-inputs). The controller stores the arguments for repeating the run, including the absolute entry path and any explicit configuration path on your machine. Other members can read those paths.
 
-The client runs `ssh`, `ssh-keygen` and, for a controller by its `region`, `aws` from `PATH`. It also uploads its Pumpkin installation if the controller lacks that build. Its first command makes its key, which the controller admits once the administrator lists it under the member's name in the members' list. Until then, each command is refused with the line to send the administrator. The controller builds the images and runs the driver in a separate systemd unit for each job, with the settings that the host file names.
+The client runs `ssh`, `ssh-keygen` and, for an `aws` controller, `aws` from `PATH`. It also uploads its Pumpkin installation if the controller lacks that build. Its first command makes its key, which the controller admits once the administrator lists it under the member's name in the members' list. Until then, each command is refused with the line to send the administrator. The controller builds the images and runs the driver in a separate systemd unit for each job, with the deployment's settings.
 
 With each job, the client sends these credentials and settings, and nothing else of its configuration:
 

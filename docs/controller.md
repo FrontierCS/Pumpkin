@@ -21,29 +21,17 @@ The installer copies the members' keys first. If a line is invalid or a key appe
 
 From the directory containing a member's launcher, run `./pumpkin ls --controller <name>` with the name from the [client configuration](configuration.md#examples). This checks whether the member can reach the controller and list jobs.
 
-### AWS
-
 On AWS, `ls` can start a stopped controller.
 
 The AWS-only command `pumpkin-admin check --settings <arn>` uses read-only calls to inspect the deployment. Give it the ARN of the controller's settings parameter. It checks the configured resources and asks IAM to simulate the [policies](#policies) of the roles it finds.
 
 The command reports each problem and how to fix it. It also lists checks it skipped. For example, it skips the public IPv4 address check when the instance is stopped and skips policy statements with missing placeholder values. Skipped checks alone don't cause a failing exit status. If there's nothing to report, the command prints nothing.
 
-### Containerd
-
-If installation fails before the controller opens SSH, inspect the installation log from the Compose directory:
-
-```sh
-nerdctl compose exec controller journalctl --unit=pumpkin-install
-```
-
-Follow the [containerd setup instructions](../deploy/containerd/README.md#set-up) to correct the configuration and restart the controller.
-
 ## The controller's own commands
 
 The installer sets up a systemd timer to refresh members' keys. Run `pumpkin-admin members` to refresh them immediately.
 
-If the deployment guide calls for draining the controller, enable draining first to prevent new jobs from starting. Then run `pumpkin-admin active --wait` as root to wait for active jobs to finish.
+As root, run `pumpkin-admin active --wait` to list the active jobs and wait for them to finish, after draining the controller as its deployment guide says.
 
 ### EC2 timers
 

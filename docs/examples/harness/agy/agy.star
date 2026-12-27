@@ -53,7 +53,8 @@ def agy(
       model: name of a model listed in `_EFFORTS`.
       effort: thinking level from `_EFFORTS[model]`.
       workspace: absolute working directory that holds the harness's home.
-      prompt: nonempty task description.
+      prompt: nonempty task description. Say in it how to submit: it is an argument, and
+        `prepend_grant_help` adds the grant guide to standard input alone.
       finalize_grace_seconds: how long the agent may run after a call ends its work.
 
     Returns:

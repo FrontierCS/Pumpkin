@@ -95,13 +95,13 @@ The decision core does no I/O and reads no clock or randomness, so the same time
 
 Evaluation reads source only through its loader and stops within its bounds, so it is hermetic. Only `pumpkin` and `task` depend on `lang`, so the runtime, core, and providers never see the language. Providers supply their classes and rules, so placement does no I/O.
 
-The gateway and `sandboxd` share only `schema`, `stdx`, and `carrier`, so they agree on the protocol and on how each carrier meets, and nothing else. A session ends on any protocol violation. A carrier binds a connection to one sandbox before its session opens, and the gateway knows no carrier or provider, so every provider's sandboxes get the same sessions. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
+The gateway and `sandboxd` share only `schema`, `stdx`, and `carrier`, so they agree on the protocol and on how each carrier meets, and nothing else. A session ends on any protocol violation. A carrier binds a connection to one sandbox before its session opens, and the gateway doesn't know which carrier or provider did, so every provider's sandboxes get the same sessions. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
 
 The model route stays closed, so a request reaches only the models its workflow allows. It refuses provider-side state, hosted tools, and URL fetches. It forwards only its API's headers and those its entry lists. The runtime supplies entries and budget decisions, so the route knows no run.
 
 A provider's sweep touches only sandboxes with the run's tag, so runs sharing a provider never reach each other's sandboxes. A provider call depends only on its arguments and what the platform holds, never on an earlier call, so a new process can reap a run from its record. No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. The runtime depends on no provider's crate, even in tests, so it is written once against `Provider`. Every run deadline is a time on the host's clock, so a host that simulates time can decide every time-dependent outcome.
 
-The crates that `pumpkin` calls take values rather than flags, so none depends on `xflags` or on `pumpkin`. No host's crate depends on `controller-host`, so what both use is in `host`. `install`, `members` and `retention` do no I/O, so their tests pin each rule on values. `view` and `ls` read records only through the runtime's readers, so they agree on a run, and `ls`, `wait`, and `view` share `progress`, so they describe a run alike. Only tests depend on `test-support`.
+The crates that `pumpkin` calls take values rather than flags, so none depends on `xflags` or on `pumpkin`. No host's crate depends on `controller-host`, so what both use is in `host`. `members` and `retention` do no I/O, so their tests pin each rule on values. `view` and `ls` read records only through the runtime's readers, so they agree on a run, and `ls`, `wait`, and `view` share `progress`, so they describe a run alike. Only tests depend on `test-support`.
 
 ### Security model
 
@@ -131,12 +131,4 @@ Clippy bans hash maps with seeded order, so iteration order never changes a reco
 
 ### Interfaces
 
-Task authors rely on what [the workflow guide](../workflows.md) names. A build refuses a record of another `record_version`. A controller job accepts settings whose `envelope` has the job's major version of its controller's deployment and at least the oldest minor it supports. The launcher runs the release its `.pumpkinversion` pins.
-
-### Errors
-
-Errors follow the [error conventions](style.md#errors-and-assertions). Input checks locate problems in source, and errors suggest the commands to run next.
-
-### Testing
-
-`cargo xtask ci`, with or without `--full`, reaches no containerd daemon, BuildKit daemon, or cloud, so it tests the core, gateway, route, and runtime with local processes, loopback sockets, fake clocks, and a stand-in provider. It uses the network only to fetch pinned crates and tools on first use. `cargo xtask install-tools` fetches the tools in advance. `cargo xtask live` runs the checks that need containerd and BuildKit.
+Task authors rely on what [the workflow guide](../workflows.md) names. A build refuses a record of another `record_version`. A controller's job accepts settings whose `envelope` has the major version that its build takes, and at least the oldest minor. The launcher runs the release its `.pumpkinversion` pins.
