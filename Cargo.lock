@@ -137,6 +137,7 @@ version = "0.0.0"
 dependencies = [
  "http-client",
  "process",
+ "schemars",
  "serde",
  "serde_json",
  "stdx",
@@ -207,6 +208,7 @@ version = "0.0.0"
 dependencies = [
  "rcgen",
  "schema",
+ "schemars",
  "serde_json",
  "stdx",
  "test-support",
@@ -249,6 +251,7 @@ dependencies = [
  "route",
  "runtime",
  "schema",
+ "schemars",
  "serde",
  "serde_ignored",
  "stdx",
@@ -485,6 +488,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aeda16ab4059c5fd2a83f2b9c9e9c981327b18aa8e3b313f7e6563799d4f093e"
 
 [[package]]
+name = "dyn-clone"
+version = "1.0.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
 name = "ec2"
 version = "0.0.0"
 dependencies = [
@@ -499,6 +508,7 @@ dependencies = [
  "provider",
  "ring",
  "schema",
+ "schemars",
  "serde",
  "serde_json",
  "stdx",
@@ -549,6 +559,7 @@ dependencies = [
  "recipe",
  "rustls",
  "schema",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -610,6 +621,17 @@ dependencies = [
  "cfg-if",
  "libc",
  "wasi",
+]
+
+[[package]]
+name = "guides"
+version = "0.0.0"
+dependencies = [
+ "config",
+ "expect-test",
+ "schema",
+ "schemars",
+ "serde_json",
 ]
 
 [[package]]
@@ -832,6 +854,7 @@ dependencies = [
  "process",
  "provider",
  "schema",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -1109,6 +1132,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ref-cast"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
+dependencies = [
+ "ref-cast-impl",
+]
+
+[[package]]
+name = "ref-cast-impl"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "retention"
 version = "0.0.0"
 dependencies = [
@@ -1136,6 +1179,7 @@ dependencies = [
  "expect-test",
  "gateway",
  "schema",
+ "schemars",
  "serde",
  "serde_json",
  "stdx",
@@ -1158,6 +1202,7 @@ dependencies = [
  "route",
  "rustix",
  "schema",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -1247,9 +1292,35 @@ name = "schema"
 version = "0.0.0"
 dependencies = [
  "expect-test",
+ "schemars",
  "serde",
  "serde_json",
  "test-support",
+]
+
+[[package]]
+name = "schemars"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
+dependencies = [
+ "dyn-clone",
+ "ref-cast",
+ "schemars_derive",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "schemars_derive"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_derive_internals",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -1276,6 +1347,17 @@ name = "serde_derive"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "serde_derive_internals"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",

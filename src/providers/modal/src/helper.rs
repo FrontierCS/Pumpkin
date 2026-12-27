@@ -37,6 +37,7 @@ pub fn installed() -> Result<PathBuf, String> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Profile(String);
 
 impl Profile {
@@ -63,6 +64,7 @@ impl fmt::Display for Profile {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "PathBuf")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ConfigFile(PathBuf);
 
 impl TryFrom<PathBuf> for ConfigFile {

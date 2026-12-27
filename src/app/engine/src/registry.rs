@@ -48,6 +48,7 @@ impl Host {
 /// endpoint. Hostnames are lowercase and IPv6 literals are canonicalized.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct RegistryAddress {
     authority: String,
     host: Host,
@@ -211,6 +212,7 @@ fn valid_dns_host(host: &str) -> bool {
 /// An OCI repository name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct RepositoryName(String);
 
 impl RepositoryName {
@@ -258,6 +260,7 @@ impl TryFrom<String> for RepositoryName {
 /// `ecr-login` or `gcr`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct CredentialHelper(String);
 
 impl CredentialHelper {
@@ -358,6 +361,7 @@ impl TryFrom<String> for Tag {
 
 // Without `deny_unknown_fields`, so a controller's settings may add keys in a later minor envelope.
 #[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct RegistryConfig {
     /// Where its images are pushed and pulled.
     pub address: RegistryAddress,

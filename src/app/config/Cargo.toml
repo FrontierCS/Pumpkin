@@ -7,6 +7,19 @@ edition.workspace = true
 test = false
 doctest = false
 
+[features]
+schemars = [
+    "dep:schemars",
+    "aws/schemars",
+    "carrier/schemars",
+    "ec2/schemars",
+    "engine/schemars",
+    "modal/schemars",
+    "route/schemars",
+    "runtime/schemars",
+    "schema/schemars",
+]
+
 [dependencies]
 aws.workspace = true
 carrier.workspace = true
@@ -17,6 +30,7 @@ modal.workspace = true
 route.workspace = true
 runtime.workspace = true
 schema.workspace = true
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_ignored.workspace = true
 stdx.workspace = true

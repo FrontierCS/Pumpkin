@@ -9,14 +9,14 @@ use serde::{Deserialize, Serialize};
 
 /// A controller's name, as a client's `[controllers.<name>]` names it.
 ///
-/// It is the `name` of its settings' `[deployment]`: at most [`MAX_CONTROLLER_NAME_BYTES`]
-/// characters of a-z, 0-9 and `-`, starting with a letter, so that it is never a run's id, and
-/// ending with no `-`.
+/// It is the `name` of its settings' `[deployment]`: of a-z, 0-9 and `-`, starting with a
+/// letter, so that it is never a run's id, and ending with no `-`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Name(String);
 
-pub const MAX_CONTROLLER_NAME_BYTES: usize = 16;
+const MAX_CONTROLLER_NAME_BYTES: usize = 16;
 
 impl TryFrom<String> for Name {
     type Error = String;
@@ -32,8 +32,8 @@ impl TryFrom<String> for Name {
         if !fits {
             return Err(format!(
                 "`{}` is not a controller's name: give the `name` of its settings' `[deployment]`, \
-                 1 to {MAX_CONTROLLER_NAME_BYTES} of a-z, 0-9 and `-`, starting with a letter and ending with \
-                 no `-`",
+                 1 to {MAX_CONTROLLER_NAME_BYTES} of a-z, 0-9 and `-`, starting with a letter and \
+                 ending with no `-`",
                 name.escape_debug()
             ));
         }
@@ -68,6 +68,7 @@ impl fmt::Display for Name {
 /// A host, by its name or its IP address, and a port: `host:port`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Address {
     /// A name of letters, digits, `.` and `-` that starts with a letter or a digit, or an IP
     /// address, without brackets, so never an option of `ssh`.

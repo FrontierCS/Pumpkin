@@ -63,6 +63,7 @@ struct Controllers {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct Tables {
     /// A standalone BuildKit daemon, reached through `buildctl`, that builds every provider's
     /// images.
@@ -78,8 +79,15 @@ struct Tables {
     /// reaches the one upstream that serves every model it allows.
     #[serde(default)]
     upstreams: Upstreams,
-    /// The person's controllers, by name, each under the key of how the client finds it.
+    /// The person's controllers, by name, each under the key of how the client finds it. The name
+    /// is the `name` of its settings' `[deployment]`.
     controllers: Option<BTreeMap<controller::Name, ControllerTable>>,
+}
+
+/// The keys of `pumpkin.toml`.
+#[cfg(feature = "schemars")]
+pub fn schema() -> schemars::Schema {
+    schemars::schema_for!(Tables)
 }
 
 pub struct Controller {
@@ -99,6 +107,7 @@ pub enum Find {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema, Serialize))]
 pub enum Interface {
     /// Its private address, which a machine in the controller's VPC reaches, or one behind a VPN
     /// that translates its addresses into the VPC's.
@@ -120,6 +129,7 @@ impl Interface {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 enum ControllerTable {
     /// One that deploy/aws made: the client finds it by its tag, starts it if it's stopped, and
     /// reaches it at the address `ssh_interface` names.
@@ -130,6 +140,7 @@ enum ControllerTable {
 
 #[derive(Deserialize)]
 #[serde(expecting = "a table of the controller's `region`, and its `ssh_interface` and `modal`")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct AwsController {
     /// The AWS region that deploy/aws was applied in.
     region: aws::Region,
@@ -143,6 +154,7 @@ struct AwsController {
 
 #[derive(Deserialize)]
 #[serde(expecting = "a table of the controller's `address`")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct SshController {
     /// The address of its sshd.
     address: controller::Address,
@@ -186,6 +198,7 @@ pub struct Sent {
 
 #[derive(Deserialize)]
 #[serde(expecting = "a table of the provider's settings, which may be empty")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ContainerdConfig {
     /// The absolute path of the daemon's Unix socket.
     #[serde(default = "default_containerd_socket")]
@@ -203,11 +216,11 @@ fn is_default_read_idle(idle: &route::ReadIdle) -> bool {
     *idle == route::ReadIdle::default()
 }
 
-pub fn default_containerd_socket() -> PathBuf {
+fn default_containerd_socket() -> PathBuf {
     PathBuf::from(containerd::DEFAULT_SOCKET)
 }
 
-pub fn default_containerd_namespace() -> String {
+fn default_containerd_namespace() -> String {
     "pumpkin".to_owned()
 }
 
@@ -229,6 +242,7 @@ impl ContainerdConfig {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 enum RawKind {
     /// Sandboxes on the machine's containerd daemon. Its one class, `container`, offers the
     /// machine's online CPUs and its memory, the CPU flags that /proc/cpuinfo lists for every
@@ -261,6 +275,7 @@ pub enum RemoteKind {
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Gateway {
     /// This machine's address on the envelope's network, with a port that the envelope's
     /// security group allows, which EC2 sandboxes dial. A run that places a role on EC2 needs it.
@@ -272,14 +287,17 @@ pub struct Providers<T>(BTreeMap<Name, T>);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Upstreams(BTreeMap<Name, Upstream>);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct Upstream {
     /// The base URL of its API: the URL of the API's endpoint without the endpoint's own path,
     /// such as `https://api.anthropic.com/v1` for Anthropic's Messages API. It is https, or http
-    /// to a loopback IP address, such as 127.0.0.1 but not localhost.
+    /// to a loopback IP address, such as 127.0.0.1 but not localhost. It has no query or fragment,
+    /// and loses a trailing `/`.
     #[serde(deserialize_with = "base")]
     url: String,
     /// The file that holds its key, below this file's directory unless the path is absolute. The
@@ -287,6 +305,7 @@ struct Upstream {
     key_file: PathBuf,
     /// The longest a single upstream read may wait, in seconds. The request deadline still applies.
     #[serde(default, skip_serializing_if = "is_default_read_idle")]
+    #[cfg_attr(feature = "schemars", schemars(extend("default" = route::ReadIdle::default())))]
     idle_read_timeout_seconds: route::ReadIdle,
     /// The models it serves. No model is listed twice, under one upstream or two.
     models: Vec<Model>,
@@ -294,6 +313,7 @@ struct Upstream {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct Model {
     /// The name that a route allows.
     name: ModelName,
@@ -564,7 +584,6 @@ impl Upstreams {
     }
 }
 
-/// It has no query or fragment, and loses a trailing `/`.
 fn base<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let url = String::deserialize(deserializer)?;
     if url.contains(['?', '#']) {
@@ -588,7 +607,6 @@ fn endpoint(base: &str, api: Api) -> String {
     format!("{base}{path}")
 }
 
-/// It is written `ip:port`, without a host name.
 fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<GatewayAddress>, D::Error> {
     let address = String::deserialize(deserializer)?;
     let parsed: SocketAddr = address.parse().map_err(|_| {

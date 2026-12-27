@@ -14,6 +14,7 @@ process.workspace = true
 recipe.workspace = true
 rustls.workspace = true
 schema.workspace = true
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

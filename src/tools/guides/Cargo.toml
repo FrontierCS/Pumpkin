@@ -1,0 +1,22 @@
+[package]
+name = "guides"
+description = "Keeps the tables of keys in Pumpkin's guides as its types document them."
+edition.workspace = true
+
+# Off by default, as each build of the workspace would otherwise derive the schemas.
+[features]
+schemars = ["dep:schemars", "config/schemars"]
+
+[[test]]
+name = "it"
+required-features = ["schemars"]
+
+[dependencies]
+config.workspace = true
+expect-test.workspace = true
+schema.workspace = true
+schemars = { workspace = true, optional = true }
+serde_json.workspace = true
+
+[lints]
+workspace = true

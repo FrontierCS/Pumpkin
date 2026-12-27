@@ -24,7 +24,7 @@ pub use errors::{At, ParseError, ParseErrors, Part};
 
 /// The most seconds that a run's deadline, longest finalize grace and final timeout may add up to.
 ///
-/// A run's hard end adds its sandboxes' startups, each at most [`MAX_STARTUP_SECONDS`], so every
+/// A run's hard end adds its sandboxes' startups, each at most `MAX_STARTUP_SECONDS`, so every
 /// time derived from it fits the providers' timers and the log's times.
 pub const MAX_RUN_SECONDS: u64 = 30 * 24 * 60 * 60;
 
@@ -220,9 +220,9 @@ pub struct Class {
 }
 
 /// The most seconds that a sandbox's start may take: a day.
-pub const MAX_STARTUP_SECONDS: u64 = 24 * 60 * 60;
+const MAX_STARTUP_SECONDS: u64 = 24 * 60 * 60;
 
-/// How many seconds a sandbox's start may take, at most [`MAX_STARTUP_SECONDS`] seconds.
+/// In whole seconds.
 #[derive(
     Clone,
     Copy,
@@ -235,10 +235,11 @@ pub const MAX_STARTUP_SECONDS: u64 = 24 * 60 * 60;
     Deserialize
 )]
 #[serde(try_from = "u64", into = "u64")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct StartupSeconds(NonZeroU64);
 
 impl StartupSeconds {
-    /// `seconds`, if it is from 1 to [`MAX_STARTUP_SECONDS`].
+    /// `seconds`, if it is from 1 to `MAX_STARTUP_SECONDS`.
     pub const fn new(seconds: u64) -> Option<Self> {
         match NonZeroU64::new(seconds) {
             Some(seconds) if seconds.get() <= MAX_STARTUP_SECONDS => Some(Self(seconds)),
@@ -270,13 +271,13 @@ impl From<StartupSeconds> for u64 {
     }
 }
 
-pub const MAX_USD_PER_HOUR: f64 = 1e6;
+const MAX_USD_PER_HOUR: f64 = 1e6;
 
-/// A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`, at most
-/// [`MAX_USD_PER_HOUR`]: what an operator says a sandbox costs, which a run's record keeps beside
-/// the time it ran.
+/// A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`: what an
+/// operator says a sandbox costs, which a run's record keeps beside the time it ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "f64", into = "f64")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct UsdPerHour {
     micros: u64,
 }

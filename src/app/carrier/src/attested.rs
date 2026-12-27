@@ -38,6 +38,7 @@ const MAX_REASONS: usize = 4;
 /// listener binds but no sandbox can dial. Port 0 has the kernel pick one as the gateway binds,
 /// which suits the loopback, or a network that admits the kernel's ephemeral range.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct GatewayAddress(SocketAddr);
 
 impl TryFrom<SocketAddr> for GatewayAddress {

@@ -17,6 +17,7 @@ provider.workspace = true
 route.workspace = true
 rustix = { workspace = true, features = ["process"] }
 schema.workspace = true
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

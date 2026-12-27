@@ -10,6 +10,7 @@ use ureq::unversioned::transport::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ReadIdle(pub NonZeroU32);
 
 impl Default for ReadIdle {
