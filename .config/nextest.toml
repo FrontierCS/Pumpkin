@@ -14,14 +14,9 @@ retries = 2
 [profile.default.junit]
 path = "junit.xml"
 
-# Start the full-checkout scan alongside the first workspace tests.
-[[profile.default.overrides]]
-filter = 'package(xtask) & test(=tidy_repository::repository_tidy)'
-priority = 1
-
 # These only compute, so what slows them is a busy machine.
 [[profile.default.overrides]]
-filter = 'package(lang) | package(xtask) & test(=tidy_repository::repository_tidy)'
+filter = 'package(lang)'
 slow-timeout = { period = "5s", terminate-after = 12 }
 
 # The tests that need containerd and BuildKit, which `cargo xtask live containerd` runs: they

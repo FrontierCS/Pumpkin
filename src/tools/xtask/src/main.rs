@@ -27,7 +27,6 @@ mod live;
 mod release;
 mod repo;
 mod star;
-mod terraform;
 mod tidy;
 mod tools;
 mod wait;
@@ -50,10 +49,6 @@ fn try_main() -> Result<()> {
     match flags::Xtask::from_env_or_exit().subcommand {
         XtaskCmd::Fmt(args) => fmt::run(&repo, args.check),
         XtaskCmd::Ci(args) => ci::run(&repo, args.full),
-        XtaskCmd::Prose(mut args) => {
-            args.more_files.insert(0, args.file);
-            tidy::prose::check(&args.more_files)
-        }
         XtaskCmd::Test(args) => test(args.package.as_deref(), args.filter.as_deref()),
         XtaskCmd::Update(args) => match args.subcommand {
             UpdateCmd::Snapshots(args) => {
@@ -63,11 +58,8 @@ fn try_main() -> Result<()> {
         },
         XtaskCmd::AwsCertificates(_) => aws_certificates::write(),
         XtaskCmd::Live(args) => match args.subcommand {
-            LiveCmd::Containerd(_) if args.lost => {
-                Err("`--lost` is for `controller`: leave it out".into())
-            }
             LiveCmd::Containerd(_) => live::containerd(),
-            LiveCmd::Controller(_) => live::controller(args.lost),
+            LiveCmd::Controller(_) => live::controller(),
         },
         XtaskCmd::Embed(args) => {
             let profile = if args.release {
@@ -82,8 +74,7 @@ fn try_main() -> Result<()> {
             args.root,
             args.target.as_deref().unwrap_or(install::TARGET_TRIPLE),
         ),
-        XtaskCmd::Release(args) => release::run(&args.tag, args.publish, args.reproduce),
-        XtaskCmd::InstallTools(_) => tools::install(),
+        XtaskCmd::Release(args) => release::run(&args.tag, args.publish),
     }
 }
 

@@ -118,10 +118,6 @@ use_self = "warn"
 [profile.dev]
 debug = 0
 
-# The repository lint tokenizes every Rust file.
-[profile.dev.package.proc-macro2]
-opt-level = 1
-
 # Optimized, as tests hash files of tens of MiB, which unoptimized SHA-256 takes seconds over.
 [profile.dev.package.sha2]
 opt-level = 3
@@ -138,5 +134,5 @@ opt-level = 3
 panic = "abort"
 # An overflow is a bug too, so release builds check for it, as dev builds do, rather than wrap.
 overflow-checks = true
-# Name no directory of the machine that builds a release, so a rebuild elsewhere makes the same bytes.
+# Name no directory of the machine that builds a release.
 trim-paths = "object"

@@ -49,9 +49,9 @@ For a Rust API, use a rustdoc example with an assertion. `cargo xtask ci --full`
 CI has two tiers, and the author runs both by hand. GitHub runs nothing for a PR. `src/tools/xtask/src/ci.rs` orders the checks.
 
 - `cargo xtask ci` runs on every finished change.
-- `cargo xtask ci --full` also runs the slower checks that a release needs. An author runs it on a change to `sandboxd`, `ec2-boot` or the dependencies, features or linker settings they build with, to a doc comment or a doctest, or to `deploy/aws`. The maintainer of a release runs it on the release candidate.
+- `cargo xtask ci --full` also runs the slower checks that a release needs. An author runs it on a change to `sandboxd`, `ec2-boot` or the dependencies, features or linker settings they build with, or to a doc comment or a doctest. The maintainer of a release runs it on the release candidate.
 
-The repository lint is the test `tidy_repository::repository_tidy`, in `src/tools/xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, and test it in `src/tools/xtask/tests/it/main.rs`. API bans are in `.clippy.toml`, and test timeouts in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
+CI doesn't check `deploy/aws`. After a change to it, run `terraform fmt -recursive` there, and `terraform init -backend=false` and `terraform validate` in its example.
 
 CI retries a failed test. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run.
 

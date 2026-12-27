@@ -8,7 +8,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, Permissions};
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -100,38 +100,6 @@ pub const NEXTEST: Release = Release {
     member: Some("cargo-nextest"),
 };
 
-/// CI tests the minimum Terraform version in `deploy/aws/versions.tf`. The digest comes from
-/// the release's signed `SHA256SUMS`.
-pub const TERRAFORM: Release = Release {
-    name: "terraform",
-    version: "1.15.9",
-    url: "https://releases.hashicorp.com/terraform/1.15.9/terraform_1.15.9_linux_amd64.zip",
-    sha256: "76edd0b22d2f27d3d2e097cd793209646f719cf60f02ff3af626b07361137da1",
-    member: Some("terraform"),
-};
-
-/// CI tests the minimum AWS provider version in `deploy/aws/versions.tf`, also pinned in
-/// `deploy/aws/examples/team`. The digest comes from the release's signed `SHA256SUMS`.
-const AWS_PROVIDER: Release = Release {
-    name: "terraform-provider-aws",
-    version: "6.72.0",
-    url: "https://releases.hashicorp.com/terraform-provider-aws/6.72.0/terraform-provider-aws_6.72.0_linux_amd64.zip",
-    sha256: "2ffb6b2caaf320b61b406cff192d6e4303b64e32990b69384a056fe5af3d015b",
-    member: Some("terraform-provider-aws_v6.72.0_x5"),
-};
-
-const RELEASES: [Release; 9] = [
-    BSDTAR,
-    BUILDIFIER,
-    NODE,
-    PRETTIER,
-    TSC,
-    ZIG,
-    NEXTEST,
-    TERRAFORM,
-    AWS_PROVIDER,
-];
-
 const HOST_CC: &str = "host-cc";
 const MUSL_CC: &str = "musl-cc";
 
@@ -193,43 +161,6 @@ pub fn musl_build(build: &mut Command) -> Result<()> {
             "CFLAGS_x86_64_unknown_linux_musl",
             "-Xclang -source-date-epoch -Xclang 0",
         );
-    Ok(())
-}
-
-/// Prepares a `-plugin-dir` for registry-free `terraform init`.
-pub fn terraform_plugins() -> Result<PathBuf> {
-    let provider = fetched(AWS_PROVIDER)?;
-    let plugins = target_dir()?.join("terraform-plugins");
-    let dir = plugins
-        .join("registry.terraform.io/hashicorp/aws")
-        .join(AWS_PROVIDER.version);
-    fs::create_dir_all(&dir)
-        .map_err(|error| format!("making {} failed: {error}", dir.display()))?;
-    // Linking to the unpacked provider preserves the hash from registry-generated lockfiles, as
-    // Terraform's unpacked layout holds what the provider's zip holds:
-    // https://github.com/hashicorp/web-unified-docs/blob/45e8f63984f52111e8efbb7610095c195d31427a/content/terraform/v1.15.x/docs/cli/config/config-file.mdx#L259-L270
-    let Some(entry) = provider.parent() else {
-        unreachable!(
-            "{} has no parent, though `fetched` returns the release's cache entry joined with \
-             its member, which names a file at the top of the zip",
-            provider.display()
-        )
-    };
-    replace(&dir.join("linux_amd64"), |made| symlink(entry, made))?;
-    Ok(plugins)
-}
-
-pub fn install() -> Result<()> {
-    rustfmt()?;
-    for release in RELEASES {
-        let path = fetched(release)?;
-        println!(
-            "xtask: {} {} is at {}",
-            release.name,
-            release.version,
-            path.display()
-        );
-    }
     Ok(())
 }
 
@@ -362,12 +293,7 @@ fn fetch(release: Release, to: &Path) -> Result<()> {
         .args(["--proto", "=https", "--tlsv1.2", "--output"])
         .arg(to)
         .arg(url);
-    ran(&mut curl, step(STEP_TIMEOUT)).map_err(|error| {
-        format!(
-            "{error}: fetch {name} once online, or fetch every tool before going offline with \
-             `cargo xtask install-tools`"
-        )
-    })?;
+    ran(&mut curl, step(STEP_TIMEOUT))?;
     let bytes =
         fs::read(to).map_err(|error| format!("reading {} failed: {error}", to.display()))?;
     let found = self::sha256(&bytes);
@@ -393,27 +319,18 @@ pub fn bsdtar() -> Result<Command> {
     Ok(process::command(fetched(BSDTAR)?, Environment::Only(&[])))
 }
 
-/// Unpacks `archive` into `dir`, as a zip if its name ends in `.zip` and as a tar otherwise, then
-/// removes the archive.
+/// Unpacks `archive` into `dir`, then removes the archive.
 fn unpack(archive: &Path, dir: &Path) -> Result<()> {
-    let mut unpack = if archive.extension() == Some(OsStr::new("zip")) {
-        // Info-ZIP's unzip has no long options.
-        let mut unzip = process::command("unzip", Environment::Inherited);
-        unzip.arg("-q").arg(archive).arg("-d").arg(dir);
-        unzip
+    let mut tar = if archive.extension() == Some(OsStr::new("xz")) {
+        bsdtar()?
     } else {
-        let mut tar = if archive.extension() == Some(OsStr::new("xz")) {
-            bsdtar()?
-        } else {
-            process::command("tar", Environment::Inherited)
-        };
-        tar.args(["--extract", "--file"])
-            .arg(archive)
-            .arg("--directory")
-            .arg(dir);
-        tar
+        process::command("tar", Environment::Inherited)
     };
-    ran(&mut unpack, step(STEP_TIMEOUT))?;
+    tar.args(["--extract", "--file"])
+        .arg(archive)
+        .arg("--directory")
+        .arg(dir);
+    ran(&mut tar, step(STEP_TIMEOUT))?;
     fs::remove_file(archive)
         .map_err(|error| format!("removing {} failed: {error}", archive.display()).into())
 }

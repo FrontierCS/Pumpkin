@@ -18,7 +18,7 @@ Write each commit's subject, and the PR's title, as `<subsystem>: <summary>`.
 
 ## PR descriptions
 
-Say why the change is needed and how it meets that need, as the [writing guide](writing.md) says. Link the issue when it gives the reviewer context. Name the checks you ran. Draft the text outside the checkout, where neither Git nor the repository lint picks it up. Check it with `cargo xtask prose <file>`, which flags retired words and links to code at a moving revision. Disclose AI assistance with the `AI-assisted:` trailer that [AGENTS.md](../../AGENTS.md) describes. An agent may draft an issue or a PR, but you open it yourself, after reading and editing the draft. Be prepared to explain any code you submit.
+Say why the change is needed and how it meets that need, as the [writing guide](writing.md) says. Link the issue when it gives the reviewer context. Name the checks you ran. Draft the text outside the checkout, where Git doesn't pick it up. Disclose AI assistance with the `AI-assisted:` trailer that [AGENTS.md](../../AGENTS.md) describes. An agent may draft an issue or a PR, but you open it yourself, after reading and editing the draft. Be prepared to explain any code you submit.
 
 ## Reviewing a PR
 

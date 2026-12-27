@@ -121,7 +121,7 @@ The core's hard end is when it abandons an unfinished run. If the driver dies, c
 
 ### The run record
 
-Inside `runtime`, the `record` module owns the on-disk layout. Add a typed operation there when a new reader or writer needs data. State who consumes it and which failures it must survive. The repository check flags direct `fs` imports and paths elsewhere in `runtime/src`.
+Inside `runtime`, the `record` module owns the on-disk layout. Add a typed operation there when a new reader or writer needs data. State who consumes it and which failures it must survive.
 
 The driver holds the `driver.pid` lock while writing the record. Readers follow complete lines of `log.jsonl` and can read the workflow and provider data once the log appears. After the driver exits, a reap can record a lost run's failure and add deletion receipts.
 
