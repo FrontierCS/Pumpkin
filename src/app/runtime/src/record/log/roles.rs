@@ -31,7 +31,7 @@ pub struct Roles {
 
 impl Roles {
     pub fn of(ir: Option<&ir::Workflow>, provided: &Value) -> Self {
-        let roles = ir.map_or(&[][..], |ir| ir.roles.as_slice());
+        let roles = ir.map_or_default(|ir| ir.roles.as_slice());
         let gpus = (roles.iter())
             .filter_map(|role| Some((role.name.to_string(), role.needs.gpu.clone()?)));
         let companions = roles.iter().filter_map(|role| {

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use process::Environment;
 
 use crate::repo::STEP_TIMEOUT;
-use crate::{Result, built_binary, cargo, ran, release_binary, step, tools};
+use crate::{Result, built_binary, cargo, ran, release_binary, root, step, tools};
 
 #[expect(dead_code, reason = "xtask builds the files by the list alone")]
 #[path = "../../../app/embedded/build/files.rs"]
@@ -85,7 +85,9 @@ fn read(path: &Path) -> Result<Vec<u8>> {
 fn buildifier(dir: &Path, name: &str) -> Result<Vec<u8>> {
     let buildifier = tools::fetched(tools::BUILDIFIER)?;
     let stripped = dir.join(format!(".{name}.stripped.{}", std::process::id()));
-    let libdir = tools::rustc(&["--print", "target-libdir"])?;
+    let mut rustc = process::command("rustc", Environment::Inherited);
+    rustc.current_dir(root()).args(["--print", "target-libdir"]);
+    let libdir = crate::read(&mut rustc, STEP_TIMEOUT)?;
     let Some(libdir) = Path::new(&libdir).parent() else {
         return Err(format!("rustc's target-libdir {libdir} has no parent: expected one").into());
     };

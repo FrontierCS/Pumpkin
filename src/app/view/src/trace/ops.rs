@@ -118,7 +118,7 @@ impl Ops {
         ) else {
             return;
         };
-        let actions = actions.as_array().map_or(&[][..], Vec::as_slice);
+        let actions = actions.as_array().map_or_default(Vec::as_slice);
         let reply = (actions.iter())
             .find(|action| action["kind"] == "reply")
             .map_or(&Value::Null, |action| &action["reply"]);

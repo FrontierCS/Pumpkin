@@ -33,7 +33,7 @@ impl Host {
     /// Parses a URI host (as returned by `http::uri::Authority::host()`, where IPv6 literals are
     /// bracketed).
     fn parse_uri_host(raw: &str) -> Option<Self> {
-        if let Some(inside) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Some(inside) = raw.strip_circumfix('[', ']') {
             return inside.parse::<Ipv6Addr>().ok().map(Self::Ipv6);
         }
         let lower = raw.to_ascii_lowercase();

@@ -45,7 +45,7 @@ pub fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     let mut installs = Vec::new();
     for entry in fs::read_dir(&dir).context(dir.display())? {
         let entry = entry.context(dir.display())?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+        let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
         if Sha256Digest::from_hex(&name).is_none() {

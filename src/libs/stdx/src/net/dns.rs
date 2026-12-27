@@ -71,10 +71,7 @@ impl Resolver {
         if now >= by {
             return Err(ErrorKind::TimedOut.into());
         }
-        let literal = host
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(host);
+        let literal = host.strip_circumfix('[', ']').unwrap_or(host);
         if let Ok(ip) = literal.parse() {
             return Ok(Lookup::Ready(vec![SocketAddr::new(ip, port)]));
         }

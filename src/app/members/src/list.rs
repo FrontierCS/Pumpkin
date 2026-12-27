@@ -107,7 +107,7 @@ impl Members {
             let command = forced(member).replace('"', "\\\"");
             let comment = comment
                 .as_ref()
-                .map_or_else(String::new, |comment| format!(" {comment}"));
+                .map_or_default(|comment| format!(" {comment}"));
             let _ = writeln!(
                 lines,
                 "restrict,command=\"{command}\" ssh-ed25519 {blob} {member}{comment}"

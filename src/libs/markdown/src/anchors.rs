@@ -286,10 +286,7 @@ fn rendered(content: &str) -> String {
 /// A code span's text from what its backticks enclose: one space at each end goes, if both
 /// ends have one and the code isn't all spaces.
 fn code(inner: &str) -> &str {
-    match inner
-        .strip_prefix(' ')
-        .and_then(|inner| inner.strip_suffix(' '))
-    {
+    match inner.strip_circumfix(' ', ' ') {
         Some(stripped) if !inner.trim().is_empty() => stripped,
         _ => inner,
     }

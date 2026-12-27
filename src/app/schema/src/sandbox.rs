@@ -428,7 +428,7 @@ pub fn read_route(reader: &mut impl Read) -> io::Result<CompanionName> {
         })?;
         if byte == b'\n' {
             // Bytes that aren't UTF-8 read as characters that no name holds.
-            let name = String::from_utf8_lossy(&name).into_owned();
+            let name = String::from_utf8_lossy_owned(name);
             return CompanionName::try_from(name).map_err(|error| {
                 let message = format!("the route names no companion: {error}");
                 io::Error::new(io::ErrorKind::InvalidData, message)

@@ -752,10 +752,7 @@ fn percent_decode_grpc_message(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    match String::from_utf8(out) {
-        Ok(text) => text,
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-    }
+    String::from_utf8_lossy_owned(out)
 }
 
 fn hex_value(byte: u8) -> Option<u8> {

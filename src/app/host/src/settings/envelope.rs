@@ -162,7 +162,7 @@ pub fn drained(named: &str, drain: &Drain) -> String {
     let why = drain
         .reason
         .as_ref()
-        .map_or_else(String::new, |why| format!(" ({why})"));
+        .map_or_default(|why| format!(" ({why})"));
     format!(
         "{named} hold `drain`{why}: the controller's admin is draining it for a cutover, so it \
          starts no job while the jobs it runs end: run this one again once the admin has removed \

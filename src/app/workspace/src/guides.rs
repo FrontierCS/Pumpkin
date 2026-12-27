@@ -41,7 +41,7 @@ impl Collection {
         };
         match self {
             Self::Docs => {
-                let stem = name.strip_suffix(".md").unwrap_or(name);
+                let stem = name.trim_suffix(".md");
                 if word(stem) {
                     return Ok(format!("{stem}.md"));
                 }
@@ -68,7 +68,7 @@ impl Collection {
         for child in fs::read_dir(dir).context(dir.display())? {
             let child = child.context(dir.display())?;
             let path = child.path();
-            let Some(name) = child.file_name().to_str().map(str::to_owned) else {
+            let Ok(name) = child.file_name().into_string() else {
                 continue;
             };
             match self {

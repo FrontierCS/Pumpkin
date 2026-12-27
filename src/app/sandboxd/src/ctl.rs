@@ -292,7 +292,7 @@ fn parse_grant(grant: &OsStr) -> Result<Name, String> {
 /// The payload file's canonical path, as the request's body: absolute, and through no symbolic
 /// link.
 fn payload_path(file: &Path) -> Result<Vec<u8>, String> {
-    if file.as_os_str().is_empty() {
+    if file.is_empty() {
         return Err("the payload file's path is empty: name a file".to_owned());
     }
     // Absolute, since `sandboxd`'s working directory isn't the caller's, and through no link,

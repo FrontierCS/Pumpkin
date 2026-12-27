@@ -254,10 +254,10 @@ impl Scan {
             return false;
         }
         let began = self.began;
-        while let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
-            self.hold(&bytes[..end]);
+        while let Some((line, rest)) = bytes.split_once(|&byte| byte == b'\n') {
+            self.hold(line);
             self.line();
-            bytes = &bytes[end + 1..];
+            bytes = rest;
         }
         self.hold(bytes);
         !began && self.began

@@ -365,8 +365,8 @@ fn lanes(progress: &Progress, talk: Option<&Talk>) -> Vec<Value> {
         let answered = talk.and_then(|talk| talk.answered.get(&caller));
         let failed = talk.and_then(|talk| talk.failed.get(&caller));
         let (answered, failed) = (
-            answered.map_or(&[][..], Vec::as_slice),
-            failed.map_or(&[][..], Vec::as_slice),
+            answered.map_or_default(Vec::as_slice),
+            failed.map_or_default(Vec::as_slice),
         );
         json["answers"] = json!({ "count": answered.len(), "failed": failed.len() });
         let (answered, failed) = ticks(answered, failed, span);

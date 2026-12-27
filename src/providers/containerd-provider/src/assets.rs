@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io;
+use std::mem::DropGuard;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -151,7 +152,8 @@ impl Assets for AssetCache {
             .create(&self.dir);
         made.context(self.dir.display())?;
         let lock = self.dir.join(format!(".{}.lock", digest.hex()));
-        let lock = provider::lock_asset(&lock, interrupted)?;
+        // Declared before `staging`, so held until that is removed.
+        let _lock = provider::lock_asset(&lock, interrupted)?;
         // Re-check under the lock in case a concurrent publish finished first.
         if fs::exists(&entry).context(entry.display())? {
             return Ok(PublishedAsset {
@@ -159,31 +161,31 @@ impl Assets for AssetCache {
                 fetched: false,
             });
         }
-        let staging = Staging {
-            dir: self.dir.join(format!(".{}.part", digest.hex())),
-            _lock: lock,
-        };
+        let staging = self.dir.join(format!(".{}.part", digest.hex()));
+        let staging = DropGuard::new(staging, |dir| {
+            let _ = remove(&dir);
+        });
         // Clean up any partial staging directory left by a crashed lock holder.
-        match remove(&staging.dir) {
+        match remove(&staging) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            removed => removed.context(format_args!("removing {}", staging.dir.display()))?,
+            removed => removed.context(format_args!("removing {}", staging.display()))?,
         }
         let by = Deadline::after(FETCH_TIMEOUT);
         let mut dirs = BTreeSet::new();
         for file in files.as_slice() {
-            self.fetch(&staging.dir, file, by)?;
+            self.fetch(&staging, file, by)?;
             let below = Path::new(file.path.as_str()).ancestors().skip(1);
-            dirs.extend(below.map(|dir| staging.dir.join(dir)));
+            dirs.extend(below.map(|dir| staging.join(dir)));
         }
         for dir in &dirs {
             let read_only = fs::set_permissions(dir, Permissions::from_mode(0o555));
             read_only.context(dir.display())?;
             sync(dir)?;
         }
-        let renamed = fs::rename(&staging.dir, &entry);
+        let renamed = fs::rename(&*staging, &entry);
         renamed.context(format_args!(
             "renaming {} to {}",
-            staging.dir.display(),
+            staging.display(),
             entry.display()
         ))?;
         sync(&self.dir)?;
@@ -191,18 +193,6 @@ impl Assets for AssetCache {
             reference,
             fetched: true,
         })
-    }
-}
-
-// Drop removes `dir` before releasing `_lock`.
-struct Staging {
-    dir: PathBuf,
-    _lock: File,
-}
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = remove(&self.dir);
     }
 }
 

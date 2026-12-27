@@ -549,9 +549,7 @@ fn from(words: &str, named: &Named<'_>) -> Result<Option<String>, String> {
 // before the first `FROM` declares, so that Docker would expand it to another value, and one that
 // the build isn't given.
 fn expanded<'n>(image: &str, named: &'n Named<'_>) -> Result<Option<&'n str>, String> {
-    let braced = image
-        .strip_prefix("${")
-        .and_then(|rest| rest.strip_suffix('}'));
+    let braced = image.strip_circumfix("${", '}');
     let Some(variable) = braced.or_else(|| image.strip_prefix('$')) else {
         return Ok(None);
     };

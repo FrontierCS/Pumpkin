@@ -307,10 +307,7 @@ fn decode_string(input: &[u8], pos: &mut usize, max_len: usize) -> Result<String
         }
         raw.to_vec()
     };
-    Ok(match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-    })
+    Ok(String::from_utf8_lossy_owned(bytes))
 }
 
 /// Decodes a canonical Huffman string

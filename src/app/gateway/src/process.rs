@@ -1,46 +1,14 @@
 //! A command's stream on a sandbox session, from reservation through its reported exit.
 
 use std::io;
+use std::mem::DropGuard;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use schema::sandbox::{Launch, ToSandbox};
 use stdx::time::Clock;
 
-use super::{Bound, Process, Route, Session, Shared};
-
-struct ReservedStart {
-    stream: u32,
-    shared: Arc<Shared>,
-    replies: Receiver<Result<(), String>>,
-    running: bool,
-}
-
-impl ReservedStart {
-    fn send(mut self, launch: Launch, by: Bound<'_, impl Clock>) -> io::Result<()> {
-        self.shared.send(
-            &ToSandbox::Start {
-                stream: self.stream,
-                launch,
-            },
-            &[],
-            by,
-        )?;
-        self.shared.done(&self.replies, by)?;
-        // The reader removes a running command's route at its exit.
-        self.running = true;
-        Ok(())
-    }
-}
-
-impl Drop for ReservedStart {
-    fn drop(&mut self) {
-        if !self.running {
-            self.shared.close(self.stream);
-        }
-    }
-}
+use super::{Bound, Process, Route, Session};
 
 impl<C: Clock> Session<C> {
     /// Starts a command. Its [`crate::Arrival::Exited`] names the returned process.
@@ -66,14 +34,16 @@ impl<C: Clock> Session<C> {
             session: self.id,
             stream,
         };
-        let reserved = ReservedStart {
-            stream,
-            shared: Arc::clone(&self.shared),
-            replies,
-            running: false,
-        };
+        let shared = DropGuard::new(Arc::clone(&self.shared), move |shared| shared.close(stream));
         let clock = self.clock.clone();
-        let send = move |launch, by| reserved.send(launch, Bound { clock: &clock, by });
+        let send = move |launch, by| {
+            let by = Bound { clock: &clock, by };
+            shared.send(&ToSandbox::Start { stream, launch }, &[], by)?;
+            shared.done(&replies, by)?;
+            // The reader removes a running command's route at its exit.
+            DropGuard::dismiss(shared);
+            Ok(())
+        };
         Ok((process, send))
     }
 

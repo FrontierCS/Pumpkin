@@ -130,7 +130,7 @@ impl<W: Write> Relay<W> {
     /// Ends the line that the relayed output has begun, if any, so that what follows starts a line
     /// of its own.
     pub fn end_line(&mut self) -> io::Result<()> {
-        let split = String::from_utf8_lossy(&mem::take(&mut self.split)).into_owned();
+        let split = String::from_utf8_lossy_owned(mem::take(&mut self.split));
         self.show(&split)?;
         if self.mid_line {
             self.to.write_all(b"\n")?;

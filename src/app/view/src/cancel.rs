@@ -131,7 +131,7 @@ impl Cancel {
         (file.take(SAID_MAX_BYTES))
             .read_to_end(&mut said)
             .context(path.display())?;
-        let said = String::from_utf8_lossy(&said).into_owned();
+        let said = String::from_utf8_lossy_owned(said);
         if ended
             && let Said::Saying(scratch) =
                 std::mem::replace(&mut self.said, Said::Said(said.clone()))

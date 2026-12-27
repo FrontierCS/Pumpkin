@@ -695,7 +695,7 @@ fn rerun(
         Container::Main => String::new(),
         Container::Companion(name) => format!(" --container {name}"),
     };
-    let timeout = timeout.map_or(String::new(), |seconds| format!(" --timeout {seconds}"));
+    let timeout = timeout.map_or_default(|seconds| format!(" --timeout {seconds}"));
     let words = core::iter::once(argv.program()).chain(argv.args().iter().map(String::as_str));
     let words: Vec<String> = words.map(quoted).collect();
     format!(

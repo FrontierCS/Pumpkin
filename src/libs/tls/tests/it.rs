@@ -313,7 +313,7 @@ fn within(
 fn read(mut stream: &Stream, expected: &str) -> String {
     let mut bytes = vec![0; expected.len()];
     match stream.read_exact(&mut bytes) {
-        Ok(()) => String::from_utf8_lossy(&bytes).into_owned(),
+        Ok(()) => String::from_utf8_lossy_owned(bytes),
         Err(error) => format!("{:?}: {error}", error.kind()),
     }
 }

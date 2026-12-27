@@ -847,16 +847,14 @@ fn replace(dir: &Path, name: &str, bytes: &[u8], lasts: Lasts) -> Result<(), Str
 /// Creates `dir` and its missing ancestors, and syncs the directory that gains each.
 fn create_dirs(dir: &Path) -> Result<(), String> {
     let missing: Vec<&Path> = (dir.ancestors())
-        .take_while(|path| !path.as_os_str().is_empty() && !path.exists())
+        .take_while(|path| !path.is_empty() && !path.exists())
         .collect();
     (DirBuilder::new().recursive(true).mode(DIR_MODE))
         .create(dir)
         .context(dir.display())?;
     for made in missing.into_iter().rev() {
         // The parent of a relative path's first component is the empty path: the current directory.
-        let parent = made
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty());
+        let parent = made.parent().filter(|parent| !parent.is_empty());
         sync_dir(parent.unwrap_or(Path::new(".")))?;
     }
     Ok(())
