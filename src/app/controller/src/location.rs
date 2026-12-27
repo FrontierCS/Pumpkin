@@ -16,9 +16,8 @@ use super::{Address, Name, locked};
 // A burst of commands should share a failed lookup until the next retry.
 const FAILURE_KEPT: Duration = controller_link::retry::AGAIN[1];
 
-// Existing workspaces store EC2 locations as an untagged pair of instance and address.
 #[derive(Deserialize, Serialize)]
-#[serde(untagged)]
+#[serde(rename_all = "snake_case")]
 pub enum Located {
     Ec2 { instance: String, address: IpAddr },
     Address(Address),

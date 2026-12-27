@@ -15,25 +15,15 @@ use aws_host::Principal;
 use controller_host::{Kind, Target};
 
 use self::flags::PROGRAM as ADMIN;
-use super::{Asked, Command, Refusal, help_of, invalid, named, needed, one_of, printed};
+use super::{Command, Refusal, help_of, invalid, needed, one_of, read};
 
 pub const NAME: &str = install::File::PumpkinAdmin.name();
 
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusal> {
-    let args: Vec<OsString> = args.into_iter().collect();
-    let asked = Asked::of(&ADMIN, &args);
-    if let Some(print) = printed(&ADMIN, &args, &asked) {
-        return Ok(print);
-    }
-    let help = match asked.command {
-        Some(command) => format!("{NAME} {} --help", command.name),
-        None => format!("{NAME} --help"),
-    };
-    let parsed = named(&ADMIN, &args, &asked)
-        .and_then(|()| flags::PumpkinAdmin::from_vec(args).map_err(|error| error.to_string()));
-    parsed
-        .and_then(|parsed| command_of(parsed.subcommand))
-        .map_err(|message| Refusal { message, help })
+    read(&ADMIN, args, |args| {
+        let parsed = flags::PumpkinAdmin::from_vec(args).map_err(|error| error.to_string())?;
+        command_of(parsed.subcommand)
+    })
 }
 
 fn command_of(command: flags::PumpkinAdminCmd) -> Result<Command, String> {

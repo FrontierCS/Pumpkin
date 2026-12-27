@@ -58,14 +58,14 @@ fn live_driver(dir: &Path) -> Option<i64> {
 fn known_by_its_command() {
     let scratch = Scratch::new();
     let id = "20261123-120000-0a000001";
-    let driver = scratch.pumpkin(&["driver", "1", id, "operator", "--", "run", "task.star"]);
+    let driver = scratch.pumpkin(&["driver", "1", id, "--", "run", "task.star"]);
     check(
         &scratch,
         [driver],
         false,
         &[],
         &expect![[r#"
-            $ pumpkin driver 1 20261123-120000-0a000001 operator -- run task.star
+            $ pumpkin driver 1 20261123-120000-0a000001 -- run task.star
             exit status: Some(1)
             pumpkin: `run` ended before its driver asked to end with it"#]],
     );

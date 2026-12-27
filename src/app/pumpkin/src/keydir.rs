@@ -12,7 +12,7 @@ use members::Members;
 use stdx::Context as _;
 use voice::Exit;
 
-/// Checks the keys of the members' files in `dir`, as the controller parses them. Returns 0.
+/// Checks the keys of the members' files in `dir`, as the controller parses them.
 pub fn check(dir: &Path) -> Result<Exit, String> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).context(dir.display())? {

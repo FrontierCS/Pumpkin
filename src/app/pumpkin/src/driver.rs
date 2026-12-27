@@ -10,12 +10,11 @@
 //! the pipe.
 //!
 //! The driver's arguments are `run`'s process ID, the run's id, which `run` mints
-//! ([`runtime::new_id`]), who reads what it says ([`crate::Reader`]), and, after `--`, `run`'s
-//! own: the driver also builds the task's images. Its standard output is a pipe
-//! to `run`, which carries at most two lines: the run's id once its record is locked
-//! ([`locked`]), then [`STARTED`] once the run has started ([`announce`]). Before the second,
-//! the driver withdraws the kernel's signal and leaves `run`'s session, so no signal aimed at
-//! `run` reaches a run that `run` says has started.
+//! ([`runtime::new_id`]), and, after `--`, `run`'s own: the driver also builds the task's images.
+//! Its standard output is a pipe to `run`, which carries at most two lines: the run's id once its
+//! record is locked ([`locked`]), then [`STARTED`] once the run has started ([`announce`]). Before
+//! the second, the driver withdraws the kernel's signal and leaves `run`'s session, so no signal
+//! aimed at `run` reaches a run that `run` says has started.
 
 use std::env;
 use std::ffi::{CStr, OsString};
@@ -58,9 +57,9 @@ pub enum Handoff {
 }
 
 impl Driver {
-    /// Starts the driver of the run `id`, which takes this process's ID, `id` and `reader`, then
-    /// parses `args` as `pumpkin run`'s.
-    pub fn spawn(id: &RunTag, reader: crate::Reader, args: &[OsString]) -> Result<Self, String> {
+    /// Starts the driver of the run `id`, which takes this process's ID and `id`, then parses
+    /// `args` as `pumpkin run`'s.
+    pub fn spawn(id: &RunTag, args: &[OsString]) -> Result<Self, String> {
         let (pipe, output) = io::pipe().context("making the driver's pipe failed")?;
         // `pumpkin` itself, even if its file is replaced meanwhile.
         let mut command = process::command("/proc/self/exe", Environment::Inherited);
@@ -78,7 +77,6 @@ impl Driver {
             .arg("driver")
             .arg(std::process::id().to_string())
             .arg(id.as_str())
-            .arg(reader.word())
             .arg("--")
             .args(args);
         let child = process::spawn(&mut command, Stdio::null(), output.into(), Stdio::inherit());

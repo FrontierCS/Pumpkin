@@ -147,8 +147,6 @@ fn documented_defaults() {
 fn usage_distinguishes_semantic_requirements_and_internal_commands() {
     let top = raw(Scratch::pumpkin, &["--help"]);
     assert!(!top.contains("driver"));
-    let controller = raw(Scratch::pumpkin, &["controller", "--help"]);
-    assert!(!controller.contains("boot"));
     let job = raw(Scratch::pumpkin, &["controller", "job", "--help"]);
     assert!(job.contains("controller job --tree <sha256> <id> -- <command>..."));
     let run = raw(Scratch::pumpkin, &["run", "--help"]);

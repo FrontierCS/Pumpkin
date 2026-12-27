@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use carrier::{Dialer, GatewayAddress, Listener};
 use containerd_provider::Containerd;
 use ec2::Ec2;
 use embedded::Embedded;
-use engine::{BuildKit, Registry, RegistryTarget};
+use engine::{BuildKit, BuildKitConfig, Registry, RegistryTarget};
 use lang::SourceMap;
 use modal::Modal;
 use placement::{ByProvider, Placed};
@@ -18,6 +18,7 @@ use provider::{Provider, RunTag};
 use runtime::{Budgets, ModelRoutes, Record, Recorded, Run, System, TokenPrices};
 use rustix::process::{Resource, Signal};
 use schema::ir::{ModelName, Name};
+use schema::words::counted;
 use schema::workflow::{ByRole, Class, ParseErrors, Workflow};
 use stdx::Context;
 use task::{Bodies, Sources, arg_flags};
@@ -26,43 +27,35 @@ use voice::{Exit, advise, next, print, say, say_painted};
 use workspace::{Workspace, absolute_utf8};
 
 use crate::driver::{Driver, Handoff};
-use crate::{Reader, cli, closing_problems, config_path, driver, runs_dir};
+use crate::{cli, driver, runs_dir};
 
-pub fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, String> {
-    let given = match &flags.recording {
-        cli::Recording::Here(given) => given.clone(),
-        cli::Recording::On(_) => None,
-    };
-    let (_, runs) = runs_dir(given)?;
-    let cli::Waiting(wait) = flags.wait;
-    let flags = cli::Run {
-        recording: match flags.recording {
-            cli::Recording::Here(given) => cli::Recording::Here(given.map(|_| runs.clone())),
-            on @ cli::Recording::On(_) => on,
-        },
-        ..flags
-    };
+pub fn start(id: &RunTag, run: &cli::Run) -> Result<Exit, String> {
+    let (_, runs) = runs_dir(run.recording.runs())?;
     let mut args: Vec<OsString> = vec!["run".into()];
-    for (flag, value) in flags.given() {
-        args.extend([flag.into(), value.into()]);
+    match &run.recording {
+        cli::Recording::Here(None) => {}
+        cli::Recording::Here(Some(_)) => args.extend(["--runs".into(), runs.clone().into()]),
+        cli::Recording::On(name) => {
+            args.extend(["--controller".into(), name.to_string().into()]);
+        }
     }
-    if let cli::Recording::On(controller) = &flags.recording {
-        args.extend(["--controller".into(), controller.to_string().into()]);
+    if let Some(config) = &run.config {
+        args.extend(["--config".into(), config.into()]);
     }
-    args.extend(arg_flags(&flags.args.0).map(OsString::from));
-    args.extend(["--".into(), flags.entry.path().into()]);
-    let handoff = Driver::spawn(id, reader, &args)?.started(Path::new(&runs))?;
+    args.extend(arg_flags(&run.args).map(OsString::from));
+    args.extend(["--".into(), run.entry.path().into()]);
+    let handoff = Driver::spawn(id, &args)?.started(Path::new(&runs))?;
     let named = &next::At::Runs(runs);
     match handoff {
         Handoff::Started(record) => {
             let id = record.id();
             say(format_args!("run {id} started"));
-            if let Some(printed) = wait {
+            if let Some(printed) = run.wait {
                 following(&record, "run");
                 let ending = followed(&record)?;
                 return end(&record, &ending, printed, named);
             }
-            if reader == Reader::Operator {
+            if let cli::Recording::Here(_) = run.recording {
                 advise("follow it", &next::of_run("wait", named, id));
                 advise("stop it", &next::of_run("cancel", named, id));
             }
@@ -72,9 +65,12 @@ pub fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, Strin
             Ok(Exit::Success)
         }
         Handoff::Ended(status, record) => {
-            let printed = wait.unwrap_or(Printed::Nothing);
+            let printed = run.wait.unwrap_or(Printed::Nothing);
             // The client follows a controller's record and gives commands for its own machine.
-            let local = record.as_ref().filter(|_| reader == Reader::Operator);
+            let local = match run.recording {
+                cli::Recording::Here(_) => record.as_ref(),
+                cli::Recording::On(_) => None,
+            };
             unstarted(status, local, named, printed)
         }
     }
@@ -107,32 +103,43 @@ fn unstarted(
 
 fn recorded_args(run: &cli::Run) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
-    for (flag, path) in run.given() {
-        let what = format!("the path that `{flag}` names");
-        words.extend([flag.to_owned(), absolute_utf8(path, &what)?]);
+    let paths = [
+        ("--runs", run.recording.runs()),
+        ("--config", run.config.as_deref()),
+    ];
+    for (flag, path) in paths {
+        if let Some(path) = path {
+            let what = format!("the path that `{flag}` names");
+            words.extend([flag.to_owned(), absolute_utf8(path, &what)?]);
+        }
     }
-    words.extend(arg_flags(&run.args.0));
+    words.extend(arg_flags(&run.args));
     words.push(absolute_utf8(run.entry.path(), "the entry")?);
     Ok(words)
 }
 
 pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
-    let (id, reader, run) = driver_started(driver)?;
+    let (id, run) = driver_started(driver)?;
     let words = recorded_args(&run)?;
-    let again = (reader == Reader::Operator).then(|| next::run_again(&words));
-    let given = match &run.recording {
-        cli::Recording::Here(runs) => runs.clone(),
-        cli::Recording::On(_) => None,
+    // A client says how to run a job again, and `operator_args` holds that for it.
+    let (again, unit, operator_args) = match &run.recording {
+        cli::Recording::Here(_) => (Some(next::run_again(&words)), None, None),
+        cli::Recording::On(_) => {
+            let unit = format!("{}.service", controller_host::unit_name(&id));
+            let operator_args = controller_host::operator_args(&id)?;
+            (None, Some(unit), Some(operator_args))
+        }
     };
-    let (runs, _) = runs_dir(given)?;
-    let config = config_path(run.config.clone())?;
+    let (runs, _) = runs_dir(run.recording.runs())?;
+    let config = (run.config.as_ref())
+        .map_or_else(config::default_path, |config| Ok(PathBuf::from(config)))?;
     let sandboxd = embedded::path(Embedded::Sandboxd).map_err(|error| {
         format!("a run's sandboxes run the `sandboxd` that `pumpkin` embeds: {error}")
     })?;
     let caught = stdx::signal::catch(&[Signal::INT, Signal::TERM, Signal::HUP]);
     caught.context("setting the handlers of SIGINT, SIGTERM and SIGHUP failed")?;
     let mut buildkit = None;
-    let prepared = build_local(&id, &run, &config, &mut buildkit, reader);
+    let prepared = build_local(&id, &run, &config, &mut buildkit);
     let Prepared {
         placed,
         placed_on,
@@ -146,15 +153,7 @@ pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
         .as_ref()
         .map(|address| listen(address, &config))
         .transpose()?;
-    let pushed = placed_on.iter().filter(|(_, connected)| connected.pushes());
-    let names: Vec<String> = pushed.map(|(name, _)| format!("`{name}`")).collect();
     let on = placed_on.as_ref().map(Connected::provider);
-    let unit = (reader == Reader::Follower)
-        .then(|| format!("{}.service", controller_host::unit_name(&id)));
-    let operator_args = match reader {
-        Reader::Operator => None,
-        Reader::Follower => Some(controller_host::operator_args(&id)?),
-    };
     let kept = Recorded {
         operator_args: operator_args.as_deref(),
         args: &words,
@@ -167,10 +166,13 @@ pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     };
     let prepared = Run::prepare(&System, placed, on, Path::new(&runs), id, models, kept)?;
     let (id, dir) = (prepared.id().to_owned(), prepared.dir().to_owned());
-    begun(&id, &dir, &names, reader);
+    if let cli::Recording::Here(_) = run.recording {
+        say(format_args!("run {id} records into {}", dir.display()));
+    }
+    say_publishing(&id, &placed_on);
     driver::locked(&id)?;
     let dialer = Dialer::new(tls::Client::trusting_roots(webpki_roots::TLS_SERVER_ROOTS));
-    let bodies = Bodies::new(&sources, &run.args.0);
+    let bodies = Bodies::new(&sources, &run.args);
     let executed = prepared.execute(
         &sandboxd,
         private.as_ref(),
@@ -189,10 +191,9 @@ pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-fn begun(id: &str, dir: &Path, pushing: &[String], reader: Reader) {
-    if reader == Reader::Operator {
-        say(format_args!("run {id} records into {}", dir.display()));
-    }
+fn say_publishing(id: &str, placed_on: &ByProvider<Connected<'_>>) {
+    let pushed = placed_on.iter().filter(|(_, connected)| connected.pushes());
+    let pushing: Vec<String> = pushed.map(|(name, _)| format!("`{name}`")).collect();
     if pushing.is_empty() {
         return;
     }
@@ -207,13 +208,8 @@ fn begun(id: &str, dir: &Path, pushing: &[String], reader: Reader) {
     ));
 }
 
-fn driver_started(driver: cli::Driver) -> Result<(RunTag, Reader, cli::Run), String> {
-    let cli::Driver {
-        run_pid,
-        id,
-        reader,
-        run,
-    } = driver;
+fn driver_started(driver: cli::Driver) -> Result<(RunTag, cli::Run), String> {
+    let cli::Driver { run_pid, id, run } = driver;
     driver::die_with_run(run_pid)?;
     rustix::thread::set_name(driver::NAME).context("naming the driver failed")?;
     // Each of the driver's sessions holds descriptors open while its sandbox lasts. The driver
@@ -226,12 +222,12 @@ fn driver_started(driver: cli::Driver) -> Result<(RunTag, Reader, cli::Run), Str
     limit.current = limit.maximum;
     let raised = rustix::process::setrlimit(Resource::Nofile, limit);
     raised.context("raising the driver's soft limit on open files to its hard limit failed")?;
-    let Some(run) = cli::parse(run).ok().and_then(cli::Command::into_run) else {
+    let Ok(cli::Command::Run(run)) = cli::parse(run) else {
         let refused = "the driver was asked for something other than `pumpkin run` asks of it: \
                        start a run with `pumpkin run`";
         return Err(refused.to_owned());
     };
-    Ok((id, reader, run))
+    Ok((id, run))
 }
 
 struct Prepared<'e> {
@@ -249,17 +245,16 @@ fn build_local<'e>(
     run: &cli::Run,
     config: &Path,
     buildkit: &'e mut Option<BuildKit>,
-    reader: Reader,
 ) -> Result<Prepared<'e>, String> {
-    let offered = match (reader, &run.recording) {
-        (Reader::Follower, cli::Recording::On(name)) => Offered::Controller { name },
-        _ => Offered::Here {
+    let offered = match &run.recording {
+        cli::Recording::Here(_) => Offered::Here {
             entry: Path::new(run.entry.path()),
             config,
         },
+        cli::Recording::On(name) => Offered::Controller { name },
     };
-    task::checked(&run.entry, &run.args.0, |task| {
-        build(id, task, config, &offered, buildkit, reader)
+    task::checked(&run.entry, &run.args, |task| {
+        build(id, task, config, &offered, buildkit)
     })?
     .map_err(|problems| task::problems(&run.entry, &problems))
 }
@@ -297,40 +292,38 @@ fn build_containerd_images(
     placed: Placed,
     buildkit: &BuildKit,
     containerd: Arc<containerd::Client>,
-    reader: Reader,
+    offered: &Offered<'_>,
 ) -> Result<Result<(Placed, Sources), lang::Problems>, String> {
-    match reader {
-        Reader::Follower => {
+    let mode = |hold| task::BuildMode::Local {
+        buildkit,
+        containerd,
+        hold,
+    };
+    let built = match offered {
+        Offered::Here { .. } => images.build(placed, mode(&mut ()))?,
+        Offered::Controller { .. } => {
             let mut hold = controller_host::LocalHold::start(id)?;
-            match images.build(
-                placed,
-                task::BuildMode::Local {
-                    buildkit,
-                    containerd,
-                    hold: &mut hold,
-                },
-            )? {
-                Ok((placed, sources, tags)) => {
-                    hold.hold_images(tags.keys())?;
-                    Ok(Ok((placed, sources)))
-                }
-                Err(problems) => Ok(Err(problems)),
+            let built = images.build(placed, mode(&mut hold))?;
+            if let Ok((_, _, tags)) = &built {
+                hold.hold_images(tags.keys())?;
             }
+            built
         }
-        Reader::Operator => {
-            let mut no_hold = ();
-            Ok(images
-                .build(
-                    placed,
-                    task::BuildMode::Local {
-                        buildkit,
-                        containerd,
-                        hold: &mut no_hold,
-                    },
-                )?
-                .map(|(placed, sources, _)| (placed, sources)))
-        }
-    }
+    };
+    Ok(built.map(|(placed, sources, _)| (placed, sources)))
+}
+
+fn connect_buildkit(config: BuildKitConfig, offered: &Offered<'_>) -> Result<BuildKit, String> {
+    let workspace = Workspace::find()?;
+    let buildkit = BuildKit::connect(config, &workspace.buildkit())?;
+    let staging = match offered {
+        Offered::Here { .. } => None,
+        Offered::Controller { .. } => controller_host::staging_dir(workspace.parent())?,
+    };
+    Ok(match staging {
+        Some(staging) => buildkit.with_staging_dir(staging),
+        None => buildkit,
+    })
 }
 
 type BuiltExecution<'e> = (
@@ -339,29 +332,19 @@ type BuiltExecution<'e> = (
     Result<(Placed, Sources), lang::Problems>,
 );
 
-struct LocalExecution {
-    buildkit: engine::BuildKitConfig,
-    containerd: config::ContainerdConfig,
-    provider: Name,
-}
-
 fn prepare_local<'e>(
     id: &RunTag,
     task: task::Task<'_>,
-    local: LocalExecution,
+    bk_config: BuildKitConfig,
+    cd_config: &config::ContainerdConfig,
+    provider: Name,
     offered: &Offered<'_>,
     buildkit_slot: &'e mut Option<BuildKit>,
-    reader: Reader,
 ) -> Result<BuiltExecution<'e>, String> {
-    let LocalExecution {
-        buildkit: bk_config,
-        containerd: cd_config,
-        provider,
-    } = local;
     containerd_provider::HOST
         .check(&task.workflow, &provider)
         .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
-    let buildkit = buildkit_slot.insert(crate::buildkit_builder(bk_config, reader)?);
+    let buildkit = buildkit_slot.insert(connect_buildkit(bk_config, offered)?);
     buildkit.check_containerd_worker(&cd_config.namespace)?;
     let client = Arc::new(
         containerd::Client::connect(&cd_config.socket, &cd_config.namespace)
@@ -380,22 +363,21 @@ fn prepare_local<'e>(
     )
     .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
     check_fits(&placed, &placed_on, &task.source_map, offered)?;
-    let built = build_containerd_images(id, task.images, placed, buildkit, client, reader)?;
+    let built = build_containerd_images(id, task.images, placed, buildkit, client, offered)?;
     Ok((placed_on, None, built))
 }
 
 fn prepare_remote<'e>(
     task: task::Task<'_>,
-    bk_config: engine::BuildKitConfig,
+    bk_config: BuildKitConfig,
     providers: &config::Providers<config::RemoteKind>,
     gateway: &config::Gateway,
     offered: &Offered<'_>,
     buildkit_slot: &'e mut Option<BuildKit>,
-    reader: Reader,
 ) -> Result<BuiltExecution<'e>, String> {
     let (placed, selected, private) =
         select_remote(task.workflow, &task.source_map, providers, gateway, offered)?;
-    let buildkit = buildkit_slot.insert(crate::buildkit_builder(bk_config, reader)?);
+    let buildkit = buildkit_slot.insert(connect_buildkit(bk_config, offered)?);
     let (placed_on, targets) = selected
         .try_map(|name, remote| {
             connect_remote(remote, buildkit)
@@ -422,7 +404,6 @@ fn build<'e>(
     config: &Path,
     offered: &Offered<'_>,
     buildkit: &'e mut Option<BuildKit>,
-    reader: Reader,
 ) -> Result<Result<Prepared<'e>, lang::Problems>, String> {
     let config::Config {
         execution,
@@ -442,21 +423,16 @@ fn build<'e>(
         } => prepare_local(
             id,
             task,
-            LocalExecution {
-                buildkit: bk_config,
-                containerd,
-                provider,
-            },
+            bk_config,
+            &containerd,
+            provider,
             offered,
             buildkit,
-            reader,
         )?,
         config::Execution::Remote {
             buildkit: bk_config,
             providers,
-        } => prepare_remote(
-            task, bk_config, &providers, &gateway, offered, buildkit, reader,
-        )?,
+        } => prepare_remote(task, bk_config, &providers, &gateway, offered, buildkit)?,
     };
     let (placed, sources) = match built {
         Ok(built) => built,
@@ -480,8 +456,10 @@ fn check_fits(
     offered: &Offered<'_>,
 ) -> Result<(), String> {
     let fits = runtime::fits(placed, &placed_on.as_ref().map(Connected::provider));
-    fits.context(offered.source())?
-        .map_err(|errors| unfit(errors, source_map, offered))
+    fits.context(offered.source())?.map_err(|errors| {
+        let running = format!("running the workflow's roles on {}", offered.providers());
+        problems(errors, source_map, offered, &running)
+    })
 }
 
 struct Declaration<'a> {
@@ -599,47 +577,41 @@ impl Offered<'_> {
             Self::Controller { name } => format!("controller `{name}`"),
         }
     }
+
+    fn providers(&self) -> String {
+        match self {
+            Self::Here { config, .. } => format!("{}'s providers", config.display()),
+            Self::Controller { .. } => "its providers".to_owned(),
+        }
+    }
 }
 
 fn misplaced(errors: ParseErrors, source_map: &SourceMap, offered: &Offered<'_>) -> String {
-    let count = errors.as_slice().len();
-    say_each(errors, source_map);
-    let has = match offered {
-        Offered::Here { entry, config } => format!(
-            "{}: placing the workflow's roles in the classes that {}'s providers offer has",
-            entry.display(),
-            config.display()
-        ),
-        Offered::Controller { name } => format!(
-            "controller `{name}`: placing the workflow's roles in the classes of sandbox that it \
-             offers has"
-        ),
-    };
-    closing_problems(format_args!("{has}"), count)
+    let placing = format!(
+        "placing the workflow's roles in the classes that {} offer",
+        offered.providers()
+    );
+    problems(errors, source_map, offered, &placing)
 }
 
-fn unfit(errors: ParseErrors, source_map: &SourceMap, offered: &Offered<'_>) -> String {
-    let count = errors.as_slice().len();
-    say_each(errors, source_map);
-    let has = match offered {
-        Offered::Here { entry, config } => format!(
-            "{}: running the workflow's roles on {}'s providers has",
-            entry.display(),
-            config.display()
-        ),
-        Offered::Controller { name } => {
-            format!("controller `{name}`: running the workflow's roles on its providers has")
-        }
-    };
-    closing_problems(format_args!("{has}"), count)
-}
-
-fn say_each(errors: ParseErrors, source_map: &SourceMap) {
+/// Says each of `errors`, which `doing` met, and returns the line that closes them.
+fn problems(
+    errors: ParseErrors,
+    source_map: &SourceMap,
+    offered: &Offered<'_>,
+    doing: &str,
+) -> String {
     let errors = errors.in_source(|at| source_map.place(at));
     let paint = Paint(paint::styled(&io::stderr()));
     for error in errors.as_slice() {
         say_painted(&paint.error(error));
     }
+    let subject = match offered {
+        Offered::Here { entry, .. } => entry.display().to_string(),
+        Offered::Controller { .. } => offered.source(),
+    };
+    let count = counted(errors.as_slice().len(), "problem");
+    format!("{subject}: {doing} has {count}")
 }
 
 fn refused(error: String, again: Option<&str>) -> String {

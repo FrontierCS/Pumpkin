@@ -12,7 +12,7 @@ const FILE: &str = "/etc/pumpkin/controller.toml";
 
 #[derive(Deserialize, Serialize)]
 struct HostFile {
-    target: Option<Kind>,
+    target: Kind,
     settings: String,
 }
 
@@ -32,7 +32,7 @@ pub fn target() -> Result<Target, String> {
     let refused = |error: String| format!("{} is refused: {error}: {again}", path.display());
     let HostFile { target, settings } = toml::from_str(&text)
         .map_err(|error: toml::de::Error| refused(error.to_string().trim_end().to_owned()))?;
-    Target::new(target.unwrap_or(Kind::Ec2), settings).map_err(refused)
+    Target::new(target, settings).map_err(refused)
 }
 
 pub fn write(target: &Target) -> Result<bool, String> {
@@ -40,11 +40,11 @@ pub fn write(target: &Target) -> Result<bool, String> {
     host::searchable(Path::new(DIR))?;
     let file = match target {
         Target::Ec2 { settings } => HostFile {
-            target: Some(Kind::Ec2),
+            target: Kind::Ec2,
             settings: settings.to_string(),
         },
         Target::Containerd { settings } => HostFile {
-            target: Some(Kind::Containerd),
+            target: Kind::Containerd,
             settings: settings.to_string_lossy().into_owned(),
         },
     };

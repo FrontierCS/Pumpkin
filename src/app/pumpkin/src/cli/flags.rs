@@ -90,12 +90,10 @@ program! {
             cmd serve ("Answer a client on standard input and output") {
                 [required --member member: String] "Member named by the forced SSH command.";
             }
-            hidden boot {}
         }
         hidden driver {
             required run_pid: u32
             required id: String
-            required reader: String
             repeated command: OsString
         }
     }
@@ -226,7 +224,6 @@ pub struct Controller {
 pub enum ControllerCmd {
     Job(Job),
     Serve(Serve),
-    Boot(Boot),
 }
 
 #[derive(Debug)]
@@ -243,13 +240,9 @@ pub struct Serve {
 }
 
 #[derive(Debug)]
-pub struct Boot;
-
-#[derive(Debug)]
 pub struct Driver {
     pub run_pid: u32,
     pub id: String,
-    pub reader: String,
     pub command: Vec<OsString>,
 }
 

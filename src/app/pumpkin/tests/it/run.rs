@@ -268,19 +268,19 @@ fn usage() {
             $ pumpkin-admin install ec2 --settings /pumpkin-alice/settings
             exit status: Some(2)
             pumpkin: --settings: `/pumpkin-alice/settings` is not an SSM parameter's ARN: use one such as `arn:aws:ssm:us-west-1:123456789012:parameter/pumpkin-alice/settings`
-            pumpkin: to read how to use it: pumpkin-admin install --help
+            pumpkin: to read how to use it: pumpkin-admin help install
             $ pumpkin-admin install containerd --settings settings.toml
             exit status: Some(2)
             pumpkin: --settings: `settings.toml` is no absolute path: name the file of the controller's settings by one
-            pumpkin: to read how to use it: pumpkin-admin install --help
+            pumpkin: to read how to use it: pumpkin-admin help install
             $ pumpkin-admin install --settings arn
             exit status: Some(2)
             pumpkin: <target>: name one of `ec2`, `containerd`
-            pumpkin: to read how to use it: pumpkin-admin install --help
+            pumpkin: to read how to use it: pumpkin-admin help install
             $ pumpkin-admin policy bogus
             exit status: Some(2)
             pumpkin: <principal>: `bogus` isn't one of `controller`, `timer`, `sandbox`, `modal-pull`, `client`, `check`: name one
-            pumpkin: to read how to use it: pumpkin-admin policy --help
+            pumpkin: to read how to use it: pumpkin-admin help policy
             $ pumpkin-admin check --help
             exit status: Some(0)
             printed:
@@ -297,7 +297,7 @@ fn usage() {
             $ pumpkin-admin run a.star
             exit status: Some(2)
             pumpkin: `run` is no command: name one of `install`, `check`, `policy`, `idle`, `members`, `release`, `active`, `check-members`, `help`
-            pumpkin: to read how to use it: pumpkin-admin --help
+            pumpkin: to read how to use it: pumpkin-admin help
             $ pumpkin-admin
             exit status: Some(2)
             Administer a Pumpkin controller
