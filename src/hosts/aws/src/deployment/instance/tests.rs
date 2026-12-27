@@ -2,11 +2,7 @@ use expect_test::{Expect, expect};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-#[path = "../../src/deployment/instance.rs"]
-#[expect(dead_code, reason = "these tests leave out what the other checks read")]
-mod instance;
-
-use instance::Described;
+use super::Described;
 
 fn healthy() -> Value {
     let profile = "arn:aws:iam::123456789012:instance-profile/pumpkin-controller";

@@ -12,7 +12,7 @@ use stdx::Context as _;
 const KEEP_RELEASES: usize = 3;
 
 pub const STAGE_PREFIX: &str = ".stage.";
-pub const REMOVING_PREFIX: &str = ".removing.";
+const REMOVING_PREFIX: &str = ".removing.";
 
 pub fn release_tag_of(exe: &Path, releases: &Path) -> Option<String> {
     let bin = exe.parent()?;
@@ -182,3 +182,6 @@ pub fn prune_releases_in(
     }
     (removed, warnings)
 }
+
+#[cfg(test)]
+mod tests;

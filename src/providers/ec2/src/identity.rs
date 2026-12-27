@@ -23,15 +23,13 @@ use std::net::IpAddr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-pub use certificates::IDENTITY_CERTIFICATES;
+use certificates::IDENTITY_CERTIFICATES;
 use ec2_boot::Identity;
 use provider::Admits;
 use ring::signature::{RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, UnparsedPublicKey};
 use schema::sandbox::Attestation;
 use serde::Deserialize;
 
-// By its path, which holds also where a test binary compiles this module.
-#[path = "identity/certificates.rs"]
 mod certificates;
 
 // The sizes of key that `ring`'s check of this signature takes, in bits of the modulus.
@@ -75,7 +73,7 @@ impl Documents {
     }
 
     /// The documents that `certificate`'s key signs, of `account` and `region`.
-    pub fn of(certificate: &str, account: String, region: String) -> Result<Self, String> {
+    fn of(certificate: &str, account: String, region: String) -> Result<Self, String> {
         let key = rsa_key(certificate).map_err(|why| {
             format!(
                 "AWS's certificate for region `{region}` holds no RSA key that can be read: \
@@ -263,3 +261,6 @@ impl Der<'_> {
         self.take(tag).map(|(_, rest)| rest)
     }
 }
+
+#[cfg(test)]
+mod tests;

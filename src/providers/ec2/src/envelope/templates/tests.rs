@@ -1,16 +1,7 @@
-//! What the read of an envelope takes of its launch templates, as EC2 describes them: the
-//! instance types and the instance profiles that the policies' placeholders are filled from
-//! (`templates`, which this binary compiles itself, as the crate keeps it private).
-
 use expect_test::expect;
 use serde_json::{Value, json};
 
-#[path = "../../src/envelope/templates.rs"]
-mod templates;
-
-use templates::{Data, named};
-
-use super::check;
+use super::{Data, named};
 
 /// A template, as deploy/aws makes one, of `instance_type`.
 fn template(instance_type: &str) -> Value {
@@ -25,7 +16,7 @@ fn template(instance_type: &str) -> Value {
 }
 
 #[test]
-fn templates() {
+fn templates_name_their_instance_types_and_profiles() {
     let mut by_name = template("c6a.4xlarge");
     by_name["IamInstanceProfile"] = json!({ "Name": "pumpkin-sandbox" });
     let mut other = template("c6a.4xlarge");
@@ -46,12 +37,10 @@ fn templates() {
             .collect();
         format!("{case}: {:?}", named(&data))
     });
-    check(
-        lines,
-        &expect![[r#"
+    expect![[r#"
         as deploy/aws makes them: Named { instance_types: {"c6a.2xlarge", "c6a.4xlarge"}, profiles: {"pumpkin-sandbox"} }
         a profile by its name: Named { instance_types: {"c6a.2xlarge", "c6a.4xlarge"}, profiles: {"pumpkin-sandbox"} }
         another profile: Named { instance_types: {"c6a.2xlarge", "c6a.4xlarge"}, profiles: {"pumpkin-other", "pumpkin-sandbox"} }
-        no instance type or profile: Named { instance_types: {"c6a.2xlarge"}, profiles: {"pumpkin-sandbox"} }"#]],
-    );
+        no instance type or profile: Named { instance_types: {"c6a.2xlarge"}, profiles: {"pumpkin-sandbox"} }"#]]
+    .assert_eq(&lines.join("\n"));
 }

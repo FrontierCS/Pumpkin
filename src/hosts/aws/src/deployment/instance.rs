@@ -91,3 +91,6 @@ impl Described {
         Some(&role.arn)
     }
 }
+
+#[cfg(test)]
+mod tests;
