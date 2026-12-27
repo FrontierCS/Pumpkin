@@ -221,12 +221,6 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
         printed: cli::Outcome(printed),
     } = flags;
     if let Some((client, prefix)) = client_of(&run, &reach)? {
-        let name = &client.controller.name;
-        if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
-            && let Some(ending) = record.ending()?
-        {
-            return end(&record, &ending, printed, &controller::at(&client));
-        }
         return controller::wait(&client, prefix, printed);
     }
     let (record, runs) = found(run, reach.runs())?;

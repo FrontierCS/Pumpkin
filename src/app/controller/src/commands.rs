@@ -1,20 +1,22 @@
+use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use controller_link::stream::Unanswered;
 use controller_protocol::link::{
     self, Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest,
 };
-use progress::ending::Printed;
+use progress::ending::{self, Printed};
 use provider::RunTag;
 use reap::ReapedRuns;
 use retention::KEPT_DAYS;
+use runtime::Record;
 use stdx::Context as _;
 use voice::{Exit, next, say};
 
+use super::Reached;
 use super::follow::{self, Finished};
 use super::linking::Build;
 use super::send::{send, tree};
-use super::{Name, Reached};
 
 pub fn run(
     client: &config::Client,
@@ -45,29 +47,68 @@ pub fn run(
     Ok(Exit::Success)
 }
 
+/// Says how the run that `run` names ended, following it first if it is live.
+///
+/// A prefix must be unique among the controller's runs and this workspace's copies of them, as a
+/// copy outlasts a run that the controller prunes.
 pub fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit, String> {
+    let runs = super::copies(&client.controller.name)?;
+    let at = super::at(client);
+    let said_copied = |id: &str| -> Result<Option<Exit>, String> {
+        let Ok(record) = Record::open(&runs.join(id)) else {
+            return Ok(None);
+        };
+        let Some(ending) = record.ending()? else {
+            return Ok(None);
+        };
+        ending::end(&record, &ending, printed, &at).map(Some)
+    };
+    // A full id names one run, so its copy answers without the controller.
+    if let Some(exit) = said_copied(run)? {
+        return Ok(exit);
+    }
     let mut reached = Reached::reach(client)?;
-    let (build, id) = job_id(&mut reached, run, Among::Every)?;
-    follow(&mut reached, &build, &id, printed)
+    let (build, Jobs { jobs, .. }) = jobs(&mut reached)?;
+    let there: BTreeSet<RunTag> = jobs.into_iter().map(|job| job.id).collect();
+    let mut ids = there.clone();
+    if runs.try_exists().context(runs.display())? {
+        let copied = Record::names(&runs)?.into_iter();
+        ids.extend(copied.filter_map(|name| RunTag::try_from(name).ok()));
+    }
+    let ids: Vec<RunTag> = ids.into_iter().collect();
+    let id = named(&ids, run, &reached)?;
+    if !there.contains(id) {
+        let copy = Record::open(&runs.join(id.as_str()))?;
+        return ending::follow(&copy, "wait", &at, printed);
+    }
+    if let Some(exit) = said_copied(id.as_str())? {
+        return Ok(exit);
+    }
+    follow(&mut reached, &build, id, printed)
 }
 
-#[derive(Clone, Copy)]
-enum Among {
-    Every,
-    Own,
-}
-
-fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, RunTag), String> {
+fn jobs(reached: &mut Reached) -> Result<(Build, Jobs), String> {
     let build = Build::of_this("expected to send it to the controller, to find the run there")?;
     let jobs = reached.asked(&build, "finding the run", |reached, linked| {
         linked.ask(reached, JobsRequest {})
     })?;
+    let jobs =
+        jobs.map_err(|message| format!("controller `{}` refused: {message}", reached.name))?;
+    Ok((build, jobs))
+}
+
+/// The id of the job that `cancel` stops, which `run` names. Without `any_member` it is one of this
+/// member's, even if `run` matches other members' jobs too.
+fn to_cancel(
+    reached: &Reached,
+    jobs: &Jobs,
+    run: &str,
+    any_member: bool,
+) -> Result<RunTag, String> {
+    let Jobs { member, jobs } = jobs;
     let name = &reached.name;
-    let Jobs { member, jobs } =
-        jobs.map_err(|message| format!("controller `{name}` refused: {message}"))?;
-    let on = format!("on controller `{name}`");
     let whose = |job: &Job| match &job.owner {
-        Owner::Member { member: owner } => (*owner != member).then(|| format!("is {owner}'s")),
+        Owner::Member { member: owner } => (owner != member).then(|| format!("is {owner}'s")),
         Owner::Unread { error } => Some(format!("names a member that can't be read: {error}")),
     };
     let ids = |own: bool| -> Vec<RunTag> {
@@ -75,45 +116,37 @@ fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, RunT
         jobs.map(|job| job.id.clone()).collect()
     };
     let every = ids(false);
-    let id = match (runtime::named(&every, run, &on), among) {
-        (Ok(id), _) => id,
-        (Err(error), Among::Every) => return Err(unnamed(name, &every, run, error)),
-        (Err(error), Among::Own) => {
-            let own = ids(true);
-            let id =
-                runtime::named(&own, run, &on).map_err(|_| unnamed(name, &every, run, error))?;
-            return Ok((build, id.clone()));
+    let id = match named(&every, run, reached) {
+        Ok(id) => id,
+        Err(error) if any_member => return Err(error),
+        Err(error) => {
+            return named(&ids(true), run, reached).cloned().map_err(|_| error);
         }
     };
-    if let Among::Own = among
-        && let Some(whose) = jobs.iter().find(|job| job.id == *id).and_then(whose)
-    {
+    if !any_member && let Some(whose) = jobs.iter().find(|job| job.id == *id).and_then(whose) {
         let mut flags = reached.at().flags();
         flags.push("--any-member".to_owned());
         let any = next::again("cancel", &flags, &[id.to_string()]);
-        return Err(format!("run {id} {on} {whose}: to stop it: {any}"));
+        return Err(format!(
+            "run {id} on controller `{name}` {whose}: to stop it: {any}"
+        ));
     }
-    Ok((build, id.clone()))
+    Ok(id.clone())
 }
 
-fn unnamed(name: &Name, ids: &[RunTag], run: &str, error: String) -> String {
-    let old = retention::jobs::expired(link::started(run), SystemTime::now());
-    let none = (ids.iter()).all(|id| runtime::named(std::slice::from_ref(id), run, "").is_err());
-    if !old || !none {
-        return error;
-    }
-    let removed = format!(
-        "{error}; the controller removes a run's record {KEPT_DAYS} days after its member copied it"
-    );
-    let copy = super::copies(name).ok().and_then(|runs| {
-        let names = runtime::Record::names(&runs).ok()?;
-        let id = runtime::named(&names, run, "").ok()?;
-        Some(runs.join(id))
-    });
-    match copy {
-        Some(copy) => format!("{removed}: read that copy, here at {}", copy.display()),
-        None => format!("{removed}: read that copy"),
-    }
+fn named<'n>(ids: &'n [RunTag], run: &str, reached: &Reached) -> Result<&'n RunTag, String> {
+    let on = format!("on controller `{}`", reached.name);
+    runtime::named(ids, run, &on).map_err(|error| {
+        let old = retention::jobs::expired(link::started(run), SystemTime::now());
+        if !old || ids.iter().any(|id| id.as_str().starts_with(run)) {
+            return error;
+        }
+        format!(
+            "{error}; the controller removes a run's record {KEPT_DAYS} days after its member \
+             copied it: to read that copy, in the workspace that holds it: {}",
+            next::of_run("wait", &reached.at(), run)
+        )
+    })
 }
 
 fn follow(
@@ -152,7 +185,7 @@ fn said_here(
             dir.display()
         ));
     }
-    let record = runtime::Record::open(&dir)?;
+    let record = Record::open(&dir)?;
     let Some(ending) = record.ending()? else {
         return Err(format!(
             "run {id}'s copy, {}, reads as live, though its run has ended: wait for what holds \
@@ -161,13 +194,13 @@ fn said_here(
             next::of_run("wait", &at, id.as_str())
         ));
     };
-    progress::ending::end(&record, &ending, printed, &at)
+    ending::end(&record, &ending, printed, &at)
 }
 
 pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Exit, String> {
     let mut reached = Reached::reach(client)?;
-    let among = if any_member { Among::Every } else { Among::Own };
-    let (build, id) = job_id(&mut reached, run, among)?;
+    let (build, jobs) = jobs(&mut reached)?;
+    let id = to_cancel(&reached, &jobs, run, any_member)?;
     let mut body = Vec::new();
     let request = CancelRequest {
         id: id.clone(),

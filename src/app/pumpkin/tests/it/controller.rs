@@ -2406,6 +2406,89 @@ fn wait_names_its_run_there() {
     );
 }
 
+fn copied_run(scratch: &Scratch, client: &[(String, String); 2], id: &str) {
+    ended_job(scratch, id, "");
+    let copying = on_client(scratch, client, &["wait", id]).output();
+    assert!(copying.unwrap().status.success());
+    let _ = calls(scratch);
+}
+
+fn prune_run(scratch: &Scratch, id: &str) {
+    for dir in ["jobs", ".pumpkin/runs"] {
+        fs::remove_dir_all(scratch.0.join(format!("home/{dir}/{id}"))).unwrap();
+    }
+}
+
+#[test]
+fn wait_takes_a_prefix_unique_among_jobs_and_copies() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let copied = "20261107-120000-1b8a0001";
+    copied_run(&scratch, &client, copied);
+    ended_job(&scratch, "20261107-130000-2c9b0002", "");
+    let mut steps = Vec::new();
+    let mut wait = |run: &str| {
+        let args = ["wait", run];
+        steps.push(ran_by(&scratch, on_client(&scratch, &client, &args), &args));
+        steps.push(send_calls(&scratch));
+    };
+    wait(copied);
+    wait("20261107");
+    prune_run(&scratch, copied);
+    wait("20261107");
+    check(
+        &scratch,
+        &steps.join("\n"),
+        &[],
+        &expect![[r#"
+            $ pumpkin wait 20261107-120000-1b8a0001
+            exit status: Some(0)
+            pumpkin: run 20261107-120000-1b8a0001 finished with a result (score=1 metrics={"solved":3}); its record is <scratch>/repo/.pumpkin/runs/alice/20261107-120000-1b8a0001
+            the calls: none
+            $ pumpkin wait 20261107
+            exit status: Some(1)
+            pumpkin: `20261107` matches 2 runs: name one by more of its id
+                20261107-120000-1b8a0001
+                20261107-130000-2c9b0002
+            the calls: serve
+            $ pumpkin wait 20261107
+            exit status: Some(1)
+            pumpkin: `20261107` matches 2 runs: name one by more of its id
+                20261107-120000-1b8a0001
+                20261107-130000-2c9b0002
+            the calls: serve"#]],
+    );
+}
+
+#[test]
+fn a_pruned_run_is_read_from_its_copy() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let id = "20261107-120000-1b8a0001";
+    copied_run(&scratch, &client, id);
+    prune_run(&scratch, id);
+    let run = |args: &[&str]| ran_by(&scratch, on_client(&scratch, &client, args), args);
+    let mut steps = vec![run(&["wait", "1b8a"]), run(&["cancel", id])];
+    let record = format!("repo/.pumpkin/runs/alice/{id}/record.json");
+    scratch.write(&record, &json!({ "record_version": "another form" }));
+    steps.push(run(&["wait", id]));
+    check(
+        &scratch,
+        &steps.join("\n"),
+        &[],
+        &expect![[r#"
+            $ pumpkin wait 1b8a
+            exit status: Some(0)
+            pumpkin: run 20261107-120000-1b8a0001 finished with a result (score=1 metrics={"solved":3}); its record is <scratch>/repo/.pumpkin/runs/alice/20261107-120000-1b8a0001
+            $ pumpkin cancel 20261107-120000-1b8a0001
+            exit status: Some(1)
+            pumpkin: no run on controller `alice` matches `20261107-120000-1b8a0001`: name an id, a unique prefix of an id or of its random digits, or a record's path; the controller removes a run's record 14 days after its member copied it: to read that copy, in the workspace that holds it: pumpkin wait --controller alice 20261107-120000-1b8a0001
+            $ pumpkin wait 20261107-120000-1b8a0001
+            exit status: Some(1)
+            pumpkin: <scratch>/repo/.pumpkin/runs/alice/20261107-120000-1b8a0001/record.json holds record_version "another form": expected "pumpkin.record/v1", which this `pumpkin` reads"#]],
+    );
+}
+
 fn ran_by(scratch: &Scratch, mut cmd: Command, args: &[&str]) -> String {
     let output = cmd.output().unwrap();
     report(

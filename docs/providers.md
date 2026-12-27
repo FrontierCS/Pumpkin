@@ -100,7 +100,7 @@ The controller keeps a run's record until its member copies it, which `wait` and
 
 ### Following controller runs
 
-Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `--runs`, and with the `--config` that `run` used, if any. The copies are in `.pumpkin/runs/<name>/`, where `<name>` is the controller's name, and `view --runs .pumpkin/runs/<name>` serves them.
+Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `--runs`, and with the `--config` that `run` used, if any. The copies are in `.pumpkin/runs/<name>/`, where `<name>` is the controller's name, and `view --runs .pumpkin/runs/<name>` serves them. `wait` with the full ID of a copied run reads the copy without connecting.
 
 For `ls` and `view`, the client sends the controller the path to the local launcher or executable and any explicit configuration path. The controller uses them to print commands you can run on your machine.
 

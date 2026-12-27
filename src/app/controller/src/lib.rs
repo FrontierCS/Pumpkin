@@ -40,11 +40,11 @@ const OPENINGS: u32 = 8;
 // Each controller's copies are kept apart, as git keeps each remote's branches in
 // `refs/remotes/<name>/`:
 // https://github.com/git/git/blob/f7de81456940dd6f3274e461149bba12965de609/Documentation/glossary-content.adoc#L615-L622
-pub fn copies(name: &Name) -> Result<PathBuf, String> {
+fn copies(name: &Name) -> Result<PathBuf, String> {
     Ok(PathBuf::from(Workspace::find()?.runs_utf8()?).join(name))
 }
 
-pub fn at(client: &config::Client) -> next::At {
+fn at(client: &config::Client) -> next::At {
     named(&client.controller.name, client.config.as_deref())
 }
 
