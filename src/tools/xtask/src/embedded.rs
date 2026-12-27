@@ -11,16 +11,11 @@ use crate::{Result, built_binary, cargo, ran, release_binary, root, step, tools}
 #[path = "../../../app/embedded/build/files.rs"]
 mod files;
 
-use files::{FILES, File, Source};
+use files::{FILES, Source};
 
 const DIR: &str = env!("PUMPKIN_EMBEDDED");
 
 const PT_INTERP: u32 = 3;
-
-pub fn executables() -> impl Iterator<Item = &'static str> {
-    let executable = |file: &&File| !matches!(file.source, Source::ModalHelper);
-    FILES.iter().filter(executable).map(|file| file.name)
-}
 
 #[derive(Clone, Copy)]
 pub enum Profile {
@@ -87,7 +82,7 @@ fn buildifier(dir: &Path, name: &str) -> Result<Vec<u8>> {
     let stripped = dir.join(format!(".{name}.stripped.{}", std::process::id()));
     let mut rustc = process::command("rustc", Environment::Inherited);
     rustc.current_dir(root()).args(["--print", "target-libdir"]);
-    let libdir = crate::read(&mut rustc, STEP_TIMEOUT)?;
+    let libdir = crate::read(&mut rustc)?;
     let Some(libdir) = Path::new(&libdir).parent() else {
         return Err(format!("rustc's target-libdir {libdir} has no parent: expected one").into());
     };
