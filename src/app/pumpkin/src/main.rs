@@ -37,11 +37,9 @@ fn main() -> Exit {
     umask(started | shared_write);
     let mut args = env::args_os();
     let argv0 = args.next();
-    // One executable runs as the command that its name gives. BusyBox runs the applet that its
-    // `argv[0]`'s last component names. cargo-zigbuild runs as `ar` by its name, and xtask runs as
-    // the musl C compiler by its name:
+    // One executable runs as the command that its name gives, as BusyBox runs the applet that
+    // `argv[0]`'s last component names:
     // https://git.busybox.net/busybox/tree/libbb/appletlib.c?id=bd754746394a382e04d116df02547f61b2026da9#n1108
-    // https://github.com/rust-cross/cargo-zigbuild/blob/5225cf45dad1dcd4466b0828b95351c645cc20e6/src/bin/cargo-zigbuild.rs#L33-L41
     let name = argv0.as_deref().map(Path::new).and_then(Path::file_name);
     let parsed = if name.is_some_and(|name| name == cli::admin::NAME) {
         cli::admin::parse(args)

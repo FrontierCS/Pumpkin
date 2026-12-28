@@ -1,289 +1,68 @@
-mod controller;
+//! Tries Pumpkin on a real controller.
 
-use std::fs;
-use std::io::{BufRead as _, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
-use std::time::Duration;
+use std::net::TcpListener;
+use std::process::Command;
+use std::{env, fs};
 
-use process::{Bound, Echo, Environment, Failure, Run, Stream};
+use crate::{Result, binaries, run};
 
-pub use self::controller::controller;
-use crate::repo::Repo;
-use crate::{BUILD_TIMEOUT, Result, embedded, root, step, subcommand, target_dir, tools, wait};
-
-const PUMPKIN_TIMEOUT: Duration = Duration::from_hours(1);
-
-const CHECKS_PER_SANDBOX: usize = 6;
-
-pub fn containerd() -> Result<()> {
-    let mut test = containerd_tests()?;
-    test.env_remove("UPDATE_EXPECT");
-    let how = step(BUILD_TIMEOUT).named("cargo nextest run");
-    match process::run(&mut test, how) {
-        Ok(_) => Ok(()),
-        Err(failure @ Failure::Exited { .. }) => {
-            Err(format!("{failure}, and run `cargo xtask live containerd` again").into())
-        }
-        Err(failure) => Err(failure.to_string().into()),
+/// Runs the smoke task on a controller that `deploy/containerd` makes from this checkout. If it
+/// fails, the controller stays up for a look, until the next check.
+pub fn controller() -> Result<()> {
+    let checkout = env::current_dir()?;
+    let live = checkout.join("target/live");
+    if live.exists() {
+        fs::remove_dir_all(&live)?;
     }
-}
+    binaries::install(&live.join(".pumpkin"))?;
 
-fn containerd_tests() -> Result<Command> {
-    embedded::build(embedded::Profile::Release)?;
-    let test = [
-        "nextest",
-        "run",
-        "--workspace",
-        "--locked",
-        "--profile",
-        "live",
-        "--run-ignored",
-        "only",
-    ];
-    subcommand(tools::NEXTEST, &test)
-}
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let home = live.join("home");
+    let config = home.join(".config/pumpkin");
+    fs::create_dir_all(config.join("ssh"))?;
+    let client = format!("[controllers.lab.ssh]\naddress = \"127.0.0.1:{port}\"\n");
+    fs::write(config.join("pumpkin.toml"), client)?;
+    let mut keygen = Command::new("ssh-keygen");
+    keygen.args(["-q", "-t", "ed25519", "-N", "", "-f"]);
+    run(keygen.arg(config.join("ssh/key")))?;
+    let key = fs::read_to_string(config.join("ssh/key.pub"))?;
 
-fn holding(pumpkin: &dyn Fn(&[&str]) -> Command) -> Result<String> {
-    let args = [
-        "run",
-        "--arg",
-        "hold=true",
-        "--arg",
-        "deadline_seconds=120",
-        "smoke/task.star",
-    ];
-    let how = Run::new(Bound::Within(PUMPKIN_TIMEOUT), Echo::Silent)
-        .stderr(Stream::Inherited)
-        .named("./pumpkin run");
-    let ran = process::run(&mut pumpkin(&args), how).map_err(|failure| failure.to_string())?;
-    let id = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
-    if id.is_empty() {
-        return Err(
-            "`./pumpkin run` printed no run id: expected the id of the run it started".into(),
-        );
-    }
-    held(pumpkin(&["wait", &id]), &id, 1)?;
-    Ok(id)
-}
-
-fn held(mut wait: Command, id: &str, leases: usize) -> Result<()> {
-    let (mut wait, stderr) = started(&mut wait)?;
-    let mut ready = 0;
-    for line in BufReader::new(stderr).lines() {
-        let line = line.map_err(|error| format!("reading `./pumpkin wait` failed: {error}"))?;
-        eprintln!("{line}");
-        if wait::lease_ready(&line) {
-            ready += 1;
-            if ready == leases {
-                break;
-            }
-        }
-    }
-    let _ = wait.kill();
-    let _ = wait.wait();
-    if ready < leases {
-        return Err(format!(
-            "run {id} ended before its {leases} leases were ready, as it said above"
-        )
-        .into());
-    }
-    Ok(())
-}
-
-fn head_commit() -> Result<String> {
-    let repo = Repo { root: root() };
-    let commit = repo.git(["rev-parse", "HEAD"])?;
-    let changed = repo.git(["status", "--porcelain", "--untracked-files=no"])?;
-    if !changed.is_empty() {
-        return Err(format!(
-            "the working tree has changes that `HEAD` doesn't hold, and a live run builds `HEAD`: \
-             commit them, or stash them:\n{changed}"
-        )
-        .into());
-    }
-    Ok(commit)
-}
-
-fn task_project(dir: &str) -> Result<PathBuf> {
-    let repo = target_dir()?.join(dir);
-    let made =
-        |path: &Path, error: std::io::Error| format!("writing {} failed: {error}", path.display());
-    fs::create_dir_all(&repo).map_err(|error| made(&repo, error))?;
-    let read = |error: std::io::Error| format!("reading {} failed: {error}", repo.display());
-    for entry in fs::read_dir(&repo).map_err(read)? {
-        let entry = entry.map_err(read)?;
-        if entry.file_name() == ".git" || entry.file_name() == ".pumpkin" {
-            continue;
-        }
-        let path = entry.path();
-        let removed = if path.is_dir() {
-            fs::remove_dir_all(&path)
-        } else {
-            fs::remove_file(&path)
-        };
-        removed.map_err(|error| format!("removing {} failed: {error}", path.display()))?;
-    }
-    copy_tree(&root().join("docs/examples"), &repo)?;
-    copy_tree(
-        &root().join("src/tools/xtask/src/live/smoke"),
-        &repo.join("smoke"),
+    run(Command::new("cp")
+        .args(["--recursive", "deploy"])
+        .arg(&live))?;
+    let deploy = live.join("deploy/containerd");
+    let conf = deploy.join("conf");
+    fs::create_dir_all(&conf)?;
+    fs::copy(deploy.join("settings.toml"), conf.join("settings.toml"))?;
+    fs::write(conf.join("members"), format!("smoke {key}"))?;
+    // In place of the release that the Dockerfile downloads.
+    fs::write(
+        deploy.join("live.yaml"),
+        "services:\n  controller:\n    build:\n      additional_contexts:\n        \
+         pumpkin: ../../.pumpkin\n",
     )?;
-    let workspace = repo.join(".pumpkin");
-    crate::build(Some(workspace), install::TARGET_TRIPLE)?;
-    let entry = repo.join("pumpkin");
-    std::os::unix::fs::symlink(".pumpkin/bin/pumpkin", &entry)
-        .map_err(|error| made(&entry, error))?;
-    Ok(repo)
-}
-
-fn pumpkin(repo: &Path) -> Command {
-    let mut command = process::command(repo.join("pumpkin"), Environment::Cargo);
-    command
-        .current_dir(repo)
-        .env_remove("PUMPKIN_WORKSPACE")
-        .env_remove("PUMPKIN_LAUNCHER");
-    command
-}
-
-fn controlled(repo: &Path, name: &str, args: &[&str]) -> Command {
-    let mut command = pumpkin(repo);
-    if let Some((first, rest)) = args.split_first() {
-        command.arg(first).args(["--controller", name]).args(rest);
-    }
-    command
-}
-
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    fs::create_dir_all(to).map_err(|error| format!("making {} failed: {error}", to.display()))?;
-    let entries = fs::read_dir(from)
-        .map_err(|error| format!("reading {} failed: {error}", from.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("reading {} failed: {error}", from.display()))?;
-        let (from, to) = (entry.path(), to.join(entry.file_name()));
-        if entry.path().is_dir() {
-            copy_tree(&from, &to)?;
-        } else {
-            fs::copy(&from, &to)
-                .map_err(|error| format!("copying {} failed: {error}", from.display()))?;
-        }
-    }
-    Ok(())
-}
-
-fn followed(mut run: Command) -> Result<(String, ExitStatus)> {
-    let (mut child, stderr) = started(&mut run)?;
-    let mut id = None;
-    for line in BufReader::new(stderr).lines() {
-        let line =
-            line.map_err(|error| format!("reading what `./pumpkin` said failed: {error}"))?;
-        eprintln!("{line}");
-        if id.is_none()
-            && let Some(rest) = line.strip_prefix("pumpkin: run ")
-            && let Some((run, _)) = rest.split_once(" goes to controller ")
-        {
-            id = Some(run.to_owned());
-        }
-    }
-    let status = child
-        .wait()
-        .map_err(|error| format!("waiting for `./pumpkin` failed: {error}"))?;
-    match id {
-        Some(id) => Ok((id, status)),
-        None => Err(format!(
-            "`./pumpkin run` ended with {status} before it started a run, as it said above: fix \
-             that, and run this again"
-        )
-        .into()),
-    }
-}
-
-fn started(pumpkin: &mut Command) -> Result<(Child, ChildStderr)> {
-    let mut child = process::spawn(pumpkin, Stdio::inherit(), Stdio::inherit(), Stdio::piped())?;
-    let Some(stderr) = child.stderr.take() else {
-        unreachable!("the child's standard error is missing, though it starts piped")
+    // One for each checkout, as several may run this check at once.
+    let name = checkout.file_name().unwrap_or_default().to_string_lossy();
+    // Compose takes no other character.
+    let taken = |c: &char| c.is_ascii_alphanumeric() || "-_".contains(*c);
+    let name: String = name.to_lowercase().chars().filter(taken).collect();
+    let project = format!("pumpkin-live-{name}");
+    let compose = |args: &[&str]| {
+        let mut nerdctl = Command::new("nerdctl");
+        nerdctl.args(["compose", "--project-name", &project]);
+        nerdctl.args(["--file", "compose.yaml", "--file", "live.yaml"]);
+        nerdctl.args(args).current_dir(&deploy);
+        nerdctl.env("PUMPKIN_PORT", format!("127.0.0.1:{port}"));
+        nerdctl
     };
-    Ok((child, stderr))
-}
-
-fn checked(record: &Path, result: impl FnOnce(&[serde_json::Value]) -> Vec<String>) -> Vec<String> {
-    let mut failed = Vec::new();
-    let outcome = read(&record.join("outcome.json")).unwrap_or_else(|error| {
-        failed.push(error);
-        serde_json::Value::Null
-    });
-    if outcome["state"] != "finished" {
-        failed.push(format!("the run didn't finish: {}", outcome["state"]));
-    }
-    let driver = &outcome["driver"];
-    println!("driver used: {driver}");
-    let id = record.file_name().unwrap_or_default().to_string_lossy();
-    let unit = format!("pumpkin-job-{id}.service");
-    if driver["job"]["unit"] != unit.as_str() {
-        failed.push(format!(
-            "what the driver used names no job's unit {unit}: {driver}"
-        ));
-    }
-    match outcome["verdict"]["result"]["values"].as_array() {
-        Some(values) => failed.extend(result(values)),
-        None => failed.push(format!(
-            "the run has no result: its verdict is {}",
-            outcome["verdict"]
-        )),
-    }
-    let mut dirs = vec![record.join("agents/agent")];
-    for kind in ["jobs", "leases"] {
-        if let Ok(entries) = fs::read_dir(record.join(kind)) {
-            dirs.extend(entries.flatten().map(|entry| entry.path()));
-        }
-    }
-    for dir in dirs {
-        let sandbox = match read(&dir.join("sandbox.json")) {
-            Ok(sandbox) => sandbox,
-            Err(error) => {
-                failed.push(error);
-                continue;
-            }
-        };
-        let deleted = sandbox["delete"]["state"].as_str().unwrap_or("not deleted");
-        println!(
-            "sandbox {} on {}: {deleted}",
-            sandbox["id"], sandbox["provider"]
-        );
-        if deleted != "deleted" {
-            failed.push(format!("sandbox {} is {deleted}", sandbox["id"]));
-        }
-    }
-    failed
-}
-
-fn probed(values: &[serde_json::Value]) -> Vec<String> {
-    let detail = (values.iter())
-        .find(|value| value["name"] == "detail")
-        .and_then(|detail| detail["value"].as_array())
-        .cloned()
-        .unwrap_or_default();
-    let mut failed = Vec::new();
-    let sandboxes = 3;
-    for line in &detail {
-        let line = line.as_str().unwrap_or_default();
-        println!("probe: {line}");
-        if !line.contains(": ok (") {
-            failed.push(format!("a probe failed: {line}"));
-        }
-    }
-    if detail.len() != sandboxes * CHECKS_PER_SANDBOX {
-        failed.push(format!(
-            "the final call returned {} probe lines: expected {} for {sandboxes} sandboxes",
-            detail.len(),
-            sandboxes * CHECKS_PER_SANDBOX
-        ));
-    }
-    failed
-}
-
-fn read(path: &Path) -> std::result::Result<serde_json::Value, String> {
-    let text = fs::read_to_string(path)
-        .map_err(|error| format!("reading {} failed: {error}", path.display()))?;
-    serde_json::from_str(&text).map_err(|error| format!("{} isn't JSON: {error}", path.display()))
+    run(&mut compose(&["down", "--volumes"]))?;
+    run(&mut compose(&["up", "--detach", "--build"]))?;
+    // It tries again while the controller starts.
+    let mut pumpkin = Command::new(live.join(".pumpkin/bin/pumpkin"));
+    pumpkin.args(["run", "--wait", "--controller", "lab"]);
+    pumpkin.arg("src/tools/xtask/src/live/smoke/task.star");
+    run(pumpkin.env("HOME", &home))?;
+    run(&mut compose(&["down", "--volumes"]))?;
+    let image = format!("{project}-controller");
+    run(Command::new("nerdctl").args(["image", "rm", &image]))
 }

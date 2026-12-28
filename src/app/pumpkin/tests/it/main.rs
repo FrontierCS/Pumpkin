@@ -325,8 +325,8 @@ fn assert_svg(path: &str, styled: &str) {
     let thread = thread::current();
     let test = thread.name().unwrap_or("<test>");
     panic!(
-        "{} differs from what the test drew: to update it, run `cargo xtask update \
-         snapshots --package {} {test}`, and review the diff",
+        "{} differs from what the test drew: to update it, run \
+         `cargo xtask test --update --package {} {test}`, and review the diff",
         file.display(),
         env!("CARGO_PKG_NAME"),
     );

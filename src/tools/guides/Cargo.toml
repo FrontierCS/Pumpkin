@@ -3,7 +3,7 @@ name = "guides"
 description = "Keeps the tables of keys in Pumpkin's guides as its types document them."
 edition.workspace = true
 
-# Off by default, as each build of the workspace would otherwise derive the schemas.
+# Off by default, as a release needs no schemas.
 [features]
 schemars = ["dep:schemars", "config/schemars"]
 

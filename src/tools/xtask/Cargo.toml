@@ -8,17 +8,11 @@ name = "xtask"
 test = false
 
 [dependencies]
+anstream.workspace = true
 install.workspace = true
-process.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
 stdx.workspace = true
 tempfile.workspace = true
 xflags.workspace = true
-
-[dev-dependencies]
-expect-test.workspace = true
-test-support.workspace = true
 
 [lints]
 workspace = true

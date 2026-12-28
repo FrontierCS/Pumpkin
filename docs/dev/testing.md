@@ -16,31 +16,31 @@ A stand-in for another program pins only what its author expected. A local serve
 
 Use a snapshot when all that it shows is what the test checks, such as the steps that a body takes, or how a problem shows its line and the calls it is in. Otherwise, assert the part that matters.
 
-Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. `cargo xtask update snapshots --package <crate> [filter]` rewrites each snapshot that differs; inspect the diff afterward.
+Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. `cargo xtask test --update --package <crate> [filter]` rewrites each snapshot that differs, and then runs the tests as usual; inspect the diff afterward.
 
 A snapshot is an inline expectation, `expect![[...]]`, in the test's source, or an SVG file of styled terminal output beside the test.
 
-The tables of keys in the configuration and workflow guides come from the doc comments of the types they describe. `UPDATE_EXPECT=1 cargo test --package guides --all-features` rewrites them.
+CI runs neither containerd nor BuildKit, so it can't tell when a snapshot of a test that needs them goes stale. After a change to what such a test shows, refresh it on a machine with both: `cargo xtask live containerd --update` takes a package and a filter too.
 
-CI runs neither containerd nor BuildKit, so it can't tell when a snapshot of a test that needs them goes stale. After a change to what such a test shows, refresh it on a machine with both by adding `--containerd`.
+The tables of keys in the configuration and workflow guides come from the doc comments of the types they describe. `cargo xtask test --update --package guides` rewrites them.
 
 [expect-test's inline expectations](https://github.com/rust-analyzer/expect-test/blob/9e616f9e8e94cd80b0f09155b7d9b4c57e133dbc/src/lib.rs#L21-L37)
 
 ## Examples in documentation
 
-For a Rust API, use a rustdoc example with an assertion. `cargo xtask ci --full` runs `cargo test --doc --workspace --locked`. Pumpkin also tests the guides' hand-written Starlark tables, the way Cargo checks the examples in its SemVer chapter. The tests in `src/app/lang/tests/it/guides.rs` evaluate the language guide's Expressions table and run each call of the workflow guide's Example call table. [Rustdoc book](https://doc.rust-lang.org/rustdoc/write-documentation/documentation-tests.html) · [Cargo's SemVer checks](https://github.com/rust-lang/cargo/blob/26bba48309d080ef3a3a00053f4e1dc879ef1de9/crates/semver-check/src/main.rs#L1-L9)
+For a Rust API, use a rustdoc example with an assertion, which `cargo xtask ci --full` runs. Tests also run the Starlark examples in the tables of the language guide and the workflow guide.
 
 ## CI and release checks
 
-CI has two tiers, and the author runs both by hand. GitHub runs nothing for a PR. `src/tools/xtask/src/ci.rs` orders the checks.
+CI has two tiers, and the author runs both by hand. GitHub runs nothing for a PR.
 
 - `cargo xtask ci` runs on every finished change.
 - `cargo xtask ci --full` also runs the slower checks that a release needs. An author runs it on a change to `sandboxd`, `ec2-boot` or the dependencies, features or linker settings they build with, or to a doc comment or a doctest. The maintainer of a release runs it on the release candidate.
 
 CI doesn't check `deploy/aws`. After a change to it, run `terraform fmt -recursive` there, and `terraform init -backend=false` and `terraform validate` in its example.
 
-CI retries a failed test. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run.
+CI retries a failed test. A test that then passes is reported as flaky, and does not fail the run. What each check printed stays in `target/ci`, and what a failed try printed in `target/nextest/default/junit.xml`.
 
 Keep tests in `cargo xtask ci --full` independent of containerd, BuildKit, and external services. Loopback connections, temporary files and a stand-in provider are fine. `cargo xtask live` runs the checks that need containerd and BuildKit. A test depends only on what it sets up, never on the machine's own configuration, such as `/etc/pumpkin` or `~/.config`, so it passes the same on a laptop, a controller or CI.
 
-The maintainer who makes a release chooses which release candidates get a live run. For those candidates, run the checks that `cargo xtask release --help` gives before teams upgrade.
+The maintainer who makes a release chooses which release candidates get a live run. For those, run `cargo xtask live containerd` and `cargo xtask live controller` from a clean checkout before teams upgrade. They need local containerd and BuildKit, `nerdctl` and `ssh-keygen`. Also run the smoke task, `src/tools/xtask/src/live/smoke/task.star`, on an AWS controller by hand: there it probes the port that all sandboxes share, too.

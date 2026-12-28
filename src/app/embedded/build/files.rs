@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 
 pub enum Source {
-    Package,
-    Buildifier,
+    Built,
     ModalHelper,
 }
 
@@ -21,19 +20,19 @@ pub const FILES: [File; 5] = [
         variant: "Sandboxd",
         name: "sandboxd",
         mode: 0o555,
-        source: Source::Package,
+        source: Source::Built,
     },
     File {
         variant: "Ec2Boot",
         name: "ec2-boot",
         mode: 0o555,
-        source: Source::Package,
+        source: Source::Built,
     },
     File {
         variant: "Buildifier",
         name: "buildifier",
         mode: 0o555,
-        source: Source::Buildifier,
+        source: Source::Built,
     },
     File {
         variant: "ModalHelper",
@@ -54,7 +53,7 @@ const FORM: &[u8] = b"pumpkin-embedded/1\0";
 impl File {
     pub fn path(&self, built: &Path, helper: &Path) -> PathBuf {
         match self.source {
-            Source::Package | Source::Buildifier => built.join(self.name),
+            Source::Built => built.join(self.name),
             Source::ModalHelper => helper.join(self.name),
         }
     }
