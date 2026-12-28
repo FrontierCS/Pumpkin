@@ -337,9 +337,14 @@ fn same_size_edits_reach_the_image() {
         fs::write(dir.path().join("payload"), text).unwrap();
         build_image(&context, "FROM scratch\nCOPY payload /payload\n".to_owned())
     };
-    let first = build('a');
-    assert_ne!(first, build('b'));
-    assert_eq!(first, build('a'));
+    let [first, edited, again] = ['a', 'b', 'a'].map(build);
+    for image in client().list_images().unwrap() {
+        if [first.as_str(), edited.as_str()].contains(&image.digest.as_str()) {
+            client().delete_image(&image.name).unwrap();
+        }
+    }
+    assert_ne!(first, edited);
+    assert_eq!(first, again);
 }
 
 fn unpulled() -> Image {
