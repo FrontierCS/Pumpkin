@@ -36,7 +36,7 @@ pub const HOST: placement::Host = placement::Host {
         ),
         resources: None,
         companions: None,
-        asset_path: Some(assets::asset_held),
+        asset_path: None,
     },
     companions: false,
     assets: true,

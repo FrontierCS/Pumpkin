@@ -17,8 +17,6 @@ const MAX_CPU_PERIOD_MICROS: u64 = 1_000_000;
 const _: () = assert!(DEFAULT_CPU_PERIOD_MICROS.is_multiple_of(MILLIS_PER_CPU));
 const _: () = assert!(MIN_CPU_QUOTA_MICROS * MILLIS_PER_CPU <= MAX_CPU_PERIOD_MICROS);
 
-pub const READ_ONLY_TMP: &str = "/tmp";
-
 const PUMPKIN_TMPFS_BYTES: u64 = PUMPKIN_BYTES;
 
 const OCI_VERSION: &str = "1.0.2";
@@ -304,12 +302,6 @@ const STANDARD_MOUNTS: &[(&str, &str, &str, &[&str])] = &[
         "cgroup",
         "cgroup",
         &["nosuid", "noexec", "nodev", "relatime", "ro"],
-    ),
-    (
-        READ_ONLY_TMP,
-        "tmpfs",
-        "tmpfs",
-        &["nosuid", "noexec", "nodev", "ro"],
     ),
 ];
 

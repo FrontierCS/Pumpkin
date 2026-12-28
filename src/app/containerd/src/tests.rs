@@ -151,17 +151,6 @@ fn oci_spec_configures_mounts_and_paths() {
     assert!(pumpkin_opts.contains(&"mode=0755"));
     assert!(pumpkin_opts.contains(&format!("size={}", schema::sandbox::PUMPKIN_BYTES).as_str()));
 
-    let tmp = mount_by_dest("/tmp");
-    assert_eq!(tmp["type"], "tmpfs");
-    let tmp_opts: Vec<&str> = tmp["options"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert!(tmp_opts.contains(&"ro"));
-    assert!(tmp_opts.contains(&"noexec"));
-
     let sandboxd = mount_by_dest("/.pumpkin/sandboxd");
     assert_eq!(sandboxd["type"], "bind");
     assert_eq!(sandboxd["source"], "/opt/pumpkin/sandboxd");

@@ -21,9 +21,7 @@ mod transport;
 
 pub use containers::{ContainerSummary, RunConfig, TaskState, TaskStatus};
 pub use images::{ImageInfo, ListedImage, PullAuth};
-pub use spec::{
-    BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode, READ_ONLY_TMP,
-};
+pub use spec::{BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode};
 pub use transport::{CALL_TIMEOUT, parse_namespace};
 
 pub const DEFAULT_SOCKET: &str = "/run/containerd/containerd.sock";
