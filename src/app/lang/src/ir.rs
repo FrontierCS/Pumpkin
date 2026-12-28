@@ -49,9 +49,9 @@ pub fn workflow(
     images: &[Option<ir::Image>],
     sources: &Sources,
     steps: &Steps,
-) -> Result<(ir::Workflow, SourceMap, ImageRefs), Fault> {
+) -> Result<(ir::Workflow, SourceMap, ImageRefs), Vec<Fault>> {
     let mut image_refs = Vec::new();
-    let de = De {
+    let mut whole = De {
         value: fields,
         pointer: JsonPointer::root(),
         images,
@@ -59,19 +59,17 @@ pub fn workflow(
         steps,
         image_refs: &mut image_refs,
     };
-    let workflow = ir::Workflow::deserialize(de).map_err(|error| {
-        let Error {
-            message,
-            at,
-            mut tokens,
-        } = error;
-        tokens.reverse();
-        let pointer = (tokens.iter()).fold(JsonPointer::root(), |pointer, token| match token {
-            Token::Key(key) => pointer.token(key),
-            Token::Index(index) => pointer.token(index),
+    let workflow = ir::Workflow::deserialize(whole.again()).map_err(|error| {
+        let mut faults = Vec::from([error.fault(fields.span)]);
+        // Otherwise, near the step limit, a role would be told of that in place of its mistake.
+        steps.start_over();
+        errors_of_parts(whole, |error| {
+            let fault = error.fault(fields.span);
+            if !faults.iter().any(|told| fault.repeats(told)) {
+                faults.push(fault);
+            }
         });
-        let message = message.read(&tokens);
-        Fault::new(at.unwrap_or(fields.span), message).note(place(&pointer), None)
+        faults
     })?;
     let mut below = Below::default();
     let root = below.place(fields);
@@ -82,6 +80,37 @@ pub fn workflow(
         below: below.spans,
     };
     Ok((workflow, map, image_refs))
+}
+
+fn errors_of_parts(mut whole: De<'_, '_>, mut tell: impl FnMut(Error)) {
+    let Kind::Dict(fields) = &whole.value.kind else {
+        return;
+    };
+    for Entry { key, value, .. } in fields.iter() {
+        let Key::Str(name) = key else {
+            continue;
+        };
+        let mut tell = |error: Error| {
+            tell(error.at(value.span, Token::Key(String::from(&**name))));
+        };
+        match (&**name, &value.kind) {
+            ("roles", Kind::List(roles) | Kind::Tuple(roles)) => {
+                for (index, role) in roles.iter().enumerate() {
+                    let read = whole.of(index, role).and_then(ir::Role::deserialize);
+                    if let Err(error) = read {
+                        tell(error.at(role.span, Token::Index(index)));
+                    }
+                }
+            }
+            ("final", _) => {
+                let read = whole.of("final", value).and_then(ir::Final::deserialize);
+                if let Err(error) = read {
+                    tell(error);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Default)]
@@ -293,6 +322,17 @@ impl Error {
         }
     }
 
+    fn fault(mut self, whole: Span) -> Fault {
+        self.tokens.reverse();
+        let pointer =
+            (self.tokens.iter()).fold(JsonPointer::root(), |pointer, token| match token {
+                Token::Key(key) => pointer.token(key),
+                Token::Index(index) => pointer.token(index),
+            });
+        let message = self.message.read(&self.tokens);
+        Fault::new(self.at.unwrap_or(whole), message).note(place(&pointer), None)
+    }
+
     /// Notes that the error is in the value at `token` of the one it was passed up from.
     fn at(mut self, at: Span, token: Token) -> Self {
         self.at.get_or_insert(at);
@@ -403,6 +443,14 @@ struct De<'v, 'm> {
 }
 
 impl<'v> De<'v, '_> {
+    fn again(&mut self) -> De<'v, '_> {
+        De {
+            pointer: self.pointer.clone(),
+            image_refs: self.image_refs,
+            ..*self
+        }
+    }
+
     /// `value`, the value at `token` of this one, which is read next.
     fn of(&mut self, token: impl fmt::Display, value: &'v Value) -> Result<De<'v, '_>, Error> {
         self.steps.take().map_err(de::Error::custom)?;

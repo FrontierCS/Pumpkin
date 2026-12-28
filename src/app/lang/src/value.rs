@@ -113,6 +113,10 @@ impl Steps {
         self.taken.set(taken + 1);
         Ok(())
     }
+
+    pub fn start_over(&self) {
+        self.taken.set(0);
+    }
 }
 
 impl Budget {

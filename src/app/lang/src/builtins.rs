@@ -510,13 +510,14 @@ const DICT_METHODS: [(&str, DictMethod); 4] = [
     ("values", values),
 ];
 
-const STRING_METHODS: [(&str, StringMethod); 6] = [
+const STRING_METHODS: [(&str, StringMethod); 7] = [
     ("endswith", ends_with),
     ("format", format),
     ("join", join),
     ("replace", replace),
     ("split", split),
     ("startswith", starts_with),
+    ("strip", strip),
 ];
 
 type ModuleMethod = fn(&Call<'_>) -> Result<Value, Fault>;
@@ -530,9 +531,8 @@ const JSON_LEFT_OUT: [&str; 2] = ["encode_indent", "indent"];
 const DICT_CHANGING: [&str; 5] = ["clear", "pop", "popitem", "setdefault", "update"];
 const LIST_CHANGING: [&str; 6] = ["append", "clear", "extend", "insert", "pop", "remove"];
 
-// Starlark's other methods of a list, and of a string, which the subset leaves out.
 const LIST_LEFT_OUT: [&str; 1] = ["index"];
-const STRING_LEFT_OUT: [&str; 26] = [
+const STRING_LEFT_OUT: [&str; 25] = [
     "capitalize",
     "count",
     "elems",
@@ -556,7 +556,6 @@ const STRING_LEFT_OUT: [&str; 26] = [
     "rsplit",
     "rstrip",
     "splitlines",
-    "strip",
     "title",
     "upper",
 ];
@@ -793,6 +792,16 @@ fn split(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result<K
     });
     let parts = parts.collect::<Result<_, Fault>>()?;
     Ok(Kind::List(Nested::new(parts, call.at, call.budget)?))
+}
+
+fn strip(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result<Kind, Fault> {
+    let starlark = Takes {
+        min: 0,
+        max: 1,
+        keywords: &["chars"],
+    };
+    positional::<0>(name, starlark, call)?;
+    Ok(Kind::Str(Text::new(text.trim(), call.at, call.budget)?))
 }
 
 fn starts_with(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result<Kind, Fault> {
