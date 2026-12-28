@@ -53,7 +53,6 @@ pub struct Progress {
     pub started: UnixTime,
     pub hard_end: Duration,
     pub deadline: Option<Duration>,
-    /// Elapsed time recorded on the latest line.
     pub last: Duration,
     pub agents: BTreeMap<CallerName, AgentSpan>,
     pub shared: BTreeMap<usize, SharedSpan>,

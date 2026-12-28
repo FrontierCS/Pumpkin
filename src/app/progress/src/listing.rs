@@ -100,9 +100,14 @@ pub fn listed_in(
                 }
                 let ending = record.ending()?;
                 let runtime::Readout {
-                    progress,
+                    mut progress,
                     unread: parts,
                 } = record.progress()?;
+                if ending.is_none()
+                    && let Some(progress) = &mut progress
+                {
+                    progress.live_at(now);
+                }
                 unread = super::unread(&parts);
                 let used = record.used()?;
                 let listed = Listed::of(&record, record.task()?, ending, progress, used);

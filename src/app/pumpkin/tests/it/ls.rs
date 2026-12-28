@@ -428,32 +428,32 @@ fn lists_phases() {
             exit status: Some(0)
             printed:
               live
-                20261111-090000-0000000j  example/lease  work           <t> of 30m      $0.00  1 agent working
+                20261111-090000-0000000j  example/lease  work           <t> of 30m      <usd>  1 agent working
                   solver       <t> of 30m     2 model requests, answered 1 200, 1 200 cut; the last good one answered <t> ago
-                20261111-090000-0000000i  example/lease  work           <t> of 30m      $0.00  1 agent working
+                20261111-090000-0000000i  example/lease  work           <t> of 30m      <usd>  1 agent working
                   solver       <t> of 30m     2 model requests, answered 1 200, 1 429; the last good one answered <t> ago
-                20261111-090000-0000000h  example/lease  work           <t> of 30m      $0.00  1 agent working
+                20261111-090000-0000000h  example/lease  work           <t> of 30m      <usd>  1 agent working
                   solver       <t> of 30m     3 model requests, 3 failed upstream: 1 with no code, 2 rate_limit_exceeded; no good one answered yet
-                20261111-090000-0000000g  example/lease  work           <t> of 30m      $0.00  1 agent working
+                20261111-090000-0000000g  example/lease  work           <t> of 30m      <usd>  1 agent working
                   solver       <t> of 30m     3 model requests, 2 failed upstream: rate_limit_exceeded; the last good one answered <t> ago
                 20261111-090000-0000000f  example/lease  publishing     <t>                 -
-                20261111-090000-0000000e  example/lease  work           <t> of 30m      $0.66  1 agent working; model request 2 in flight for <t>; it is past its bound, which is a bug: to stop it: pumpkin cancel --runs <scratch>/runs 20261111-090000-0000000e
+                20261111-090000-0000000e  example/lease  work           <t> of 30m      <usd>  1 agent working; model request 2 in flight for <t>; it is past its bound, which is a bug: to stop it: pumpkin cancel --runs <scratch>/runs 20261111-090000-0000000e
                   solver       <t> of 30m     2 model requests, the last answered <t> ago; model request 2 in flight for <t>; it is past its bound, which is a bug: to stop it: pumpkin cancel --runs <scratch>/runs 20261111-090000-0000000e
-                20261111-090000-0000000d  example/lease  final call     <t> of 15m04s  $1.05+  job 4 on modal/a100_80 with NVIDIA A100-SXM4-80GB; model request 3 in flight for <t>
-                20261111-090000-0000000c  example/lease  work           <t> of 30m     $0.68+  1 agent working
+                20261111-090000-0000000d  example/lease  final call     <t> of 15m04s  <usd>+  job 4 on modal/a100_80 with NVIDIA A100-SXM4-80GB; model request 3 in flight for <t>
+                20261111-090000-0000000c  example/lease  work           <t> of 30m     <usd>+  1 agent working
                   solver       <t> of 30m     3 model requests, the last answered <t> ago
                   job 0        <t> of 10m06s  train call on modal/a100_80 with unknown GPUs for agent 0
                   lease 0      <t> of 1m      box of job 0 on aws/box, ready, 5s busy; `sh -c set -e\nprint 7` exited 0
-                20261111-090000-0000000b  example/lease  work           <t> of 30m      $0.66  1 agent working; model request 2 in flight for <t>
+                20261111-090000-0000000b  example/lease  work           <t> of 30m      <usd>  1 agent working; model request 2 in flight for <t>
                   solver       <t> of 30m     2 model requests, the last answered <t> ago; model request 2 in flight for <t>
-                20261111-090000-0000000a  example/lease  starting       <t> of 2m       $0.00  1 agent
+                20261111-090000-0000000a  example/lease  starting       <t> of 2m       <usd>  1 agent
                   starting     <t> of 2m      solver on aws/judge
 
               ended
                 20261110-100000-0000000a  example/lease  finished  18m20s  $1.11+  score=49.36 +1
               +n counts the values of a result left out: to see them: pumpkin wait --outcome --runs <scratch>/runs <run>
 
-              11 runs: 10 live, 1 finished · $4.17+"#]],
+              11 runs: 10 live, 1 finished · <usd>+"#]],
     );
 }
 
@@ -491,41 +491,41 @@ fn lists_leases() {
             exit status: Some(0)
             printed:
               live
-                20261114-090000-00000009  example/lease  ending     <t> of 1h43m  $1.04+  the end of lease 2
+                20261114-090000-00000009  example/lease  ending     <t> of 1h43m  <usd>+  the end of lease 2
                   lease 2     <t>            cpu of agent 0 on aws/judge, closed as the work phase ended; its sandbox isn't gone yet; `sleep 60` timed out
-                20261114-090000-00000008  example/lease  work       <t> of 30m    $0.95+  1 agent working
+                20261114-090000-00000008  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
                   lease 2     <t> of 30m     cpu of agent 0 on aws/judge, ready, 30s busy; `sleep 60` timed out
                   lease 3     <t>            gpu of agent 0 on modal/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), expired; its sandbox isn't gone yet; `true` in `scheduler` exited 0
-                20261114-090000-00000007  example/lease  work       <t> of 30m    $0.74+  1 agent working
+                20261114-090000-00000007  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
                   lease 2     <t> of 30m     cpu of agent 0 on aws/judge, ready, 2s busy; `sleep 60` running
-                20261114-090000-00000006  example/lease  work       <t> of 30m    $0.74+  1 agent working
+                20261114-090000-00000006  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
                   lease 1     <t>            gpu of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, closed by its holder; its sandbox isn't gone yet; `nvidia-smi` exited 0
                   lease 2     <t> of 2m      cpu of agent 0 on aws/judge, starting
-                20261114-090000-00000005  example/lease  work       <t> of 30m    $0.73+  1 agent working
+                20261114-090000-00000005  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
                   lease 1     <t> of 1m      gpu of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, ready, 2s busy; `nvidia-smi` exited 0
                   lease 2     <t> of 2m      cpu of agent 0 on aws/judge, starting
-                20261114-090000-00000004  example/lease  work       <t> of 30m    $0.72+  1 agent working
+                20261114-090000-00000004  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
                   lease 1     <t> of 30m     gpu of agent 0 on modal/a100_80, starting
                   lease 2     <t> of 2m      cpu of agent 0 on aws/judge, starting
-                20261114-090000-00000003  example/lease  work       <t> of 30m    $0.71+  1 agent working
+                20261114-090000-00000003  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
                   job 0       <t>            train call on modal/a100_80 with unknown GPUs for agent 0, ended: score=49.53; its sandbox isn't gone yet
                   lease 0     <t>            box of job 0 on aws/box, closed as its call ended; its sandbox isn't gone yet; `sh -c set -e\nprint 7` exited 0
-                20261114-090000-00000002  example/lease  work       <t> of 30m    $0.68+  1 agent working
+                20261114-090000-00000002  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
                   job 0       <t> of 10m06s  train call on modal/a100_80 with unknown GPUs for agent 0
                   lease 0     <t> of 1m      box of job 0 on aws/box, ready, 5s busy; `sh -c set -e\nprint 7` exited 0
-                20261114-090000-00000001  example/lease  work       <t> of 30m    $0.68+  1 agent working
+                20261114-090000-00000001  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
                   job 0       <t> of 10m06s  train call on modal/a100_80 with unknown GPUs for agent 0
                   lease 0     <t> of 1m      box of job 0 on aws/box, ready, 1s busy; put /pumpkin/in/payload to /work/in in `scheduler` moved 1 entry, 1 byte
 
-              9 runs: 9 live · $6.99+"#]],
+              9 runs: 9 live · <usd>+"#]],
     );
 }
 
@@ -577,13 +577,13 @@ fn lists_a_work_target() {
         exit status: Some(0)
         printed:
           live
-            20261115-090000-00000002  example/lease  ending     <t> of 1h59m  $0.00  the end of trainer's sandbox
+            20261115-090000-00000002  example/lease  ending     <t> of 1h59m  <usd>  the end of trainer's sandbox
               trainer     <t>         `work_phase` target trainer on modal/a100_80 with unknown GPUs: running
-            20261115-090000-00000001  example/lease  work       <t> of 30m    $0.00  1 agent working
+            20261115-090000-00000001  example/lease  work       <t> of 30m    <usd>  1 agent working
               solver      <t> of 30m  no model request answered yet
               trainer     <t>         `work_phase` target trainer on modal/a100_80 with unknown GPUs: running
 
-          2 runs: 2 live · $0.00"#]],
+          2 runs: 2 live · <usd>"#]],
     );
 }
 
@@ -849,6 +849,9 @@ fn prints_json() {
     drop(held);
     let mut listed: Value = serde_json::from_slice(&output.stdout).unwrap();
     for row in listed["runs"].as_array_mut().unwrap() {
+        if row["state"] == "running" {
+            row["spent"]["usd"] = json!("<usd>");
+        }
         let row = row.as_object_mut().unwrap();
         let mut steps: Vec<&mut Value> = Vec::new();
         for (field, value) in row.iter_mut() {
@@ -900,7 +903,7 @@ fn prints_json() {
               "result": null,
               "spent": {
                 "partial": true,
-                "usd": 0.6808517777777778
+                "usd": "<usd>"
               },
               "state": "running",
               "steps": [

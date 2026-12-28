@@ -253,6 +253,32 @@ fn a_clean_log_prefix_can_still_leave_costs_out() {
     assert!(String::from_utf8_lossy(&waited.stderr).contains(&line));
 }
 
+#[test]
+fn a_live_runs_cost_grows_while_its_log_says_nothing() {
+    let scratch = Scratch::new();
+    let priced = lease_places(Prices::Sandboxes);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let _held = [("20261110-090000-0000000a", 100), (SERVED_LIVE, 10_000)].map(|(id, seconds)| {
+        let since = now.checked_sub(Duration::from_secs(seconds)).unwrap();
+        let log = cut(&whole_log(), 30);
+        lock_driver(&write_run(&scratch, id, since, &log, None, &priced))
+    });
+    let listed = scratch
+        .pumpkin(&["ls", "--runs", "runs", "--json"])
+        .output()
+        .unwrap();
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let served = Served::start(&scratch);
+    for listed in [listed, served.get("/api/runs")] {
+        let runs = listed["runs"].as_array().unwrap();
+        let [waiting, begun] = &runs[..] else {
+            panic!("two runs were to be listed, not {runs:?}")
+        };
+        let usd = |run: &Value| run["spent"]["usd"].as_f64().unwrap();
+        assert!(usd(waiting) > 10.0 * usd(begun), "{waiting} {begun}");
+    }
+}
+
 /// Writes the runs that the tests of the served page share, and returns the lock on the live
 /// run's `driver.pid`, which keeps `SERVED_LIVE` live until it is dropped.
 fn write_served(scratch: &Scratch) -> File {
@@ -470,6 +496,7 @@ fn serves_runs() {
     let mut listed = served.get("/api/runs");
     for row in listed["runs"].as_array_mut().unwrap() {
         if row["id"] == live {
+            row["spent"]["usd"] = json!("<usd>");
             let row = row.as_object_mut().unwrap();
             let mut steps: Vec<&mut Value> = Vec::new();
             for (field, value) in row.iter_mut() {
@@ -571,7 +598,7 @@ fn serves_runs() {
               {"id":"20261110-125000-00000010","member":null,"note":"made by pumpkin 9.9.9","phase":null,"ran_seconds":null,"requests":null,"result":null,"spent":null,"state":"unread","steps":[],"task":null,"tokens":null,"unread":null}
               {"error":"runs/20261110-124000-00000011/record.json: Permission denied (os error 13)","id":"20261110-124000-00000011"}
               {"id":"20261110-120000-0000000d","member":null,"note":null,"phase":null,"ran_seconds":null,"requests":null,"result":null,"spent":null,"state":"lost","steps":[],"task":null,"tokens":null,"unread":null}
-              {"id":"<live>","member":null,"note":null,"phase":{"bound_seconds":1800,"doing":"# agent working","name":"work","past_bound":false,"seconds":"<t>"},"ran_seconds":null,"requests":3,"result":null,"spent":{"partial":true,"usd":0.7290855555555555},"state":"running","steps":[{"bound_seconds":1800,"doing":"# model requests, the last answered #m##s ago","name":"solver","past_bound":false,"seconds":"<t>"},{"bound_seconds":60,"doing":"gpu of agent # on modal/a###_## with NVIDIA A###-SXM#-##GB, ready, #m##s busy; `nvidia-smi` running","name":"lease 1","past_bound":false,"seconds":"<t>"},{"bound_seconds":120,"doing":"cpu of agent # on aws/judge, starting","name":"lease 2","past_bound":false,"seconds":"<t>"}],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null}
+              {"id":"<live>","member":null,"note":null,"phase":{"bound_seconds":1800,"doing":"# agent working","name":"work","past_bound":false,"seconds":"<t>"},"ran_seconds":null,"requests":3,"result":null,"spent":{"partial":true,"usd":"<usd>"},"state":"running","steps":[{"bound_seconds":1800,"doing":"# model requests, the last answered #m##s ago","name":"solver","past_bound":false,"seconds":"<t>"},{"bound_seconds":60,"doing":"gpu of agent # on modal/a###_## with NVIDIA A###-SXM#-##GB, ready, #m##s busy; `nvidia-smi` running","name":"lease 1","past_bound":false,"seconds":"<t>"},{"bound_seconds":120,"doing":"cpu of agent # on aws/judge, starting","name":"lease 2","past_bound":false,"seconds":"<t>"}],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null}
               {"id":"20261110-100000-0000000b","member":null,"note":null,"phase":null,"ran_seconds":130,"requests":3,"result":null,"spent":{"partial":true,"usd":0.7290855555555555},"state":"lost","steps":[],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null}
               {"id":"<ended>","member":null,"note":null,"phase":null,"ran_seconds":1100,"requests":4,"result":[{"name":"score","value":49.36},{"name":"metrics","value":{"solved":3}}],"spent":{"partial":true,"usd":0.77},"state":"finished","steps":[],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null}
               {"id":"20261110-083000-0000000c","member":null,"note":null,"phase":null,"ran_seconds":60,"requests":2,"result":null,"spent":{"partial":true,"usd":0.45},"state":"finished","steps":[],"task":null,"tokens":{"cached":null,"input":1000,"output":100},"unread":null}

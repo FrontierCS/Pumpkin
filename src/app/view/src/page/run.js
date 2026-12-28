@@ -119,11 +119,8 @@ const CANCEL_POLL_MS = 1000;
 /** @param {string} id */
 export async function runView(id) {
   const base = "/api/runs/" + encodeURIComponent(id);
-  // `cursor` is where the log is read (`Reading`). `open` holds the first record's byte of each
-  // fold opened. `shown` holds the records that the address's filters keep. `selected` is the
-  // `sel` last drawn.
-  /** @type {{ data: Run | null, records: LogRecord[], cursor: number, caught: boolean, drawnAt: number, open: Set<number>, kinds: string, shown: LogRecord[], selected: string | null | undefined, inspected: boolean }} */
-  const state = { data: null, records: [], cursor: 0, caught: false, drawnAt: 0, open: new Set(), kinds: "", shown: [], selected: undefined, inspected: false };
+  /** @type {{ data: Run | null, records: LogRecord[], cursor: number, caught: boolean, drawnAt: number, open: Set<number>, kinds: string, shown: LogRecord[], selected: string | null | undefined, inspected: string }} */
+  const state = { data: null, records: [], cursor: 0, caught: false, drawnAt: 0, open: new Set(), kinds: "", shown: [], selected: undefined, inspected: "" };
   const { query } = route();
   const counted = h("span", { class: "counted" });
   const all = h("span", {});
@@ -173,7 +170,6 @@ export async function runView(id) {
     setQuery({ sel: record.byte });
     redraw();
     list.select(list.selected, true);
-    inspectRecord(record, inspector, recordLinks(record), state.data, failureOf);
   };
   // Selects the record that states `failure`, which the lanes and the diagram then light; a
   // record not read yet, or not among those shown, is selected by its byte alone.
@@ -225,15 +221,30 @@ export async function runView(id) {
     const distance = (/** @type {LogRecord} */ record) => Math.abs((record.when ?? 0) - time);
     if (of.length) select(of.reduce((best, record) => (distance(record) < distance(best) ? record : best)));
   };
-  // The inspector with nothing selected: the run's summary.
-  const unselected = () => (state.data && state.data.summary ? h("pre", { class: "summary" }, state.data.summary) : null);
+  const inspect = () => {
+    const data = /** @type {Run} */ (state.data);
+    const { query } = route();
+    const [sel, name, role] = ["sel", "lane", "role"].map((name) => query.get(name));
+    const inspected = [sel, name, role].join(" ");
+    // Text that a reader has selected here to copy stays: a live run is soon drawn again.
+    const copying = getSelection();
+    if (data.live && inspected === state.inspected && copying && !copying.isCollapsed && copying.containsNode(inspector, true)) return;
+    state.inspected = inspected;
+    const record = state.records.find((record) => String(record.byte) === sel);
+    const lane = record ? undefined : (data.lanes || []).find((lane) => lane.lane === name);
+    const drawn = h("div", {});
+    if (record) inspectRecord(record, drawn, recordLinks(record), data, failureOf);
+    else if (lane) inspectLane(lane, drawn, nearest, data, failureOf);
+    else if (role) inspectRole(role, drawn, data);
+    else if (data.summary) fill(drawn, h("pre", { class: "summary" }, data.summary));
+    const calls = lane?.lifetime === "work_phase" && callList;
+    drawOnce(inspector, drawn.innerHTML, () => fill(inspector, [...drawn.childNodes], calls));
+  };
 
   const pickLane = (/** @type {Lane} */ lane) => {
     const off = route().query.get("lane") === lane.lane;
     setQuery({ lane: off ? null : lane.lane, role: null, sel: null });
     redraw();
-    if (off) fill(inspector, unselected());
-    else inspectLane(lane, inspector, nearest, /** @type {Run} */ (state.data), callList, failureOf);
   };
 
   // Draws what the address's filters keep of the records read, and what the selection lights.
@@ -306,11 +317,10 @@ export async function runView(id) {
       const off = name === null || name === role;
       setQuery({ role: off ? null : name, lane: null, sel: null });
       redraw();
-      if (off) fill(inspector, unselected());
-      else inspectRole(name, inspector, data);
     });
     if (selected !== state.selected) lanes.querySelector(".lane.lit")?.scrollIntoView({ block: "nearest" });
     state.selected = selected;
+    inspect();
   };
 
   // The log's columns of who and of kind are as wide as the longest of each in the whole log, within
@@ -396,7 +406,6 @@ export async function runView(id) {
       drawFollow();
     } else if (event.key === "Escape") {
       setQuery({ sel: null, lane: null, role: null, from: null, to: null });
-      fill(inspector, unselected());
       redraw();
     }
   });
@@ -478,25 +487,13 @@ export async function runView(id) {
     state.open.clear();
     delete callList.dataset.key;
   };
-  // The first time the log is read to the run's end: a live run goes to its end, and what the
-  // address selects is inspected.
   const caughtUp = () => {
     const data = /** @type {Run} */ (state.data);
+    const first = !state.caught;
     state.caught = true;
     if (data.live && !route().query.has("sel")) list.tail = true;
     redraw();
-    if (state.inspected) return;
-    state.inspected = true;
-    const { query } = route();
-    const lane = query.get("lane") && (data.lanes || []).find((l) => l.lane === query.get("lane"));
-    const record = state.records.find((r) => String(r.byte) === query.get("sel"));
-    const role = query.get("role");
-    if (record) {
-      inspectRecord(record, inspector, recordLinks(record), data, failureOf);
-      list.select(list.selected, true);
-    } else if (lane) inspectLane(lane, inspector, nearest, data, callList, failureOf);
-    else if (role) inspectRole(role, inspector, data);
-    else fill(inspector, unselected());
+    if (first) list.select(list.selected, true);
   };
   const read = async (/** @type {() => boolean} */ current) => {
     if (!state.data) {
@@ -538,9 +535,10 @@ export async function runView(id) {
     }
     state.data = since.run;
     if (!since.records) {
-      // The heading alone is drawn: drawn again, the log's rows, the lanes and the buttons would
-      // lose a reader's selection, focus, hover or press in them.
+      // Drawn again, the log's rows, the lanes and the buttons would lose a reader's selection,
+      // focus, hover or press in them.
       drawHeading();
+      inspect();
       return POLL_MS;
     }
     take(since.records, since.next ?? since.end);

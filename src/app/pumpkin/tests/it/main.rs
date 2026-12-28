@@ -653,6 +653,12 @@ fn masked(ran: &str) -> String {
             }
             _ => {}
         }
+        if (in_live || line.contains(" live"))
+            && let Some(at) = line.find('$')
+        {
+            let rest = line[at + 1..].trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+            line.replace_range(at..line.len() - rest.len(), "<usd>");
+        }
         if let Some(at) = line.rfind(" answered ")
             && let Some(end) = line[at..].find(" ago")
         {
