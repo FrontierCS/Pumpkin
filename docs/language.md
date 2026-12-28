@@ -35,6 +35,7 @@ At the top level, use `load`, assignment, expression statements, and `pass`. Loa
 | Dict comprehension and union                        | `{"a": 1} \| {k: 2 for k in ["b"]}`                 | `{"a": 1, "b": 2}` |
 | Positional, keyword, and unpacked keyword arguments | `"{0}{b}{c}".format("a", b = "b", **{"c": "c"})`    | `"abc"`            |
 | Conditions and comparisons                          | `"yes" if 3 > 2 and 1 in [1] or not True else "no"` | `"yes"`            |
+| Number that a command printed                       | `int("3\n".strip())`                                | `3`                |
 | Membership                                          | `2 not in [1]`                                      | `True`             |
 | Arithmetic                                          | `(-2 + 6 * 3 - 2) / 2.0 + 7 // 3 + 5 % 3`           | `11.0`             |
 
@@ -53,7 +54,7 @@ Use a comprehension for a loop and a top-level function for a callback.
 | Built-ins | Available names |
 | --- | --- |
 | Functions | `bool`, `fail`, `float`, `int`, `len`, `sorted`, `str` |
-| String methods | `endswith`, `format`, `join`, `replace`, `split`, `startswith` |
+| String methods | `endswith`, `format`, `join`, `replace`, `split`, `startswith`, `strip` |
 | Dict methods | `get`, `items`, `keys`, `values` |
 | JSON methods | `decode`, `encode` |
 

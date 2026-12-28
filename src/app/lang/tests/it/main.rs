@@ -1704,7 +1704,7 @@ Y = X()",
     check(
         r#"X = "a".upper()"#,
         &expect![[r#"
-            text.star:1:9: `upper` of a string is not in Pumpkin's Starlark: call one of `endswith`, `format`, `join`, `replace`, `split`, `startswith`
+            text.star:1:9: `upper` of a string is not in Pumpkin's Starlark: call one of `endswith`, `format`, `join`, `replace`, `split`, `startswith`, `strip`
                 1 | X = "a".upper()
                   |         ^^^^^
                 the receiver, `"a"`, is made at text.star:1:5"#]],
@@ -1929,10 +1929,10 @@ X = FINAL.update({})"#,
     check(
         r#"X = "a".lower()"#,
         &expect![[r#"
-        text.star:1:9: `lower` of a string is not in Pumpkin's Starlark: call one of `endswith`, `format`, `join`, `replace`, `split`, `startswith`
-            1 | X = "a".lower()
-              |         ^^^^^
-            the receiver, `"a"`, is made at text.star:1:5"#]],
+            text.star:1:9: `lower` of a string is not in Pumpkin's Starlark: call one of `endswith`, `format`, `join`, `replace`, `split`, `startswith`, `strip`
+                1 | X = "a".lower()
+                  |         ^^^^^
+                the receiver, `"a"`, is made at text.star:1:5"#]],
     );
     check(
         "X = (1,).index(1)",
@@ -2152,7 +2152,11 @@ _PRIVATE = "private to this file"
             text.star:1:33: an element of `roles` can't be an int: expected a dict
                 1 | workflow(name = "n/x", roles = [1], final = None, deadline_seconds = 3600)
                   |                                 ^
-                the IR's /roles/0"#]],
+                the IR's /roles/0
+            text.star:1:45: `final` can't be `None`: expected a dict
+                1 | workflow(name = "n/x", roles = [1], final = None, deadline_seconds = 3600)
+                  |                                             ^^^^
+                the IR's /final"#]],
     );
     check(
         r#"workflow(roles = [{"user": {"uid": -1}}], name = "", final = None, deadline_seconds = 3600)"#,
@@ -2160,7 +2164,11 @@ _PRIVATE = "private to this file"
             text.star:1:36: `uid` can't be `-1`: expected an int from 1 to 4294967295
                 1 | workflow(roles = [{"user": {"uid": -1}}], name = "", final = None, deadline_seconds = 3600)
                   |                                    ^^
-                the IR's /roles/0/user/uid"#]],
+                the IR's /roles/0/user/uid
+            text.star:1:62: `final` can't be `None`: expected a dict
+                1 | workflow(roles = [{"user": {"uid": -1}}], name = "", final = None, deadline_seconds = 3600)
+                  |                                                              ^^^^
+                the IR's /final"#]],
     );
     check(
         r#"workflow(roles = [{"user": {"uid": 1.5}}], name = "", final = None, deadline_seconds = 3600)"#,
@@ -2168,7 +2176,11 @@ _PRIVATE = "private to this file"
             text.star:1:36: `uid` can't be a float: expected an int
                 1 | workflow(roles = [{"user": {"uid": 1.5}}], name = "", final = None, deadline_seconds = 3600)
                   |                                    ^^^
-                the IR's /roles/0/user/uid"#]],
+                the IR's /roles/0/user/uid
+            text.star:1:63: `final` can't be `None`: expected a dict
+                1 | workflow(roles = [{"user": {"uid": 1.5}}], name = "", final = None, deadline_seconds = 3600)
+                  |                                                               ^^^^
+                the IR's /final"#]],
     );
     check(
         r#"workflow(roles = [{"runtime": "agent"}], name = "", final = None, deadline_seconds = 3600)"#,
@@ -2176,7 +2188,11 @@ _PRIVATE = "private to this file"
             text.star:1:31: `runtime` can't be `"agent"`: expected a dict that gives the kind its value, as `{"agent": …}`
                 1 | workflow(roles = [{"runtime": "agent"}], name = "", final = None, deadline_seconds = 3600)
                   |                               ^^^^^^^
-                the IR's /roles/0/runtime"#]],
+                the IR's /roles/0/runtime
+            text.star:1:61: `final` can't be `None`: expected a dict
+                1 | workflow(roles = [{"runtime": "agent"}], name = "", final = None, deadline_seconds = 3600)
+                  |                                                             ^^^^
+                the IR's /final"#]],
     );
     check(
         r#"workflow(roles = [{"runtime": {"agent": {"finalize_grace_seconds": -1}}}], name = "", final = None, deadline_seconds = 3600)"#,
@@ -2184,7 +2200,35 @@ _PRIVATE = "private to this file"
             text.star:1:68: `finalize_grace_seconds` can't be `-1`: expected an int of 0 or more
                 1 | workflow(roles = [{"runtime": {"agent": {"finalize_grace_seconds": -1}}}], name = "", final = None, deadline_seconds = 3600)
                   |                                                                    ^^
-                the IR's /roles/0/runtime/agent/finalize_grace_seconds"#]],
+                the IR's /roles/0/runtime/agent/finalize_grace_seconds
+            text.star:1:95: `final` can't be `None`: expected a dict
+                1 | workflow(roles = [{"runtime": {"agent": {"finalize_grace_seconds": -1}}}], name = "", final = None, deadline_seconds = 3600)
+                  |                                                                                               ^^^^
+                the IR's /final"#]],
+    );
+    check(
+        r#"
+X = 0
+U = {"uid": X, "gid": 1}
+workflow(
+    name = "n/x",
+    roles = [{"user": U}, {"needs": X}, {"user": U}],
+    final = None,
+    deadline_seconds = 60,
+)"#,
+        &expect![[r#"
+            text.star:1:5: `uid` can't be `0`: expected an int from 1 to 4294967295
+                1 | X = 0
+                  |     ^
+                the IR's /roles/0/user/uid
+            text.star:1:5: `needs` can't be an int: expected a dict
+                1 | X = 0
+                  |     ^
+                the IR's /roles/1/needs
+            text.star:6:13: `final` can't be `None`: expected a dict
+                6 |     final = None,
+                  |             ^^^^
+                the IR's /final"#]],
     );
     // Problems past the first 20.
     check(

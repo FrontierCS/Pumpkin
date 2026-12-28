@@ -77,6 +77,10 @@ impl Fault {
         self.0.at
     }
 
+    pub fn repeats(&self, other: &Self) -> bool {
+        (self.0.at, &self.0.message) == (other.0.at, &other.0.message)
+    }
+
     #[must_use]
     pub fn note(mut self, text: impl Into<String>, at: Option<Span>) -> Self {
         self.0.notes.push(Note {

@@ -249,15 +249,7 @@ impl Plan {
         }
     }
 
-    /// Checks each image's recipe with `recipes`, which gives the problems it finds (such as a
-    /// recipe that is no file), sorted, given the recipe and the names of its contexts; and gives
-    /// the workflow, its images standing as IDs of their own, which no build gave, with where its
-    /// source wrote each of its values. A build leaves each value where it was written.
-    ///
-    /// # Errors
-    ///
-    /// Each problem `recipes` gives, at the call declaring the recipe's image; and the first
-    /// value the IR's types refuse, or every IR rule the workflow breaks, [`Workflow::parse`]'s.
+    /// The workflow's images stand as IDs that no build gave.
     pub fn check(
         &self,
         mut recipes: impl FnMut(&Recipe, &[&str]) -> Vec<String>,
@@ -356,7 +348,8 @@ impl Plan {
     ) -> Result<(Workflow, SourceMap, crate::ir::ImageRefs), Vec<Problem>> {
         let fields = &self.workflow.fields;
         let steps = self.steps.clone();
-        let (ir, map, refs) = crate::ir::workflow(fields, images, &self.sources, &steps)?;
+        let (ir, map, refs) = crate::ir::workflow(fields, images, &self.sources, &steps)
+            .map_err(|faults| faults.into_iter().map(Problem::At).collect::<Vec<_>>())?;
         match Workflow::parse(&ir) {
             Ok(workflow) => Ok((workflow, map, refs)),
             Err(errors) => {
