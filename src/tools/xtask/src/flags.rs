@@ -1,68 +1,51 @@
 //! Arguments for the contributor commands behind Cargo's xtask alias.
 
-use std::path::PathBuf;
-
 xflags::xflags! {
     cmd xtask {
-        /// Format the tracked Rust and Markdown files in place.
-        cmd fmt {
-            /// Report the files that need formatting, and change none.
-            optional --check
-        }
-        /// Run the checks every PR must pass.
+        /// Format the checkout's Rust and Markdown files.
+        cmd fmt {}
+        /// Run the checks that every PR must pass. Shows what fails, and keeps all that each
+        /// check printed in target/ci/.
         cmd ci {
-            /// Also run the slower checks that a release needs.
+            /// Embed the executables that a release does, and also check the Rust docs and run
+            /// their examples.
             optional --full
+            /// Run just the check of this name.
+            optional check: String
         }
-        /// Run tests with CI's test runner, each in its own process.
+        /// Run tests with nextest, each in its own process.
         cmd test {
+            /// Rewrite the snapshots, and the tables of keys in the guides, that are out of date.
+            optional --update
             /// Build and run this package's tests alone, with its own dependency features.
             optional -p, --package package: String
             /// Run the tests whose names contain this.
             optional filter: String
         }
-        /// Rewrite expected test output.
-        cmd update {
-            /// Run a package's tests and rewrite each expected output that differs.
-            cmd snapshots {
-                /// Run this package's tests, with its own dependency features.
-                required -p, --package package: String
-                /// Run the tests whose names contain this.
-                optional filter: String
-                /// Run ignored tests with the live containerd and BuildKit setup.
-                optional --containerd
-            }
-        }
-        /// Run checks that need containerd and BuildKit.
-        cmd live {
-            /// Run the ignored tests against PUMPKIN_CONTAINERD_SOCKET and PUMPKIN_BUILDKIT_HOST.
-            cmd containerd {}
-            /// Start a local controller, run src/tools/xtask/src/live/smoke and check its members.
-            cmd controller {}
-        }
-        /// Build the debug executables that `pumpkin` embeds, and print the directory that its
-        /// build script reads, which holds a subdirectory for each Cargo profile. `test` and `ci`
-        /// build them first.
+        /// Build the executables that `pumpkin` embeds, where its build script reads them.
         cmd embed {
-            /// Build the static musl executables that a release embeds, into the release
-            /// subdirectory and the debug one. `build`, `live`, `release` and `ci --full` build
-            /// them first.
+            /// Build static ones, which run in a sandbox, for debug and release builds of `pumpkin`.
             optional --release
         }
-        /// Build and install Pumpkin under <root>/bin on Linux x86-64.
-        cmd build {
-            /// Defaults to this checkout's .pumpkin directory.
-            optional --root dir: PathBuf
-            /// Defaults to x86_64-unknown-linux-musl.
-            optional --target triple: String
+        /// Build Pumpkin for release into this checkout's .pumpkin/bin.
+        cmd build {}
+        /// Run the checks that need containerd and BuildKit.
+        cmd live {
+            /// Run the ignored tests against PUMPKIN_CONTAINERD_SOCKET and PUMPKIN_BUILDKIT_HOST.
+            cmd containerd {
+                /// Rewrite their snapshots that are out of date.
+                optional --update
+                /// Build and run this package's tests alone.
+                optional -p, --package package: String
+                /// Run the tests whose names contain this.
+                optional filter: String
+            }
+            /// Run src/tools/xtask/src/live/smoke on a controller that deploy/containerd makes.
+            cmd controller {}
         }
-        /// Build the archive, launcher and pin from HEAD in target/release-assets/<tag>/.
-        ///
-        /// Check a release candidate from a clean checkout of its commit, before teams upgrade.
-        /// Run `live containerd` and `live controller`, which need only local containerd and
-        /// BuildKit, and record the commit, the run IDs and the results.
+        /// Make the archive, launcher and pin of a release from HEAD, in
+        /// target/release-assets/<tag>/. Pushing a tag does so on GitHub and publishes them.
         cmd release {
-            /// Use any tag for a local build. Pushing a tag runs the release workflow.
             required tag: String
         }
     }

@@ -1,348 +1,143 @@
+//! Runs the tests, and the other checks that a PR must pass.
+
 use std::env;
-use std::ffi::OsStr;
-use std::path::Path;
-use std::process::{Command, Output};
-use std::time::Instant;
+use std::process::Command;
 
-use process::{Bound, Echo, Failure, Run, Runs, Stream};
+use crate::binaries::Embed;
+use crate::checks::{self, Check};
+use crate::flags::Test;
+use crate::tools::{NEXTEST, NODE, TSC, fetched};
+use crate::{Result, cargo, command, fmt, read};
 
-use crate::repo::{Repo, STEP_TIMEOUT};
-use crate::{BUILD_TIMEOUT, Result, cargo, fmt, root, star, target_dir, tests_pumpkin, tools};
+/// Every package as its tests are built. Those of the guides read the schemas of the keys, which
+/// other builds leave out.
+pub const ALL: [&str; 3] = ["--workspace", "--features", "guides/schemars"];
 
-pub fn run(repo: &Repo<'_>, full: bool) -> Result<()> {
-    let started = Instant::now();
-    eprintln!("Running Clippy and repository checks…");
-    let mut report = Report::new(full);
+/// Each runs a test that failed again.
+const TEST: &str = "cargo xtask test";
+const LIVE: &str = "cargo xtask live containerd";
 
-    let star = report.record(star::files(repo));
-    let nextest = report.record(tools::fetched(tools::NEXTEST));
-
-    let mut runs = Runs::default();
-    repository_checks(repo, &mut report, &mut runs);
-    Check::Embed.start(&mut runs, embed(full));
-    let mut waiting = if full { 2 } else { 1 };
-
-    while let Some(((check, command), result)) = runs.next() {
-        // Clippy reads the same embedded files as the test build. Checking the old files makes
-        // Cargo check their dependants again on the next run.
-        if matches!(check, Check::Embed) {
-            Check::Clippy.start(&mut runs, clippy());
+/// Runs the checks that a PR must pass, and if `full` a release's too, or just the one that
+/// `only` names.
+pub fn check(full: bool, only: Option<&str>) -> Result<()> {
+    let clippy = |packages: &[&str]| {
+        let mut clippy = cargo(&["clippy", "--locked", "--keep-going", "--tests"]);
+        clippy.args(packages).env("CARGO_BUILD_WARNINGS", "deny");
+        clippy
+    };
+    let mut cargos = vec![
+        embed(if full { Embed::Release } else { Embed::Debug })?,
+        Check::new("clippy", clippy(&["--workspace", "--lib", "--bins"])),
+        // By itself, as the schemas could hide a warning that a release's build has.
+        Check::new("clippy-guides", clippy(&packages(Some("guides")))),
+        Check::tests(nextest(None)?, TEST),
+    ];
+    if full || only.is_some() {
+        let mut docs = cargo(&["doc", "--workspace", "--no-deps", "--locked"]);
+        docs.arg("--keep-going");
+        docs.env("RUSTDOCFLAGS", "--deny warnings");
+        let mut examples = cargo(&["test", "--doc", "--locked", "--no-fail-fast"]);
+        examples.args(ALL);
+        cargos.extend([Check::new("docs", docs), Check::new("examples", examples)]);
+    }
+    let page = "src/app/view/src/page";
+    let mut types = Command::new(fetched(TSC)?);
+    types.args(["--project", page]);
+    let mut page_tests = Command::new(fetched(NODE)?);
+    page_tests.args(["--test", "--stack-trace-limit=1"]);
+    page_tests.current_dir(page);
+    let mut lanes = vec![
+        cargos,
+        vec![fmt::rust(Some("--check"))?],
+        vec![fmt::markdown(None)?],
+        vec![Check::new("page-types", types)],
+        vec![Check::new("page-tests", page_tests)],
+    ];
+    if let Some(only) = only {
+        let names: Vec<_> = lanes.iter().flatten().map(|check| check.name).collect();
+        if !names.contains(&only) {
+            let names = names.join(", ");
+            return Err(format!("no check is named `{only}`: name one of {names}").into());
         }
-        let Some(output) = report.completed(&check, &command, result) else {
-            continue;
-        };
-        match check {
-            Check::Embed | Check::Rustdoc => {
-                waiting -= 1;
-                if waiting == 0 {
-                    build_tests(&mut runs, star.as_ref());
-                }
-            }
-            Check::Clippy if full => Check::Rustdoc.start(&mut runs, rustdoc()),
-            Check::BuildTests(files) => {
-                if let Some(Some(command)) = report.record(starlark(repo, files, output)) {
-                    Check::Starlark.start(&mut runs, command);
-                }
-                start_tests(&mut runs, nextest.as_deref(), full);
-            }
-            Check::Clippy
-            | Check::Rustfmt
-            | Check::Prettier
-            | Check::TypeScript
-            | Check::PageTests
-            | Check::Starlark
-            | Check::Nextest
-            | Check::Doctests
-            | Check::Guides => {}
+        lanes.retain(|lane| lane.iter().any(|check| check.name == only));
+        for lane in &mut lanes {
+            // Cargo's others embed what it builds.
+            lane.retain(|check| ["embed", only].contains(&check.name));
         }
     }
-    report.finish()?;
-    eprintln!("CI passed in {:.1}s", started.elapsed().as_secs_f64());
+    checks::run(lanes)?;
+    eprintln!("xtask: passed");
     Ok(())
 }
 
-fn repository_checks(repo: &Repo<'_>, report: &mut Report, runs: &mut Runs<(Check<'_>, String)>) {
-    let prettier = report.record(fmt::prettier(repo, true)).flatten();
-    for (check, command) in [
-        (Check::Rustfmt, report.record(fmt::rustfmt(true))),
-        (Check::Prettier, prettier),
-        (Check::TypeScript, report.record(typescript(repo))),
-        (Check::PageTests, report.record(page_tests(repo))),
-    ] {
-        if let Some(command) = command {
-            check.start(runs, command);
-        }
+pub enum Tests {
+    Ci,
+    /// Those that need containerd and BuildKit.
+    Live,
+}
+
+/// Runs tests, after rewriting their snapshots on an update.
+pub fn test(which: &Tests, args: &Test) -> Result<()> {
+    let (package, filter) = (args.package.as_deref(), args.filter.as_deref());
+    let live = &["--profile", "live", "--run-ignored", "only"];
+    let (how, run, mode, ignored): (_, _, &[&str], _) = match which {
+        Tests::Ci => (Embed::Debug, TEST, &["--retries", "0"], None),
+        Tests::Live => (Embed::Release, LIVE, live, Some("--ignored")),
+    };
+    if embeds(package)? {
+        // By itself: with an earlier build, tests could pass, or write wrong snapshots.
+        checks::run(vec![vec![embed(how)?]])?;
     }
+    if args.update {
+        // Not by nextest: `expect-test` finds a snapshot by its line in the file that was
+        // compiled, and only the process that moved it knows where it went.
+        let mut tests = cargo(&["test", "--locked", "--no-fail-fast", "--tests"]);
+        tests.args(packages(package)).args(filter);
+        // One thread, as some tests change their process's environment.
+        tests.args(["--", "--test-threads=1", "--show-output"]);
+        tests.args(ignored).env("UPDATE_EXPECT", "1");
+        checks::update(tests)?;
+    }
+    let mut tests = nextest(package)?;
+    tests.args(mode).args(filter);
+    checks::run(vec![vec![Check::tests(tests, run)]])?;
+    eprintln!("xtask: passed");
+    Ok(())
 }
 
-fn nextest(program: &Path) -> Command {
-    let mut nextest = process::command(program, process::Environment::Cargo);
-    nextest
-        .current_dir(root())
-        .args(["nextest", "run", "--workspace", "--locked", "--cargo-quiet"])
-        .args(["--status-level", "slow", "--final-status-level", "flaky"])
-        .args(["--failure-output", "immediate-final"])
-        .env_remove("UPDATE_EXPECT");
-    nextest
-}
-
-fn embed(full: bool) -> Command {
-    let mut embed = cargo(&["xtask", "embed"]);
-    if full {
+/// Builds what the crates that the other checks build embed.
+fn embed(how: Embed) -> Result<Check> {
+    let mut embed = Command::new(env::current_exe()?);
+    embed.arg("embed");
+    if let Embed::Release = how {
         embed.arg("--release");
     }
-    embed
+    Ok(Check::new("embed", embed))
 }
 
-fn clippy() -> Command {
-    let mut clippy = cargo(&[
-        "clippy",
-        "--quiet",
-        "--workspace",
-        "--lib",
-        "--bins",
-        "--tests",
-        "--locked",
-    ]);
-    clippy.args(["--", "--deny", "warnings"]);
-    clippy
+/// Whether the tests of `package`, or of every one, build the crate that embeds executables.
+fn embeds(package: Option<&str>) -> Result<bool> {
+    let Some(package) = package else {
+        return Ok(true);
+    };
+    let mut tree = cargo(&["tree", "--locked", "--prefix", "none", "--package", package]);
+    Ok(read(&mut tree)?
+        .lines()
+        .any(|line| line.starts_with("embedded ")))
 }
 
-fn rustdoc() -> Command {
-    let mut doc = cargo(&["doc", "--quiet", "--no-deps", "--workspace", "--locked"]);
-    doc.env("RUSTDOCFLAGS", "--deny warnings");
-    doc
+fn nextest(package: Option<&str>) -> Result<Command> {
+    let nextest = ["nextest", "run", "--locked", "--no-fail-fast"];
+    let mut nextest = command(fetched(NEXTEST)?, &nextest);
+    nextest.args(packages(package));
+    Ok(nextest)
 }
 
-fn typescript(repo: &Repo<'_>) -> Result<Command> {
-    let mut tsc = process::command(tools::fetched(tools::TSC)?, process::Environment::Inherited);
-    tsc.current_dir(repo.root)
-        .arg("--project")
-        .arg(repo.root.join("src/app/view/src/page/tsconfig.json"));
-    Ok(tsc)
-}
-
-fn page_tests(repo: &Repo<'_>) -> Result<Command> {
-    let node = tools::fetched(tools::NODE)?;
-    let mut tests = process::command(node, process::Environment::Only(&[]));
-    tests
-        .current_dir(repo.root.join("src/app/view/src/page"))
-        .arg("--test");
-    Ok(tests)
-}
-
-fn test_build() -> Command {
-    cargo(&[
-        "test",
-        "--workspace",
-        "--locked",
-        "--no-run",
-        "--quiet",
-        "--message-format",
-        "json-render-diagnostics",
-    ])
-}
-
-fn starlark(repo: &Repo<'_>, files: &[String], output: Output) -> Result<Option<Command>> {
-    let pumpkin = tests_pumpkin(output)?;
-    let cache = target_dir()?.join("tmp/cache");
-    Ok(star::check(repo, &pumpkin, &cache, files))
-}
-
-fn build_tests<'a>(runs: &mut Runs<(Check<'a>, String)>, files: Option<&'a Vec<String>>) {
-    if let Some(files) = files {
-        eprintln!("Building tests…");
-        Check::BuildTests(files).start(runs, test_build());
-    }
-}
-
-fn start_tests(runs: &mut Runs<(Check<'_>, String)>, nextest: Option<&Path>, full: bool) {
-    if let Some(program) = nextest {
-        Check::Nextest.start(runs, self::nextest(program));
-    }
-    if full {
-        let mut doc = cargo(&["test", "--doc", "--workspace", "--locked", "--quiet"]);
-        doc.env_remove("UPDATE_EXPECT");
-        Check::Doctests.start(runs, doc);
-    }
-    // The other tests leave the feature off, so this builds the types again.
-    let mut guides = cargo(&["test", "--package", "guides", "--all-features", "--locked"]);
-    guides.arg("--quiet").env_remove("UPDATE_EXPECT");
-    Check::Guides.start(runs, guides);
-}
-
-enum Check<'a> {
-    Embed,
-    Clippy,
-    Rustdoc,
-    BuildTests(&'a [String]),
-    Starlark,
-    Nextest,
-    Doctests,
-    Guides,
-    Rustfmt,
-    Prettier,
-    TypeScript,
-    PageTests,
-}
-
-impl Check<'_> {
-    fn name(&self) -> String {
-        match self {
-            Self::Embed => "cargo xtask embed",
-            Self::Clippy => "cargo clippy",
-            Self::Rustdoc => "cargo doc",
-            Self::BuildTests(..) => "cargo test --no-run",
-            Self::Starlark => "pumpkin fmt",
-            Self::Nextest => "cargo nextest run",
-            Self::Doctests => "cargo test --doc",
-            Self::Guides => "cargo test --package guides",
-            Self::Rustfmt => "cargo fmt",
-            Self::Prettier => "prettier",
-            Self::TypeScript => "tsc",
-            Self::PageTests => "node --test",
-        }
-        .to_owned()
-    }
-
-    fn start(self, runs: &mut Runs<(Self, String)>, mut command: Command) {
-        let how = match self {
-            Self::Nextest => Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent)
-                .stdout(Stream::Inherited)
-                .stderr(Stream::Inherited),
-            Self::Embed
-            | Self::Clippy
-            | Self::Rustdoc
-            | Self::BuildTests(..)
-            | Self::Doctests
-            | Self::Guides => Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent).foreground(),
-            Self::Starlark => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent).foreground(),
-            _ => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent),
-        };
-        let shown = shown(&command);
-        let name = self.name();
-        runs.start((self, shown), &mut command, how.named(&name));
-    }
-}
-
-fn shown(command: &Command) -> String {
-    let cargo = process::command("cargo", process::Environment::Cargo);
-    let common: Vec<_> = cargo.get_envs().collect();
-    let (mut unset, mut set) = (Vec::new(), Vec::new());
-    for (name, value) in command.get_envs() {
-        if common.contains(&(name, value)) {
-            continue;
-        }
-        match value {
-            None => unset.push([OsStr::new("--unset="), name].join(OsStr::new(""))),
-            Some(value) if env::var_os(name).as_deref() == Some(value) => {}
-            Some(value) => set.push([name, value].join(OsStr::new("="))),
-        }
-    }
-    if unset.is_empty() && set.is_empty() {
-        return process::shown(command);
-    }
-    let mut env = process::command("env", process::Environment::Inherited);
-    env.args(unset)
-        .args(set)
-        .arg(command.get_program())
-        .args(command.get_args());
-    process::shown(&env)
-}
-
-struct Report {
-    full: bool,
-    errors: Vec<String>,
-    passed: Required,
-}
-
-#[derive(Default)]
-struct Required {
-    tests: bool,
-    doctests: bool,
-}
-
-impl Report {
-    fn new(full: bool) -> Self {
-        Self {
-            full,
-            errors: Vec::new(),
-            passed: Required::default(),
-        }
-    }
-
-    fn record<T>(&mut self, result: Result<T>) -> Option<T> {
-        match result {
-            Ok(value) => Some(value),
-            Err(error) => {
-                self.errors.push(error.to_string());
-                None
-            }
-        }
-    }
-
-    fn completed(
-        &mut self,
-        check: &Check<'_>,
-        command: &str,
-        result: std::result::Result<Output, Failure>,
-    ) -> Option<Output> {
-        let failure = match result {
-            Ok(output) => {
-                match check {
-                    Check::Nextest => self.passed.tests = true,
-                    Check::Doctests => self.passed.doctests = true,
-                    Check::Embed
-                    | Check::Clippy
-                    | Check::Rustdoc
-                    | Check::BuildTests(..)
-                    | Check::Starlark
-                    | Check::Rustfmt
-                    | Check::Prettier
-                    | Check::TypeScript
-                    | Check::PageTests
-                    | Check::Guides => {}
-                }
-                return Some(output);
-            }
-            Err(failure) => failure,
-        };
-        let message = match failure {
-            Failure::Exited { name, output, .. } => {
-                let mut message = format!("{name} failed ({})\n$ {command}", output.status);
-                if !matches!(check, Check::BuildTests(..)) {
-                    append_output(&mut message, &output.stdout);
-                }
-                append_output(&mut message, &output.stderr);
-                message
-            }
-            failure => format!("{failure}\n$ {command}"),
-        };
-        self.errors.push(message);
-        None
-    }
-
-    fn finish(mut self) -> Result<()> {
-        if self.errors.is_empty() {
-            let Required { tests, doctests } = self.passed;
-            assert!(
-                tests && (doctests || !self.full),
-                "CI recorded no failure without the tests, and in a full run the doctests, \
-                 passing (tests: {tests}, doctests: {doctests}): a check that they wait on ended \
-                 without starting its dependants or recording why"
-            );
-            return Ok(());
-        }
-        self.errors.sort();
-        Err(self.errors.join("\n\n").into())
-    }
-}
-
-fn append_output(message: &mut String, bytes: &[u8]) {
-    let text = String::from_utf8_lossy(bytes);
-    let text = text.trim_end_matches(['\r', '\n']);
-    if !text.is_empty() {
-        message.push('\n');
-        message.push_str(text);
+/// Cargo's arguments for `package`, or for every one.
+fn packages(package: Option<&str>) -> Vec<&str> {
+    match package {
+        Some("guides") => vec!["--package", "guides", "--all-features"],
+        Some(package) => vec!["--package", package],
+        None => ALL.to_vec(),
     }
 }

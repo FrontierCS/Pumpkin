@@ -1,7 +1,7 @@
 # One team's Pumpkin on AWS, called from the team's root (README.md).
 #
 # `policies/*.json.tftpl` are generated from the code's calls on AWS: after changing a call, run
-# `cargo xtask update snapshots --package pumpkin policy`. Trust policies are written here.
+# `cargo xtask test --update --package pumpkin policy`. Trust policies are written here.
 
 data "aws_partition" "current" {}
 

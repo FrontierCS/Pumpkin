@@ -852,12 +852,11 @@ fn examples() {
     let root = scratch.0.join("examples");
     copy_tree(&examples, &root);
     let entries = Collection::Examples.entries(&root).unwrap();
-    let smoke = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/xtask/src/live/smoke");
-    copy_tree(&smoke, &root.join("smoke"));
-    let checked = |files: &[&str], args: &[&str]| {
-        let mut command = scratch.pumpkin(&["check"]);
-        command.args(files).args(args).current_dir(&root);
-        let output = command.output().unwrap();
+    let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/xtask/src/live");
+    copy_tree(&live, &scratch.0.join("live"));
+    let accepted = |args: &[&str], files: &[&str]| {
+        let mut command = scratch.pumpkin(args);
+        let output = command.args(files).current_dir(&root).output().unwrap();
         assert!(
             output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
             "{command:?}: {output:?}"
@@ -868,9 +867,10 @@ fn examples() {
         let source = fs::read_to_string(root.join(file)).unwrap();
         source.contains("arg(\"model\"")
     });
-    checked(&plain, &[]);
-    checked(&model, &["--arg", "model=gemini-4-hydrogen"]);
-    checked(&["smoke/task.star"], &["--arg", "gpu_model=gpu-a"]);
+    accepted(&["check"], &plain);
+    accepted(&["check", "--arg", "model=gemini-4-hydrogen"], &model);
+    accepted(&["check"], &["../live/smoke/task.star"]);
+    accepted(&["fmt", "--check"], &[".", "../live"]);
 }
 
 #[test]

@@ -26,41 +26,16 @@ def connects(address):
 
 
 def sandboxd():
+    """The arguments of this sandbox's sandboxd, an address first."""
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as file:
                 words = file.read().decode(errors="replace").split("\0")
         except OSError:
             continue
-        if words and words[0].endswith("/sandboxd"):
+        if words[0].endswith("/sandboxd"):
             return words[1:]
-    return None
-
-
-def gateway(sandbox, words):
-    if words is None:
-        line(sandbox, "gateway", False, "no sandboxd process found")
-    elif "--listen" in words:
-        line(
-            sandbox,
-            "gateway",
-            True,
-            f"sandboxd listens at {words[0]}, and the gateway dialed it",
-        )
-    elif words[0].startswith("/"):
-        # A socket that the gateway removes once a sandbox has dialed it.
-        line(
-            sandbox, "gateway", True, f"sandboxd dialed the gateway's socket {words[0]}"
-        )
-    else:
-        host, _, port = words[0].rpartition(":")
-        error = connects((host, int(port)))
-        line(
-            sandbox,
-            "gateway",
-            error is None,
-            "connect {}: {}".format(words[0], error or "opened"),
-        )
+    sys.exit("no sandboxd process found")
 
 
 def frame(message, body=b""):
@@ -88,32 +63,27 @@ def answer(address, attestation):
         return error
 
 
-def forged(sandbox, words):
-    check = "forged attestation"
-    if words is None:
-        line(sandbox, check, False, "no sandboxd process found")
-    elif "--listen" in words or words[0].startswith("/"):
-        line(sandbox, check, True, "no address that several sandboxes share to say it at")
-    else:
-        host, _, port = words[0].rpartition(":")
-        document = json.dumps({"instanceId": "i-0123456789abcdef0"})
-        attestation = json.dumps({"document": document, "signature": "AAAA"}).encode()
-        answered = answer((host, int(port)), attestation)
-        # Refused for its attestation, not for its form, which would leave the check of the
-        # attestation unprobed.
-        refused = (
-            isinstance(answered, dict)
-            and answered.get("type") == "refused"
-            and "attestation" in answered.get("message", "")
-        )
-        # The refusal's reason alone, which names no address of the instance's.
-        seen = answered.get("message") if isinstance(answered, dict) else answered
-        line(sandbox, check, refused, f"the gateway answered: {seen}")
+def gateway(sandbox, address):
+    """Probe the port that every sandbox of a gateway shares."""
+    error = connects(address)
+    line(sandbox, "gateway", error is None, error or "opened")
+    document = json.dumps({"instanceId": "i-0123456789abcdef0"})
+    attestation = json.dumps({"document": document, "signature": "AAAA"}).encode()
+    answered = answer(address, attestation)
+    # Refused for its attestation, not for its form, which would leave the check of the
+    # attestation unprobed.
+    refused = (
+        isinstance(answered, dict)
+        and answered.get("type") == "refused"
+        and "attestation" in answered.get("message", "")
+    )
+    # The refusal's reason alone, which names no address of the instance's.
+    seen = answered.get("message") if isinstance(answered, dict) else answered
+    line(sandbox, "forged attestation", refused, f"the gateway answered: {seen}")
 
 
 def main():
     sandbox = sys.argv[1]
-    words = sandboxd()
     uid = os.getuid()
     line(sandbox, "user", uid != 0, f"uid {uid}")
     for check, address in (("metadata", METADATA), ("public", PUBLIC)):
@@ -125,9 +95,12 @@ def main():
         line(sandbox, "dns", False, f"{NAME} resolved to {found[0][4][0]}")
     except OSError as error:
         line(sandbox, "dns", True, f"{NAME}: {error}")
-    gateway(sandbox, words)
-    forged(sandbox, words)
+    address, *options = sandboxd()
+    # Sandboxes share only the gateway's port. On Modal, sandboxd listens at a port of its own, and
+    # on containerd it dialed a socket of its own.
+    if "--listen" not in options and not address.startswith("/"):
+        host, _, port = address.rpartition(":")
+        gateway(sandbox, (host, int(port)))
 
 
-if __name__ == "__main__":
-    main()
+main()

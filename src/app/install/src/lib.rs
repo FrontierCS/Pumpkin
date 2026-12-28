@@ -7,8 +7,6 @@ pub enum File {
 }
 
 impl File {
-    pub const ALL: [Self; 2] = [Self::Pumpkin, Self::PumpkinAdmin];
-
     pub const fn name(self) -> &'static str {
         match self {
             Self::Pumpkin => "pumpkin",
@@ -16,8 +14,6 @@ impl File {
         }
     }
 }
-
-pub const REPOSITORY_URL: &str = "https://github.com/FrontierCS/Pumpkin";
 
 pub const RELEASES_BASE_URL: &str = "https://github.com/FrontierCS/Pumpkin/releases/download";
 

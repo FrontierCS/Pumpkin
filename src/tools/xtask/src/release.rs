@@ -6,14 +6,14 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::tools::sha256;
-use crate::{Result, build, read, run};
+use crate::{Result, binaries, read, run};
 
 pub fn make(tag: &str) -> Result<()> {
     let assets = Path::new("target/release-assets").join(tag);
     fs::create_dir_all(&assets)?;
     let scratch = tempfile::tempdir_in("target")?;
     let dist = scratch.path().join("dist");
-    build(Some(dist.clone()), install::TARGET_TRIPLE)?;
+    binaries::install(&dist)?;
     let commit = read(Command::new("git").args(["rev-parse", "HEAD"]))?;
     fs::write(dist.join("commit"), format!("{commit}\n"))?;
     fs::copy(
@@ -47,7 +47,7 @@ pub fn make(tag: &str) -> Result<()> {
         "src/tools/xtask/src/release/pumpkin",
         assets.join("pumpkin"),
     )?;
-    let pin = format!("{tag} {commit} {}\n", sha256(&fs::read(&archive)?));
+    let pin = format!("{tag} {commit} {}\n", sha256(&archive)?);
     fs::write(assets.join("pumpkinversion"), pin)?;
     Ok(())
 }

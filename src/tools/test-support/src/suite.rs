@@ -97,7 +97,7 @@ const ROOM: Duration = Duration::from_mins(4);
 ///
 /// Each runs in a run its name tags and a temporary directory of its own; the outcomes are those of
 /// every provider that keeps [`Provider`]'s contracts. A test binary calls it once, with every
-/// subject: `UPDATE_EXPECT=1` can't refill its snapshot from a second call in the same process.
+/// subject: an update can't refill its snapshot from a second call in the same process.
 ///
 /// # Panics
 ///

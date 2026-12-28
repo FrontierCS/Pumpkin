@@ -1,49 +1,47 @@
+//! Formats the checkout's Rust and Markdown.
+
 use std::path::Path;
 use std::process::Command;
 
-use process::Environment;
+use crate::checks::{self, Check};
+use crate::tools::{NODE, PRETTIER, fetched};
+use crate::{Result, read};
 
-use crate::repo::{Repo, STEP_TIMEOUT};
-use crate::{Result, cargo, ran, step, tidy, tools};
-
-pub fn run(repo: &Repo<'_>, check: bool) -> Result<()> {
-    ran(&mut rustfmt(check)?, step(STEP_TIMEOUT).named("cargo fmt"))?;
-    if let Some(mut command) = prettier(repo, check)? {
-        ran(&mut command, step(STEP_TIMEOUT).named("prettier"))?;
+pub fn write() -> Result<()> {
+    checks::run(vec![vec![rust(None)?], vec![markdown(Some("--write"))?]])?;
+    for check in ["rustfmt", "prettier"] {
+        // The files that it changed.
+        eprint!("{}", checks::printed(check)?);
     }
     Ok(())
 }
 
-pub fn rustfmt(check: bool) -> Result<Command> {
-    tools::rustfmt()?;
-    let toolchain = format!("+{}", tools::RUSTFMT_TOOLCHAIN);
-    let mut rustfmt = cargo(&[&toolchain, "fmt", "--all"]);
-    rustfmt
-        .env("RUSTUP_AUTO_INSTALL", "0")
-        .env_remove("RUSTFMT");
-    if check {
-        rustfmt.arg("--check");
-    }
-    Ok(rustfmt)
+/// Names the Rust files that need formatting, and formats them unless told to `--check`.
+/// `.rustfmt.toml` sets options that only a nightly rustfmt takes.
+pub fn rust(mode: Option<&str>) -> Result<Check> {
+    let nightly = "nightly-2026-12-25";
+    let mut install = Command::new("rustup");
+    install.args(["--quiet", "run", "--install", nightly]);
+    // A contributor whose rustup has the minimal profile gets a nightly without it.
+    install.args(["rustup", "--quiet", "component", "add", "rustfmt"]);
+    read(&mut install)?;
+    let mut rustfmt = Command::new("rustup");
+    rustfmt.args(["run", nightly, "cargo", "fmt", "--all"]);
+    rustfmt.args(["--", "--files-with-diff"]).args(mode);
+    Ok(Check::new("rustfmt", rustfmt).next("cargo xtask fmt"))
 }
 
-pub fn prettier(repo: &Repo<'_>, check: bool) -> Result<Option<Command>> {
-    let documents = tidy::document_paths(repo)?;
-    if documents.is_empty() {
-        return Ok(None);
-    }
-    let mut prettier = process::command(tools::fetched(tools::NODE)?, Environment::Only(&[]));
-    prettier
-        .current_dir(repo.root)
-        .arg(tools::fetched(tools::PRETTIER)?)
-        .arg(if check { "--check" } else { "--write" })
-        .args([
-            "--no-config",
-            "--no-editorconfig",
-            "--with-node-modules",
-            "--ignore-path",
-            "/dev/null",
-        ])
-        .args(documents.iter().map(|path| Path::new(".").join(path)));
-    Ok(Some(prettier))
+/// Names the Markdown files that need formatting, and formats them if told to `--write`.
+pub fn markdown(mode: Option<&str>) -> Result<Check> {
+    let mut git = Command::new("git");
+    git.args(["ls-files", "--cached", "--others", "--exclude-standard"]);
+    let listed = read(git.arg("*.md"))?;
+    let mut prettier = Command::new(fetched(NODE)?);
+    prettier.arg(fetched(PRETTIER)?);
+    // Settings above the checkout don't apply to it.
+    prettier.args(["--list-different", "--no-config", "--no-editorconfig"]);
+    // Git still lists a file that was just deleted.
+    let listed = listed.lines().filter(|path| Path::new(path).exists());
+    prettier.args(mode).args(listed);
+    Ok(Check::new("prettier", prettier).next("cargo xtask fmt"))
 }
