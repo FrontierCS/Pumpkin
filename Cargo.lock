@@ -1873,7 +1873,6 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anstream",
- "install",
  "stdx",
  "tempfile",
  "xflags",

@@ -1,14 +1,12 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::Path;
+use std::os::unix::fs::symlink;
 use std::time::{Duration, SystemTime};
 
 use test_support::TestDir;
 
 use super::{
-    REMOVING_PREFIX, STAGE_PREFIX, converge_symlink, current_release_tag, is_executable_file,
-    proc_exe_releases, prune_releases_in, release_tag_of,
+    REMOVING_PREFIX, STAGE_PREFIX, converge_symlink, proc_exe_releases, prune_releases_in,
 };
 
 #[test]
@@ -42,56 +40,6 @@ fn atomic_symlink_converge_and_regular_file_transition() {
     let existing_dir = dir.path().join("sbin/a-dir");
     fs::create_dir(&existing_dir).unwrap();
     assert!(converge_symlink(&existing_dir, &target_a).is_err());
-}
-
-#[test]
-fn release_tag_of_and_is_executable_file() {
-    let dir = TestDir::new();
-    let releases = Path::new("/opt/pumpkin/releases");
-    assert_eq!(
-        release_tag_of(
-            Path::new("/opt/pumpkin/releases/v0.5.0/bin/pumpkin-admin"),
-            releases
-        ),
-        Some("v0.5.0".to_owned())
-    );
-    assert_eq!(
-        release_tag_of(Path::new("/usr/local/sbin/pumpkin-admin"), releases),
-        None
-    );
-    assert_eq!(
-        release_tag_of(
-            Path::new("/opt/pumpkin/releases/v0.5.0/sbin/pumpkin-admin"),
-            releases
-        ),
-        None
-    );
-    assert_eq!(
-        release_tag_of(
-            Path::new("/opt/pumpkin/releases/.stage.123/bin/pumpkin-admin"),
-            releases
-        ),
-        None
-    );
-
-    let exec_file = dir.path().join("bin-exec");
-    fs::write(&exec_file, b"#!/bin/sh\n").unwrap();
-    fs::set_permissions(&exec_file, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(is_executable_file(&exec_file));
-
-    let exec_link = dir.path().join("bin-link");
-    symlink(&exec_file, &exec_link).unwrap();
-    assert!(is_executable_file(&exec_link));
-
-    let plain_file = dir.path().join("plain");
-    fs::write(&plain_file, b"data").unwrap();
-    fs::set_permissions(&plain_file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(!is_executable_file(&plain_file));
-
-    let subdir = dir.path().join("subdir");
-    fs::create_dir(&subdir).unwrap();
-    assert!(!is_executable_file(&subdir));
-    assert!(!is_executable_file(&dir.path().join("missing")));
 }
 
 #[test]
@@ -134,8 +82,6 @@ fn pruning_keeps_the_newest_three_and_what_runs_or_is_current() {
     fs::create_dir_all(&stage_leftover).unwrap();
     fs::create_dir_all(removing_leftover.join("release")).unwrap();
 
-    let current = dir.path().join("current");
-    symlink("releases/v0.1.0", &current).unwrap();
     let proc_dir = dir.path().join("proc");
     fs::create_dir_all(proc_dir.join("1234")).unwrap();
     symlink(
@@ -145,7 +91,7 @@ fn pruning_keeps_the_newest_three_and_what_runs_or_is_current() {
     .unwrap();
 
     let mut protected = proc_exe_releases(&proc_dir, &releases);
-    protected.extend(current_release_tag(&current));
+    protected.insert("v0.1.0".to_owned());
 
     let (removed, warnings) = prune_releases_in(&releases, &protected);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");

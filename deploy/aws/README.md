@@ -51,7 +51,7 @@ aws iam create-open-id-connect-provider --url https://oidc.modal.com --client-id
 The administrator needs Terraform 1.15.9 or later. Keep the team's root in its own directory or repository, including its AWS provider configuration, tags, backend, and Terraform lock file.
 
 1. Copy the [minimal team root](examples/team/main.tf). Use the release URL shown beside `source` and substitute your tag. Set the provider region, team name, VPC, public subnet, and `modal_workspaces` (workspace IDs or `[]`). Replace the example `classes` with the classes of EC2 sandbox your tasks need, under names of your choosing. See [module inputs](variables.tf).
-2. In `terraform.tfvars`, set `pumpkin_release` to the complete line of that release's `pumpkinversion` asset, as a string: `pumpkin_release = "<tag> <commit> <sha256>"`. This pins the controller installation.
+2. In `terraform.tfvars`, set `pumpkin_release` to the complete line of that release's `pumpkinversion` asset, as a string: `pumpkin_release = "<url> <sha256>"`. This pins the controller installation.
 3. Replace the example `members` with each member's public keys, including yours. `members = {}` admits nobody. A machine makes its key, `~/.config/pumpkin/ssh/key.pub`, on its first command that names a controller, before it looks the controller up. So members can send their keys before the first apply.
 4. Clients in the VPC reach port 22 at the controller's private address. Set `ssh_from` to external clients' address blocks, or `[]` for VPC-only access. External clients set `ssh_interface = "public_ip"` in `[controllers.<name>.aws]`.
 5. Expose the [outputs](#what-the-outputs-feed) you need, following the root's `client_config` example.
@@ -92,9 +92,9 @@ If a former member may be hostile, replace the controller and its data volumes, 
 
 ### Versions
 
-Use one release tag for the module's `ref` and `pumpkin_release`. Members' task repositories pin that release or a compatible later one.
+Take the module's `ref` and `pumpkin_release` from one release. Members' task repositories pin that release or a compatible later one.
 
-For a routine release update within the same envelope major version, update the module's `ref` and `pumpkin_release` together and apply. Terraform updates the settings parameter without replacing the controller instance. Within a minute, `pumpkin-release.timer` downloads and verifies the release under `/opt/pumpkin/releases/<tag>`, runs the new release's `pumpkin-admin install`, and atomically swaps `/opt/pumpkin/current` while keeping the last three releases for rollback. Running jobs continue on their pinned binaries until they finish.
+For a routine release update within the same envelope major version, update the module's `ref` and `pumpkin_release` together and apply. Terraform updates the settings parameter without replacing the controller instance. Within a minute, `pumpkin-release.timer` downloads and verifies the release under `/opt/pumpkin/releases/<sha256>`, runs the new release's `pumpkin-admin install`, and atomically swaps `/opt/pumpkin/current` while keeping some earlier releases for rollback. Running jobs continue on their pinned binaries until they finish.
 
 Use a [cutover](#cutover) for a major envelope change, a host software change, a new `controller_build_parallelism` or `controller_buildkit_*` value, an instance-type change, or an instance or volume replacement. To pick up a newer Ubuntu image at the same release, add `-replace=module.pumpkin.aws_instance.controller` to the cutover plan. Its records volume keeps run records and the host key, and its engine volume keeps BuildKit's cache and build staging.
 

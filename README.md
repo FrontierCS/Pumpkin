@@ -14,10 +14,9 @@ Try the [Hello workflow](docs/examples/hello/task.star) on Linux x86-64. If you 
 
 ```sh
 mkdir pumpkin-hello && cd pumpkin-hello && sh -eu -c '
-    releases=https://github.com/FrontierCS/Pumpkin/releases
-    curl --fail --location --proto "=https" --output .pumpkinversion "$releases/latest/download/pumpkinversion"
-    read -r tag _ < .pumpkinversion
-    curl --fail --location --proto "=https" --output pumpkin "$releases/download/$tag/pumpkin"
+    latest=https://github.com/FrontierCS/Pumpkin/releases/latest/download
+    curl --fail --location --proto "=https" --output .pumpkinversion "$latest/pumpkinversion"
+    curl --fail --location --proto "=https" --output pumpkin "$latest/pumpkin"
     chmod +x pumpkin
     ./pumpkin --version
 '

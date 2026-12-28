@@ -162,12 +162,12 @@ variable "image_retention_days" {
 }
 
 variable "pumpkin_release" {
-  description = "A release's `pumpkinversion` line (`<tag> <commit> <sha256>`). Installed at the controller's first boot and synced in place within a minute on running controllers without replacing the instance (README.md, Versions)."
+  description = "A release's `pumpkinversion` line, `<url> <sha256>`. A new controller installs that release, and a running one updates itself to it (README.md, Versions)."
   type        = string
 
   validation {
-    condition     = can(regex("^[a-zA-Z0-9][a-zA-Z0-9._-]* [0-9a-f]{40} [0-9a-f]{64}$", var.pumpkin_release))
-    error_message = "The release is not a `pumpkinversion` line, `<tag> <commit> <sha256>`: give the line of a release's `pumpkinversion` asset, as a task repository's `.pumpkinversion` holds it."
+    condition     = can(regex("^https://[^[:space:]']+ [0-9a-f]{64}$", var.pumpkin_release))
+    error_message = "The release is not a `pumpkinversion` line, `<url> <sha256>`, with an https URL: give the line of a release's `pumpkinversion` asset, as a task repository's `.pumpkinversion` holds it."
   }
 }
 

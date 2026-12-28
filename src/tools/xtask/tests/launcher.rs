@@ -11,7 +11,7 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-const COMMIT: &str = "1234567890123456789012345678901234567890";
+const URL: &str = "https://example.com/pumpkin.tar.xz?signature=signed";
 
 /// A repository with the launcher and its pin, and a `curl` that gives the pinned release and
 /// notes each download.
@@ -26,7 +26,6 @@ impl Team {
         }
         let launcher = concat!(env!("CARGO_MANIFEST_DIR"), "/src/release/pumpkin");
         fs::copy(launcher, dir.join("repo/pumpkin")).unwrap();
-        fs::write(dir.join("release/commit"), format!("{COMMIT}\n")).unwrap();
         team.script(
             "release/bin/pumpkin",
             r#"printf '%s\n' "$PUMPKIN_WORKSPACE" "$PUMPKIN_LAUNCHER" "$@""#,
@@ -39,9 +38,9 @@ cp "$DIR/archive" "$2""#,
         );
         let mut tar = Command::new("tar");
         tar.args(["--create", "--xz", "--file=archive", "--directory=release"]);
-        let tarred = tar.args(["bin", "commit"]).current_dir(dir).status();
+        let tarred = tar.arg("bin").current_dir(dir).status();
         assert!(tarred.unwrap().success());
-        team.pin(COMMIT, &team.checksum());
+        team.pin(&format!("{URL} {}\n", team.checksum()));
         team
     }
 
@@ -58,8 +57,7 @@ cp "$DIR/archive" "$2""#,
         fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn pin(&self, commit: &str, checksum: &str) {
-        let pin = format!("v1 {commit} {checksum}\n");
+    fn pin(&self, pin: &str) {
         fs::write(self.0.path().join("repo/.pumpkinversion"), pin).unwrap();
     }
 
@@ -111,12 +109,7 @@ fn installs_the_pinned_release_once() {
     }
     let downloads = team.downloads();
     assert_eq!(downloads.len(), 1);
-    let archive = format!(
-        "{}/v1/pumpkin-v1-{}.tar.xz",
-        install::RELEASES_BASE_URL,
-        install::TARGET_TRIPLE
-    );
-    assert!(downloads[0].ends_with(&archive), "{downloads:?}");
+    assert!(downloads[0].ends_with(URL), "{downloads:?}");
     let ignored = fs::read_to_string(team.0.path().join("repo/.pumpkin/.gitignore"));
     assert_eq!(
         ignored.unwrap(),
@@ -149,50 +142,31 @@ fn starts_that_overlap_share_one_download() {
 #[test]
 fn refuses_an_archive_that_the_pin_does_not_name() {
     let team = Team::new();
-    team.pin(COMMIT, &"0".repeat(64));
+    team.pin(&format!("{URL} {}", "0".repeat(64)));
     // Nor does it keep the archive for the next start.
     for _ in 0..2 {
         let said = refused(&team);
         assert!(said.contains("checksum"), "{said}");
+        assert!(!said.contains("signed"), "{said}");
     }
-}
-
-#[test]
-fn refuses_a_release_of_another_commit() {
-    let team = Team::new();
-    let other = "f".repeat(40);
-    team.pin(&other, &team.checksum());
-    let said = refused(&team);
-    assert!(said.contains("the release at"), "{said}");
-    assert!(said.contains("names commit"), "{said}");
-
-    team.pin(COMMIT, &team.checksum());
-    printed(&team.launcher(PATH).output().unwrap());
-    team.pin(&other, &team.checksum());
-    let said = refused(&team);
-    assert!(said.contains("the cached release"), "{said}");
-    assert!(said.contains("names commit"), "{said}");
 }
 
 #[test]
 fn refuses_a_pin_that_is_missing_or_malformed() {
     let team = Team::new();
     let checksum = team.checksum();
-    let pin = team.0.path().join("repo/.pumpkinversion");
-    for (text, wrong) in [
-        (
-            format!("../v1 {COMMIT} {checksum}"),
-            "unsupported release tag",
-        ),
-        (format!("v1 {checksum}"), "does not name a commit"),
-        (format!("v1 {COMMIT}"), "no release checksum"),
-        (format!("v1 {COMMIT} {COMMIT}"), "not a SHA-256 checksum"),
+    for pin in [
+        &format!("v1 1234567890123456789012345678901234567890 {checksum}"),
+        &format!("http://example.com {checksum}"),
+        &format!("{URL} {}", &checksum[1..]),
+        URL,
+        "",
     ] {
-        fs::write(&pin, text).unwrap();
+        team.pin(pin);
         let said = refused(&team);
-        assert!(said.contains(wrong), "{said}");
+        assert!(said.contains("isn't `<url> <sha256>`"), "{said}");
     }
-    fs::remove_file(&pin).unwrap();
+    fs::remove_file(team.0.path().join("repo/.pumpkinversion")).unwrap();
     let said = refused(&team);
     assert!(said.contains("there is no .pumpkinversion"), "{said}");
 }

@@ -1,12 +1,10 @@
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::{Component, Path};
+use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::time::SystemTime;
 
-use host::valid_tag;
 use stdx::Context as _;
 
 const KEEP_RELEASES: usize = 3;
@@ -14,32 +12,10 @@ const KEEP_RELEASES: usize = 3;
 pub const STAGE_PREFIX: &str = ".stage.";
 const REMOVING_PREFIX: &str = ".removing.";
 
-pub fn release_tag_of(exe: &Path, releases: &Path) -> Option<String> {
-    let bin = exe.parent()?;
-    if bin.file_name() != Some(OsStr::new("bin")) {
-        return None;
-    }
-    let dir = bin.parent()?;
-    if dir.parent() != Some(releases) {
-        return None;
-    }
-    let tag = dir.file_name()?.to_str()?;
-    valid_tag(tag).then(|| tag.to_owned())
-}
-
-pub fn release_tag_in(path: &Path, releases_dir: &Path) -> Option<String> {
-    let relative = path.strip_prefix(releases_dir).ok()?;
-    let Component::Normal(first) = relative.components().next()? else {
-        return None;
-    };
-    let tag = first.to_str()?;
-    valid_tag(tag).then(|| tag.to_owned())
-}
-
-pub fn current_release_tag(current_link: &Path) -> Option<String> {
-    let target = fs::read_link(current_link).ok()?;
-    let tag = target.file_name()?.to_str()?;
-    valid_tag(tag).then(|| tag.to_owned())
+/// The release that `path` lies in, by the name of its directory below `releases`.
+pub fn release_in(path: &Path, releases: &Path) -> Option<String> {
+    let mut below = path.strip_prefix(releases).ok()?.iter();
+    Some(below.next()?.to_str()?.to_owned())
 }
 
 /// Atomically replaces `link` with a symlink to `target` without a missing-path window. Returns
@@ -78,13 +54,9 @@ pub fn converge_symlink(link: &Path, target: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-pub fn is_executable_file(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
 /// Moves `path` into a sibling `.removing.*` directory before deleting it so a cut-short removal
 /// never leaves a half-deleted release at its live path.
-pub fn remove_dir_aside(releases_dir: &Path, path: &Path) -> Result<(), String> {
+fn remove_dir_aside(releases_dir: &Path, path: &Path) -> Result<(), String> {
     let aside = tempfile::Builder::new()
         .prefix(REMOVING_PREFIX)
         .tempdir_in(releases_dir)
@@ -116,9 +88,9 @@ fn sweep_temp_dirs(releases_dir: &Path) -> Vec<String> {
 }
 
 pub fn proc_exe_releases(proc_dir: &Path, releases_dir: &Path) -> BTreeSet<String> {
-    let mut tags = BTreeSet::new();
+    let mut releases = BTreeSet::new();
     let Ok(entries) = fs::read_dir(proc_dir) else {
-        return tags;
+        return releases;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -129,12 +101,12 @@ pub fn proc_exe_releases(proc_dir: &Path, releases_dir: &Path) -> BTreeSet<Strin
             continue;
         }
         if let Ok(target) = fs::read_link(entry.path().join("exe"))
-            && let Some(tag) = release_tag_in(&target, releases_dir)
+            && let Some(release) = release_in(&target, releases_dir)
         {
-            tags.insert(tag);
+            releases.insert(release);
         }
     }
-    tags
+    releases
 }
 
 pub fn prune_releases_in(
@@ -168,7 +140,6 @@ pub fn prune_releases_in(
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         candidates.push((modified, name.to_owned()));
     }
-    // Newest first, tie-broken deterministically by tag descending.
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     let mut removed = Vec::new();
     for (_, name) in candidates.into_iter().skip(KEEP_RELEASES) {

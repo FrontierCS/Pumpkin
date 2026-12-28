@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use crate::binaries::TARGET_TRIPLE;
 use crate::tools::sha256;
 use crate::{Result, binaries, read, run};
 
@@ -29,7 +30,8 @@ pub fn make(tag: &str) -> Result<()> {
     run(&mut git)?;
     run(&mut extract(&guides, &dist))?;
 
-    let archive = assets.join(format!("pumpkin-{tag}-{}.tar.xz", install::TARGET_TRIPLE));
+    let name = format!("pumpkin-{tag}-{TARGET_TRIPLE}.tar.xz");
+    let archive = assets.join(&name);
     let mut tar = Command::new("tar");
     tar.args(["--create", "--xz", "--file"]).arg(&archive);
     // Readable by everyone, whatever the umask here, as root may unpack it for others.
@@ -47,7 +49,8 @@ pub fn make(tag: &str) -> Result<()> {
         "src/tools/xtask/src/release/pumpkin",
         assets.join("pumpkin"),
     )?;
-    let pin = format!("{tag} {commit} {}\n", sha256(&archive)?);
+    let url = format!("https://github.com/FrontierCS/Pumpkin/releases/download/{tag}/{name}");
+    let pin = format!("{url} {}\n", sha256(&archive)?);
     fs::write(assets.join("pumpkinversion"), pin)?;
     Ok(())
 }

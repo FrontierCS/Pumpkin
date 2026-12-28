@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use controller_protocol::link::USER;
-pub use pin::{ReleasePin, valid_tag};
+pub use pin::ReleasePin;
 use process::{Bound, Environment, Failure, Run};
 pub use source::{Source, parameter_value};
 use stdx::Context as _;

@@ -77,7 +77,7 @@ runcmd:
     unzip -q awscli.zip
     ./aws/install
     release_pin='${pumpkin_release}'
-    release_dir="/opt/pumpkin/releases/$${release_pin%% *}"
+    release_dir="/opt/pumpkin/releases/$${release_pin##* }"
     /usr/local/lib/pumpkin-controller/install.sh release "$release_pin" "$release_dir"
     "$release_dir/bin/pumpkin-admin" install ec2 --settings ${settings_arn}
     curl --fail --silent --show-error --location --proto '=https' --output uv.tar.gz \

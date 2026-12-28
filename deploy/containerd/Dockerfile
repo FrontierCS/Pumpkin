@@ -13,8 +13,7 @@ FROM buildpack-deps:noble-curl@sha256:6b03a2e5a50d3b482003a040045952cfbd7ed8081e
 COPY --from=controller install.sh /usr/local/lib/pumpkin-controller/
 RUN /usr/local/lib/pumpkin-controller/install.sh sources
 
-# The release, as the `.pumpkinversion` line `<tag> <commit> <sha256>` pins it, checked by its
-# SHA-256.
+# The release that a `pumpkinversion` line pins.
 FROM ubuntu AS download
 ARG PUMPKIN_RELEASE
 RUN <<EOF

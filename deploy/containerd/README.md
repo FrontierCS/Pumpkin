@@ -15,7 +15,7 @@ Clone Pumpkin at the release tag (`git clone --branch <tag> https://github.com/F
 1. **Pin the release and SSH address.** Create `.env` with the release's `pumpkinversion` line and a reachable host IP (omitting `PUMPKIN_PORT` binds port 2222 on all interfaces; container port rules can bypass host firewalls such as ufw):
 
    ```dotenv
-   PUMPKIN_RELEASE="<tag> <commit> <sha256>"
+   PUMPKIN_RELEASE="<url> <sha256>"
    PUMPKIN_PORT=192.0.2.10:2222
    ```
 
