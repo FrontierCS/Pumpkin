@@ -130,8 +130,10 @@ impl Client {
         images::get_image(&self.socket, &self.namespace, name)
     }
 
-    /// Finds an image by target manifest `digest`, returning `None` if absent and rejecting index
-    /// manifests.
+    pub fn get_unpacked_image(&self, name: &str) -> Result<Option<ImageInfo>, String> {
+        images::get_unpacked_image(&self.socket, &self.namespace, name)
+    }
+
     pub fn find_image_by_digest(
         &self,
         digest: &str,

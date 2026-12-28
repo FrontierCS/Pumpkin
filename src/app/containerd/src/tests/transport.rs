@@ -1401,6 +1401,55 @@ fn pull_image_two_socket_poll_with_auth_and_errors() {
     assert!(output.is_ok(), "subprocess failed: {output:?}");
 }
 
+fn serve_image(conn: &mut UnixStream, manifest: &[u8], config: &[u8]) {
+    let sid = read_unary_request(conn).unwrap();
+    let image = Image {
+        name: "example.invalid/image:v1".to_owned(),
+        labels: BTreeMap::new(),
+        target: Some(Descriptor {
+            media_type: OCI_MANIFEST.to_owned(),
+            digest: "sha256:man".to_owned(),
+            size: i64::try_from(manifest.len()).unwrap(),
+            annotations: BTreeMap::new(),
+        }),
+        created_at: None,
+        updated_at: None,
+    };
+    send_unary_ok(conn, sid, &GetImageResponse { image: Some(image) }).unwrap();
+    for blob in [manifest, config] {
+        let sid = read_unary_request(conn).unwrap();
+        let _ = send_chunked_content(conn, sid, blob, false);
+    }
+}
+
+#[test]
+fn a_named_image_counts_only_once_it_is_unpacked() {
+    let dir = TestDir::new();
+    let socket = dir.path().join("unpacked.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = thread::spawn(move || {
+        serve_version_conn(&listener, "v2.0.0");
+        let (manifest, config) = sample_manifest_and_config(0);
+        for unpacked in [false, true] {
+            let mut conn = accept_h2(&listener);
+            serve_image(&mut conn, &manifest, &config);
+            let stat = next_rpc(&mut conn, "snapshots.v1.Snapshots/Stat");
+            let asked = crate::proto::SnapshotKey::decode(stat.body.as_slice()).unwrap();
+            assert_eq!(asked.key, "sha256:diff1");
+            if unpacked {
+                send_unary_ok(&mut conn, stat.stream_id, &Empty {}).unwrap();
+            } else {
+                send_grpc_error(&mut conn, stat.stream_id, 5, "no snapshot");
+            }
+        }
+    });
+    let client = Client::connect(&socket, "pumpkin").unwrap();
+    let found = || client.get_unpacked_image("example.invalid/image:v1");
+    assert_eq!(found().unwrap(), None);
+    assert_eq!(found().unwrap().unwrap().digest, "sha256:man");
+    server.join().unwrap();
+}
+
 #[test]
 fn get_image_normalizes_and_validates_working_dir() {
     let cases = [
@@ -1432,31 +1481,7 @@ fn get_image_normalizes_and_validates_working_dir() {
                 "config": { "WorkingDir": wd }
             }))
             .unwrap();
-            let mut conn = accept_h2(&listener);
-            let sid = read_unary_request(&mut conn).unwrap();
-            send_unary_ok(
-                &mut conn,
-                sid,
-                &GetImageResponse {
-                    image: Some(Image {
-                        name: "example.invalid/wd:v1".to_owned(),
-                        labels: BTreeMap::new(),
-                        target: Some(Descriptor {
-                            media_type: OCI_MANIFEST.to_owned(),
-                            digest: "sha256:man".to_owned(),
-                            size: i64::try_from(manifest.len()).unwrap(),
-                            annotations: BTreeMap::new(),
-                        }),
-                        created_at: None,
-                        updated_at: None,
-                    }),
-                },
-            )
-            .unwrap();
-            let sid_m = read_unary_request(&mut conn).unwrap();
-            let _ = send_chunked_content(&mut conn, sid_m, &manifest, false);
-            let sid_c = read_unary_request(&mut conn).unwrap();
-            let _ = send_chunked_content(&mut conn, sid_c, &config, false);
+            serve_image(&mut accept_h2(&listener), &manifest, &config);
         }
     });
 

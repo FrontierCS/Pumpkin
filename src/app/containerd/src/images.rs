@@ -14,6 +14,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
 
+use crate::containers::has_snapshot;
 use crate::h2::deadline_timespec;
 use crate::proto::{
     self, AUTH_TYPE_CREDENTIALS, AUTH_TYPE_REFRESH, Any, AuthRequest, AuthResponse,
@@ -158,6 +159,31 @@ pub fn get_image(socket: &Path, namespace: &str, name: &str) -> Result<Option<Im
     get_image_on(&mut session, name, deadline)
 }
 
+pub fn get_unpacked_image(
+    socket: &Path,
+    namespace: &str,
+    name: &str,
+) -> Result<Option<ImageInfo>, String> {
+    let deadline = Deadline::after(CALL_TIMEOUT);
+    let mut session = Session::connect(socket, namespace, deadline)
+        .map_err(|status| format_status(&format!("getting image `{name}`"), &status))?;
+    let Some(info) = get_image_on(&mut session, name, deadline)? else {
+        return Ok(None);
+    };
+    if_unpacked(&mut session, info, deadline)
+}
+
+/// Asks for the snapshot of all its layers, as containerd's own client does:
+/// <https://github.com/containerd/containerd/blob/4c315d1b6e22360ebab31214e9e4302f503988df/client/image.go#L208-L227>.
+fn if_unpacked(
+    session: &mut Session<'_>,
+    info: ImageInfo,
+    deadline: Deadline,
+) -> Result<Option<ImageInfo>, String> {
+    let unpacked = info.chain_id.is_empty() || has_snapshot(session, &info.chain_id, deadline)?;
+    Ok(unpacked.then_some(info))
+}
+
 fn get_image_on(
     session: &mut Session<'_>,
     name: &str,
@@ -291,7 +317,8 @@ pub fn find_image_by_digest(
     let Some(image) = response.images.into_iter().next() else {
         return Ok(None);
     };
-    image_info(&mut session, image, deadline).map(Some)
+    let info = image_info(&mut session, image, deadline)?;
+    if_unpacked(&mut session, info, deadline)
 }
 
 pub fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedImage>, String> {
