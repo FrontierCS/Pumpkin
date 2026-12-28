@@ -83,3 +83,24 @@ fn cancels() {
             pumpkin: to remove what it left once its provider can be reached: pumpkin reap --runs <scratch>/runs"#]],
     );
 }
+
+#[test]
+fn a_whole_name_wins_over_what_it_begins() {
+    let scratch = Scratch::new();
+    let id = "20261108-120000-abc00001";
+    let [short, kept] = ["abc", "20261108-120000-abc00001.kept"];
+    for name in [short, id, kept] {
+        write_record(&scratch, name, true, None);
+    }
+    let ended = |name| scratch.0.join(format!("runs/{name}/outcome.json")).exists();
+    let cancel = |name| {
+        let output = scratch
+            .pumpkin(&["cancel", name, "--runs", "runs"])
+            .output();
+        assert!(output.unwrap().status.success());
+    };
+    cancel(short);
+    assert_eq!([short, id, kept].map(ended), [true, false, false]);
+    cancel(id);
+    assert_eq!([short, id, kept].map(ended), [true, true, false]);
+}

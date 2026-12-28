@@ -5,10 +5,8 @@
 //! the terminal: it can move the cursor, set the window's title, or clear the screen. So text
 //! reaches a terminal only as a [`Text`], whose other control characters are escaped as
 //! `char::escape_debug` writes them.
-//!
-//! What a program prints for another program to read, such as JSON, is data, which this module
-//! leaves to the caller.
 
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::{fmt, mem, str};
 
@@ -37,6 +35,19 @@ impl Text {
     /// `text` on one line: escaped as [`Text::escaped`] escapes it, and each newline as `\n`.
     pub fn line(text: &str) -> Self {
         Self(escaped(text, &['\t']))
+    }
+
+    /// `json` must be valid JSON, in which what this escapes stands only within strings.
+    pub fn json(json: &str) -> Self {
+        let mut shown = String::with_capacity(json.len());
+        for c in json.chars() {
+            if steers(c) && !c.is_ascii_whitespace() {
+                let _ = write!(shown, "\\u{:04x}", u32::from(c));
+            } else {
+                shown.push(c);
+            }
+        }
+        Self(shown)
     }
 
     /// `text`, styled by the program's own code, escaped as [`Text::escaped`] escapes it, but for
@@ -179,6 +190,10 @@ impl<W: Write> Write for Relay<W> {
     }
 }
 
+fn steers(c: char) -> bool {
+    c.is_control() || BIDI_CONTROLS.contains(&c)
+}
+
 fn escaped(text: &str, kept: &[char]) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -186,7 +201,7 @@ fn escaped(text: &str, kept: &[char]) -> String {
         // A carriage return before a newline moves the cursor nowhere that the newline doesn't, so
         // text with CRLF line ends shows as written.
         let line_end = c == '\r' && kept.contains(&'\n') && chars.peek() == Some(&'\n');
-        if (c.is_control() || BIDI_CONTROLS.contains(&c)) && !kept.contains(&c) && !line_end {
+        if steers(c) && !kept.contains(&c) && !line_end {
             shown.extend(c.escape_debug());
         } else {
             shown.push(c);

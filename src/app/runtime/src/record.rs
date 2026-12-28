@@ -152,12 +152,12 @@ pub fn minted(id: &str) -> Option<Duration> {
     Some(Duration::from_secs(u64::try_from(seconds).ok()?))
 }
 
-/// The one of `names`, the ids of runs, that `run` names: a prefix of an id or of its random
-/// digits. Fails, saying so in terms of `among`, where the names are, if none matches or several
-/// do.
 pub fn named<'n, N: AsRef<str>>(names: &'n [N], run: &str, among: &str) -> Result<&'n N, String> {
     if run.is_empty() {
         return Err("the run is empty: name an id, a prefix of one, or a record's path".into());
+    }
+    if let Some(whole) = names.iter().find(|name| name.as_ref() == run) {
+        return Ok(whole);
     }
     let found = names.iter().filter(|name| {
         let name = name.as_ref();
@@ -360,9 +360,13 @@ impl Record {
         })
     }
 
-    /// Opens the record in `runs` that `run` names, as [`named`] reads it.
     pub fn find(runs: &Path, run: &str) -> Result<Self, String> {
-        let names = Self::names(runs)?;
+        let mut names = Self::names(runs)?;
+        // `names` leaves out a record that somebody renamed to what is no id.
+        let record = runs.join(run).join("record.json");
+        if record.try_exists().context(record.display())? {
+            names.push(run.to_owned());
+        }
         let id = named(&names, run, &format!("in {}", runs.display()))?;
         Ok(Self::open(&runs.join(id))?)
     }

@@ -18,7 +18,7 @@ enum Over {
     Unopened(Unlinked),
 }
 
-pub struct Viewing {
+struct Viewing {
     reached: Reached,
     build: Build,
     located: Located,
@@ -27,21 +27,25 @@ pub struct Viewing {
     cli: Option<Cli>,
 }
 
-impl Viewing {
-    pub fn reach(client: &config::Client) -> Result<Self, String> {
-        let expected = "expected to send it to the controller, to read the runs there";
-        let build = Build::of_this(expected)?;
-        let reached = Reached::reach(client)?;
-        let (linked, found) = reached.opening(&build)?;
-        Ok(Self {
-            reached,
-            build,
-            located: found.at,
-            linked: Some(linked),
-            down: false,
-            cli: None,
-        })
-    }
+pub fn view(client: &config::Client) -> Result<view::Runs, String> {
+    let expected = "expected to send it to the controller, to read the runs there";
+    let build = Build::of_this(expected)?;
+    over(Reached::reach(client)?, build)
+}
+
+pub fn over(mut reached: Reached, build: Build) -> Result<view::Runs, String> {
+    let (linked, found) = match reached.linked.take() {
+        Some(linked) => linked,
+        None => reached.opening(&build)?,
+    };
+    Ok(view::Runs::controller(Box::new(Viewing {
+        reached,
+        build,
+        located: found.at,
+        linked: Some(linked),
+        down: false,
+        cli: None,
+    })))
 }
 
 impl Remote for Viewing {

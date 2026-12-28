@@ -46,7 +46,8 @@ impl Offer {
                 ),
             ),
         };
-        json!({ "name": name, "asks": asks, "command": next::of_run("cancel", at, id) })
+        let command = next::of_run("cancel", at, &next::quoted(id));
+        json!({ "name": name, "asks": asks, "command": command })
     }
 }
 

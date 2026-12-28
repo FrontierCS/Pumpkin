@@ -7,9 +7,8 @@ use rustix::fs::Mode;
 use rustix::process::umask;
 use schema::words::counted;
 use stdx::Context;
-use stdx::terminal::Text;
-use view::Remote as _;
-use voice::{Exit, advise, next, print, say, show};
+use stdx::terminal::{self, Text};
+use voice::{Exit, advise, next, print, say};
 use workspace::Workspace;
 
 mod cli;
@@ -55,6 +54,7 @@ fn main() -> Exit {
         Ok(cli::Command::Check(flags)) => check(flags),
         Ok(cli::Command::Fmt(flags)) => fmt(flags),
         Ok(cli::Command::View(flags)) => view(flags),
+        Ok(cli::Command::Show(flags)) => show(flags),
         Ok(cli::Command::Job(flags)) => job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
         Ok(cli::Command::Install(target)) => controller_host::install(&target),
@@ -68,7 +68,7 @@ fn main() -> Exit {
         Ok(cli::Command::Guide(request)) => request.render().and_then(|text| printed(&text)),
         Ok(cli::Command::Print(text)) => printed(&text),
         Ok(cli::Command::Usage(usage)) => {
-            show(&Text::escaped(&usage));
+            voice::show(&Text::escaped(&usage));
             return Exit::Usage;
         }
         Err(cli::Refusal { message, help }) => {
@@ -275,17 +275,36 @@ fn job(flags: cli::Job) -> Result<Exit, String> {
 fn view(flags: cli::View) -> Result<Exit, String> {
     let cli::View { reach, port } = flags;
     let (runs, serving) = if let Some(client) = reaching(&reach)? {
-        let viewing = controller::Viewing::reach(&client)?;
-        let serving = format!("controller `{}`'s runs", viewing.name());
-        (view::Runs::controller(Box::new(viewing)), serving)
+        let serving = format!("controller `{}`'s runs", client.controller.name);
+        (controller::view(&client)?, serving)
     } else {
         let runs = reach.runs();
         let given = runs.is_some();
         let (runs, absolute) = runs_dir(runs)?;
         let serving = format!("the runs in {runs}");
-        (view::Runs::here(runs, given, absolute), serving)
+        let at = next::At::Runs(absolute);
+        (view::Runs::here(runs, given, at), serving)
     };
     match view::view(runs, &serving, port)? {}
+}
+
+fn show(flags: cli::Show) -> Result<Exit, String> {
+    let cli::Show { run, reach, json } = flags;
+    let (mut runs, id) = if let Some((client, prefix)) = client_of(&run, &reach)? {
+        controller::found(&client, prefix)?
+    } else {
+        let (record, runs) = found(run, reach.runs())?;
+        let at = next::At::Runs(runs.clone());
+        (view::Runs::here(runs, true, at), record.id().to_owned())
+    };
+    let reply = runs.run(&id)?;
+    let shown = if json {
+        Text::json(&(String::from_utf8_lossy(&reply) + "\n"))
+    } else {
+        Text::escaped(&view::shown::run(&reply)?)
+    };
+    terminal::print(&shown).context("printing the run failed")?;
+    Ok(Exit::Success)
 }
 
 fn found(run: cli::RunName, runs: Option<&str>) -> Result<(Record, String), String> {

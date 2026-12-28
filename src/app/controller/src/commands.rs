@@ -13,10 +13,10 @@ use runtime::Record;
 use stdx::Context as _;
 use voice::{Exit, next, say};
 
-use super::Reached;
 use super::follow::{self, Finished};
 use super::linking::Build;
 use super::send::{send, tree};
+use super::{Reached, viewing};
 
 pub fn run(
     client: &config::Client,
@@ -47,25 +47,23 @@ pub fn run(
     Ok(Exit::Success)
 }
 
-/// Says how the run that `run` names ended, following it first if it is live.
-///
+enum Kept {
+    Copy(Record),
+    There(Box<Reached>, Build, RunTag),
+}
+
 /// A prefix must be unique among the controller's runs and this workspace's copies of them, as a
 /// copy outlasts a run that the controller prunes.
-pub fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit, String> {
+fn kept(client: &config::Client, run: &str) -> Result<Kept, String> {
     let runs = super::copies(&client.controller.name)?;
-    let at = super::at(client);
-    let said_copied = |id: &str| -> Result<Option<Exit>, String> {
-        let Ok(record) = Record::open(&runs.join(id)) else {
-            return Ok(None);
-        };
-        let Some(ending) = record.ending()? else {
-            return Ok(None);
-        };
-        ending::end(&record, &ending, printed, &at).map(Some)
+    let copied = |id: &str| -> Option<Kept> {
+        let record = Record::open(&runs.join(id)).ok()?;
+        // Otherwise a reap may since have ended the run, or deleted what it left.
+        runtime::left_nothing(record.dir()).then_some(Kept::Copy(record))
     };
     // A full id names one run, so its copy answers without the controller.
-    if let Some(exit) = said_copied(run)? {
-        return Ok(exit);
+    if let Some(copy) = copied(run) {
+        return Ok(copy);
     }
     let mut reached = Reached::reach(client)?;
     let (build, Jobs { jobs, .. }) = jobs(&mut reached)?;
@@ -78,13 +76,31 @@ pub fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit
     let ids: Vec<RunTag> = ids.into_iter().collect();
     let id = named(&ids, run, &reached)?;
     if !there.contains(id) {
-        let copy = Record::open(&runs.join(id.as_str()))?;
-        return ending::follow(&copy, "wait", &at, printed);
+        return Ok(Kept::Copy(Record::open(&runs.join(id.as_str()))?));
     }
-    if let Some(exit) = said_copied(id.as_str())? {
-        return Ok(exit);
+    if let Some(copy) = copied(id.as_str()) {
+        return Ok(copy);
     }
-    follow(&mut reached, &build, id, printed)
+    let id = id.clone();
+    Ok(Kept::There(Box::new(reached), build, id))
+}
+
+pub fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit, String> {
+    match kept(client, run)? {
+        Kept::Copy(copy) => ending::follow(&copy, "wait", &super::at(client), printed),
+        Kept::There(mut reached, build, id) => follow(&mut reached, &build, &id, printed),
+    }
+}
+
+pub fn found(client: &config::Client, run: &str) -> Result<(view::Runs, String), String> {
+    Ok(match kept(client, run)? {
+        Kept::Copy(copy) => {
+            let runs = super::copies(&client.controller.name)?;
+            let runs = view::Runs::here(runs.display().to_string(), true, super::at(client));
+            (runs, copy.id().to_owned())
+        }
+        Kept::There(reached, build, id) => (viewing::over(*reached, build)?, id.to_string()),
+    })
 }
 
 fn jobs(reached: &mut Reached) -> Result<(Build, Jobs), String> {

@@ -52,6 +52,13 @@ program! {
             [optional --all] "Include all runs.";
             [optional --json] "Print the listing as JSON.";
         }
+        cmd show ("Show how a run stands or ended", "running.md#following-and-listing-runs") {
+            [optional run: OsString] required;
+            [optional --runs dir: OsString] RUNS;
+            [optional --config file: OsString] CONFIG;
+            [optional --controller name: OsString] CONTROLLER;
+            [optional --json] "Print the run as the page reads it, as JSON.";
+        }
         cmd cancel ("Stop a run and clean up its sandboxes", "running.md#stopping-runs-and-cleaning-up") {
             [optional run: OsString] required;
             [optional --runs dir: OsString] RUNS;
@@ -113,6 +120,7 @@ pub enum PumpkinCmd {
     Run(Run),
     Wait(Wait),
     Ls(Ls),
+    Show(Show),
     Cancel(Cancel),
     View(View),
     Docs(Docs),
@@ -168,6 +176,16 @@ pub struct Ls {
     pub config: Option<OsString>,
     pub controller: Option<OsString>,
     pub all: bool,
+    pub json: bool,
+}
+
+#[derive(Debug)]
+pub struct Show {
+    pub run: Option<OsString>,
+
+    pub runs: Option<OsString>,
+    pub config: Option<OsString>,
+    pub controller: Option<OsString>,
     pub json: bool,
 }
 

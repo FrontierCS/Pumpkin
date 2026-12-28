@@ -2,7 +2,7 @@
 
 Inspect a run's files, outcome, model exchanges and costs.
 
-Every run has a record: a directory that the run's driver writes as the run goes. No sandbox can alter it. `pumpkin wait`, `pumpkin ls`, and the page that `pumpkin view` serves read only the record, so they agree about a run wherever it ran.
+Every run has a record: a directory that the run's driver writes as the run goes. No sandbox can alter it. `pumpkin wait`, `pumpkin ls`, `pumpkin show`, and the page that `pumpkin view` serves read only the record, so they agree about a run wherever it ran.
 
 A local run's record is `.pumpkin/runs/<id>/`, unless `--runs` names another directory. A controller run's copy, which [its member makes](providers.md#following-controller-runs), is `.pumpkin/runs/<name>/<id>/`, where `<name>` is the controller's name. `pumpkin wait` and `pumpkin run --wait` print the record's path when the run ends. As in [running workflows](running.md), `pumpkin` stands for `./pumpkin`.
 

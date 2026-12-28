@@ -80,14 +80,17 @@ For a local run, pass `--runs .pumpkin/runs`, so that a default configuration th
 ```sh
 pumpkin wait --runs .pumpkin/runs RUN_ID
 pumpkin ls --runs .pumpkin/runs
+pumpkin show --runs .pumpkin/runs RUN_ID
 pumpkin view --runs .pumpkin/runs
 ```
 
-For `wait` or `cancel`, give a unique prefix of the run ID or its random digits. For a local record you can also give its path containing a slash. Omit `--controller` and `--config` when using a path. Use `wait --outcome` to print the outcome on standard output.
+For `wait`, `show` or `cancel`, give a unique prefix of the run ID or its random digits. For a local record you can also give its path containing a slash. Omit `--controller` and `--config` when using a path. Use `wait --outcome` to print the outcome on standard output.
 
 By default, `ls` shows live runs and the newest 5 runs that ended in the last 24 hours. Give one or more ID prefixes to select matching runs of any age, or use `--all` without prefixes to show everything. With `--json`, `runs` contains the selected rows in full, newest first. The default time window still applies, but the row limit does not. `older` lists the IDs outside the window and `unlisted` describes runs Pumpkin could not read.
 
 The command to repeat a run uses the launcher's absolute path so you can paste it from another directory. It uses the current pin and the task files at their original paths.
+
+`show` says how a run stands or ended, and what it did and cost. The form of its `--json` may change between releases.
 
 Closing `wait`, `ls` or `view` does not stop the run. [The page](record.md#the-page) says what `view` shows.
 

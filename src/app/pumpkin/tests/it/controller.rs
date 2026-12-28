@@ -2487,6 +2487,51 @@ fn a_pruned_run_is_read_from_its_copy() {
     );
 }
 
+#[test]
+fn show_reads_a_run_there_or_from_its_copy() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let show = |args: &[&str]| {
+        let args = [&["show"], args].concat();
+        let output = on_client(&scratch, &client, &args).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let building = "20261107-130000-2c9b0002";
+    scratch.write(&format!("home/jobs/{building}/member"), "alice\n");
+    scratch.write(&format!("run/pumpkin/{building}/held"), "");
+    let text = show(&["2c9b"]);
+    let cancel = format!("cancel --controller alice {building}\n");
+    assert!(text.ends_with(&cancel), "{text}");
+    let id = "20261107-120000-1b8a0001";
+    ended_job(&scratch, id, "");
+    let _ = calls(&scratch);
+    let there = show(&["1b8a"]);
+    assert_eq!(send_calls(&scratch), "the calls: serve");
+    copied_run(&scratch, &client, id);
+    prune_run(&scratch, id);
+    let copy = show(&["1b8a"]);
+    let verdict = format!("Run {id} finished with a result (score=1 ");
+    for text in [there, copy] {
+        assert!(text.starts_with(&verdict), "{text}");
+    }
+    let left = "20261107-140000-3d0c0003";
+    ended_job(&scratch, left, "");
+    let record = format!("home/.pumpkin/runs/{left}");
+    let sandbox = json!({ "provider": "aws", "id": "i-1", "delete": { "state": "failed" } });
+    scratch.write(&format!("{record}/agents/agent/sandbox.json"), &sandbox);
+    let copying = on_client(&scratch, &client, &["wait", left]).output();
+    assert!(copying.unwrap().status.success());
+    assert!(show(&[left]).contains("Clean up"));
+    let receipt = json!({ "provider": "aws", "id": "i-1", "reaped": "removed" });
+    scratch.write(&format!("{record}/reaps.jsonl"), &receipt);
+    assert!(!show(&[left]).contains("Clean up"));
+    let copied = format!("repo/.pumpkin/runs/alice/{left}/agents/agent/sandbox.json");
+    scratch.write(&copied, "{");
+    show(&[left]);
+}
+
 fn ran_by(scratch: &Scratch, mut cmd: Command, args: &[&str]) -> String {
     let output = cmd.output().unwrap();
     report(
