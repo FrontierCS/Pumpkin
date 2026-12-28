@@ -602,33 +602,26 @@ fn registry_cache_tag_varies_by_platform() {
 }
 
 #[test]
-fn check_containerd_worker_verifies_executor_and_namespace() {
+fn only_the_default_worker_shares_a_containerd_namespace() {
     let dir = TestDir::new();
     let bin = dir.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let buildctl = bin.join("buildctl");
-    fs::write(
-        &buildctl,
-        r#"#!/bin/sh
-cat <<'JSON'
-[{"id":"w1","platforms":[{"os":"linux","architecture":"amd64"}],"labels":{"org.mobyproject.buildkit.worker.executor":"containerd","org.mobyproject.buildkit.worker.containerd.namespace":"pumpkin"}}]
-JSON
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&buildctl, fs::Permissions::from_mode(0o755)).unwrap();
     let _path = EnvGuard::prepend_path(&bin);
-    let bk = BuildKit::connect(
-        BuildKitConfig {
-            host: BuildKitHost::try_from("unix:///run/buildkit/buildkitd.sock".to_owned()).unwrap(),
-        },
-        &dir.path().join("state"),
-    )
-    .unwrap();
-    bk.check_containerd_worker("pumpkin").unwrap();
-    let mismatch = bk.check_containerd_worker("other").unwrap_err();
-    assert!(mismatch.contains("pumpkin"), "{mismatch}");
-    assert!(mismatch.contains("other"), "{mismatch}");
+    let containerd = r#"{"labels":{"org.mobyproject.buildkit.worker.executor":"containerd","org.mobyproject.buildkit.worker.containerd.namespace":"pumpkin"}}"#;
+    let oci = r#"{"labels":{"org.mobyproject.buildkit.worker.executor":"oci"}}"#;
+    let shares = |workers: &[&str], namespace: &str| {
+        let buildctl = bin.join("buildctl");
+        let script = format!("#!/bin/sh\necho '[{}]'\n", workers.join(","));
+        fs::write(&buildctl, script).unwrap();
+        fs::set_permissions(&buildctl, fs::Permissions::from_mode(0o755)).unwrap();
+        let host = "unix:///run/buildkit/buildkitd.sock".to_owned();
+        let host = BuildKitHost::try_from(host).unwrap();
+        let buildkit = BuildKit::connect(BuildKitConfig { host }, &dir.path().join("state"));
+        buildkit.unwrap().check_containerd_worker(namespace).is_ok()
+    };
+    assert!(shares(&[containerd], "pumpkin"));
+    assert!(!shares(&[containerd], "other"));
+    assert!(!shares(&[oci, containerd], "pumpkin"));
 }
 
 #[test]

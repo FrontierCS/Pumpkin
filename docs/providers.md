@@ -39,6 +39,21 @@ A container escape reaches the host and its keys. The driver fetches each asset'
 
 Each run reserves whole cores until it ends. The provider sets no timer, so a hung driver keeps its containers running.
 
+### Setting up the daemons
+
+Install containerd and `runc`, such as Ubuntu's `containerd` package, and `buildkitd` and `buildctl` from a [BuildKit release](https://github.com/moby/buildkit/releases). Have BuildKit build in containerd, in the namespace that the [configuration](configuration.md) names, with this `/etc/buildkit/buildkitd.toml`:
+
+```toml
+[worker.oci]
+enabled = false
+
+[worker.containerd]
+enabled = true
+namespace = "pumpkin"
+```
+
+To run `pumpkin` as yourself, not as root, give the number of a group that you are in as `gid` under `[grpc]`, in `/etc/containerd/config.toml` and in `buildkitd.toml`. `getent group <group>` prints it. The group's members can then do all that root can. Then stop both daemons, remove `/run/buildkit`, which would keep its old owner, and start them.
+
 ## The EC2 provider
 
 Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](../deploy/aws/README.md). Images go to the configured registry, and each instance pulls into its local containerd using that registry's `docker-credential-<name>` helper. In `deploy/aws`, that is private ECR with `ecr-login` and the sandbox IAM role, so no login is stored.

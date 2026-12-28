@@ -111,7 +111,7 @@ pub struct BuildKitConfig {
 pub struct BuildKit {
     host: BuildKitHost,
     platforms: Vec<Platform>,
-    containerd_namespaces: Vec<String>,
+    containerd_namespace: Option<String>,
     dir: PathBuf,
     staging: Staging,
 }
@@ -151,34 +151,33 @@ impl BuildKit {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let ParsedWorkers {
             platforms,
-            containerd_namespaces,
+            containerd_namespace,
         } = parse_workers(&stdout, &host)?;
         Ok(Self {
             host,
             platforms,
-            containerd_namespaces,
+            containerd_namespace,
             dir: dir.to_owned(),
             staging: Staging::InEngineDir,
         })
     }
 
     pub fn check_containerd_worker(&self, namespace: &str) -> Result<(), String> {
-        if self.containerd_namespaces.iter().any(|ns| ns == namespace) {
-            return Ok(());
-        }
-        if self.containerd_namespaces.is_empty() {
-            return Err(format!(
-                "the BuildKit daemon at `{}` has no containerd worker: enable \
-                 `[worker.containerd]` with `namespace = \"{namespace}\"` in `buildkitd.toml`",
-                self.host
-            ));
-        }
+        let (builds_in, or) = match &self.containerd_namespace {
+            Some(builds_in) if builds_in == namespace => return Ok(()),
+            Some(builds_in) => (
+                format!("containerd namespace `{builds_in}`"),
+                "give the containerd provider that `namespace`, or ",
+            ),
+            None => ("a store of its own".to_owned(), ""),
+        };
         Err(format!(
-            "the BuildKit daemon at `{}` uses containerd namespace(s) {} instead of \
-             `{namespace}`: set `[worker.containerd] namespace = \"{namespace}\"` in \
-             `buildkitd.toml`, or name one of them in the containerd provider's `namespace`",
-            self.host,
-            self.containerd_namespaces.join(", ")
+            "the BuildKit daemon at `{}` builds in {builds_in}, where containerd namespace \
+             `{namespace}` finds no image: {or}put this in BuildKit's \
+             `/etc/buildkit/buildkitd.toml`, and restart it\n\n\
+             [worker.oci]\nenabled = false\n\n\
+             [worker.containerd]\nenabled = true\nnamespace = \"{namespace}\"",
+            self.host
         ))
     }
 
@@ -370,7 +369,7 @@ struct WorkerPlatform {
 
 struct ParsedWorkers {
     platforms: Vec<Platform>,
-    containerd_namespaces: Vec<String>,
+    containerd_namespace: Option<String>,
 }
 
 fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<ParsedWorkers, String> {
@@ -386,17 +385,17 @@ fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<ParsedWorkers, Str
             "the BuildKit daemon at `{host}` reports no workers: check `buildkitd` configuration"
         ));
     }
+    // Builds go to the first, the default:
+    // https://github.com/moby/buildkit/blob/1d510a3097d9fbd85a42d162d42c3a79eda1f795/worker/workercontroller.go#L29-L51
+    let default = (workers.first().and_then(|worker| worker.labels.as_ref())).filter(|labels| {
+        labels
+            .get(WORKER_EXECUTOR_LABEL)
+            .is_some_and(|of| of == "containerd")
+    });
+    let containerd_namespace =
+        default.and_then(|labels| labels.get(WORKER_CONTAINERD_NAMESPACE_LABEL).cloned());
     let mut platforms = Vec::new();
-    let mut containerd_namespaces = Vec::new();
     for worker in workers {
-        if let Some(labels) = &worker.labels
-            && labels.get(WORKER_EXECUTOR_LABEL).map(String::as_str) == Some("containerd")
-            && let Some(ns) = labels.get(WORKER_CONTAINERD_NAMESPACE_LABEL)
-            && !ns.is_empty()
-            && !containerd_namespaces.contains(ns)
-        {
-            containerd_namespaces.push(ns.clone());
-        }
         for platform in worker.platforms.unwrap_or_default() {
             if platform.os.is_empty() || platform.architecture.is_empty() {
                 continue;
@@ -409,7 +408,7 @@ fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<ParsedWorkers, Str
     }
     Ok(ParsedWorkers {
         platforms,
-        containerd_namespaces,
+        containerd_namespace,
     })
 }
 
