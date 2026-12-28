@@ -135,34 +135,17 @@ fn each_deployment_versions_its_settings() {
 }
 
 #[test]
-fn release_pin_parsing() {
-    let line = format!("v0.5.0-rc.1 {VALID_COMMIT} {VALID_SHA}");
-    let pin = ReleasePin::try_from(line.clone()).unwrap();
-    assert_eq!(pin.tag(), "v0.5.0-rc.1");
-    assert_eq!(pin.commit(), VALID_COMMIT);
-    assert_eq!(pin.sha256().hex(), VALID_SHA);
-    assert_eq!(pin.to_string(), line);
-    assert_eq!(ReleasePin::parse_file(&format!("{line}\n")).unwrap(), pin);
-
-    let table: toml::Table = toml::from_str(&format!("release = \"{line}\"\n")).unwrap();
-    let deserialized: ReleasePin = table["release"].clone().try_into().unwrap();
-    assert_eq!(deserialized, pin);
-
-    for bad in [
-        "",
-        "v0.5.0 only_two",
-        &format!("v0.5.0 {VALID_COMMIT} {VALID_SHA} extra"),
-        &format!(".hidden {VALID_COMMIT} {VALID_SHA}"),
-        &format!("-dash {VALID_COMMIT} {VALID_SHA}"),
-        &format!("a/b {VALID_COMMIT} {VALID_SHA}"),
-        &format!("v0.5.0 {} {VALID_SHA}", "A".repeat(40)),
-        &format!("v0.5.0 short {VALID_SHA}"),
-        &format!("v0.5.0 {VALID_COMMIT} short"),
+fn a_pin_is_an_https_url_and_a_checksum() {
+    let url = "https://example.com/pumpkin.tar.xz?signature=a%2Fb&expires=1";
+    let pin = ReleasePin::try_from(format!("{url} {VALID_SHA}")).unwrap();
+    assert_eq!((&*pin.url, pin.sha256.hex()), (url, VALID_SHA));
+    for wrong in [
+        format!("v0.5.0 {VALID_COMMIT} {VALID_SHA}"),
+        format!("http://example.com/pumpkin.tar.xz {VALID_SHA}"),
+        format!("{url} {VALID_SHA} more"),
+        url.to_owned(),
     ] {
-        assert!(
-            ReleasePin::try_from(bad.to_owned()).is_err(),
-            "expected `{bad}` to be rejected"
-        );
+        assert!(ReleasePin::try_from(wrong.clone()).is_err(), "{wrong}");
     }
 }
 

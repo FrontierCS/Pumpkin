@@ -4,11 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use install::TARGET_TRIPLE;
 use stdx::{Context as _, whole};
 
 use crate::tools::{BUILDIFIER, ZIG, fetched};
 use crate::{Result, cargo, ci, read, run, target};
+
+pub const TARGET_TRIPLE: &str = "x86_64-unknown-linux-musl";
 
 #[derive(Clone, Copy)]
 pub enum Embed {

@@ -59,13 +59,6 @@ impl Target {
         }
     }
 
-    fn mark_converged(&self, exe: &Path) -> Result<(), String> {
-        match self {
-            Self::Ec2 { .. } => aws_host::mark_converged(exe),
-            Self::Containerd { .. } => Ok(()),
-        }
-    }
-
     const fn units(&self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Ec2 { .. } => &aws_host::UNITS,

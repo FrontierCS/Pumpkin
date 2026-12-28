@@ -44,3 +44,11 @@ CI retries a failed test. A test that then passes is reported as flaky, and does
 Keep tests in `cargo xtask ci --full` independent of containerd, BuildKit, and external services. Loopback connections, temporary files and a stand-in provider are fine. `cargo xtask live` runs the checks that need containerd and BuildKit. A test depends only on what it sets up, never on the machine's own configuration, such as `/etc/pumpkin` or `~/.config`, so it passes the same on a laptop, a controller or CI.
 
 The maintainer who makes a release chooses which release candidates get a live run. For those, run `cargo xtask live containerd` and `cargo xtask live controller` from a clean checkout before teams upgrade. They need local containerd and BuildKit, `nerdctl` and `ssh-keygen`. Also run the smoke task, `src/tools/xtask/src/live/smoke/task.star`, on an AWS controller by hand: there it probes the port that all sandboxes share, too.
+
+Most trials of an untagged build need no upload. `pumpkin run --controller` installs itself on the controller for its own jobs. The image of `deploy/containerd` takes a local install as the build context `pumpkin`, as `cargo xtask live controller` gives it. Only a controller on AWS, or a member's launcher, downloads its build:
+
+1. `cargo xtask release <name>` makes an archive and its `pumpkinversion`, under any name.
+2. Put the archive at an HTTPS address that a plain `curl` can fetch.
+3. In the `pumpkinversion` line, put that address in place of GitHub's, and set the line as the team's `pumpkin_release`. As the `.pumpkinversion` beside a launcher, it gives a member the same build.
+
+The address has to last as long as a new controller or a new member may need it.

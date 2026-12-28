@@ -57,14 +57,17 @@ pub fn install(target: &Target) -> Result<Exit, String> {
     members::copy(target)?;
     file::write(target)?;
     user()?;
+    let timers = [&[MEMBERS_TIMER], target.timers()].concat();
+    install_units(target, &timers)?;
+    install_sshd()?;
+    // After the units and `sshd`, so that a release that fails there leaves the one before linked.
     let exe = workspace::exe("expected the `pumpkin-admin` to install")?;
     if !target.install_links(&exe)? {
         let bytes = fs::read(&exe).context(exe.display())?;
         wrote(Path::new(ADMIN), &bytes, 0o755)?;
     }
-    install_units(target)?;
-    install_sshd()?;
-    target.mark_converged(&exe)?;
+    // They run `pumpkin-admin`.
+    systemctl(&[&["start"], &timers[..]].concat())?;
     Ok(Exit::Success)
 }
 
@@ -78,11 +81,9 @@ pub fn release() -> Result<Exit, String> {
     target()?.release()
 }
 
-fn install_units(target: &Target) -> Result<(), String> {
+fn install_units(target: &Target, timers: &[&str]) -> Result<(), String> {
     let mut units = UNITS.to_vec();
     units.extend_from_slice(target.units());
-    let mut timers = vec![MEMBERS_TIMER];
-    timers.extend_from_slice(target.timers());
     let mut changed = false;
     for &(file, text) in &units {
         changed |= wrote(
@@ -92,7 +93,7 @@ fn install_units(target: &Target) -> Result<(), String> {
         )?;
     }
     let names: Vec<&str> = units.iter().map(|&(unit, _)| unit).collect();
-    self::units(&names, changed, &timers)
+    self::units(&names, changed, timers)
 }
 
 fn install_sshd() -> Result<(), String> {
@@ -215,7 +216,7 @@ fn units(units: &[&str], changed: bool, timers: &[&str]) -> Result<(), String> {
         systemctl(&[&["enable"], &disabled[..]].concat())?;
         say(format_args!("enabled {}", disabled.join(" ")));
     }
-    systemctl(&[&["start"], timers].concat())
+    Ok(())
 }
 
 fn unloaded(units: &[&str]) -> Result<bool, String> {

@@ -14,7 +14,3 @@ impl File {
         }
     }
 }
-
-pub const RELEASES_BASE_URL: &str = "https://github.com/FrontierCS/Pumpkin/releases/download";
-
-pub const TARGET_TRIPLE: &str = "x86_64-unknown-linux-musl";

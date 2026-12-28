@@ -191,35 +191,24 @@ DROPIN
     ;;
 release)
     dir=$(realpath --canonicalize-missing "$3")
-    IFS=' ' read -r tag commit sha256 extra <<EOF
-$2
-EOF
-    if [ -z "${tag:-}" ] || [ -z "${commit:-}" ] || [ -z "${sha256:-}" ] || [ -n "${extra:-}" ] \
-        || [ "$2" != "$tag $commit $sha256" ]; then
-        echo "pumpkin: release pin must be '<tag> <commit> <sha256>'" >&2
+    url=${2% *}
+    sha256=${2##* }
+    case "$2" in
+    https://*" "*) ;;
+    *)
+        echo "install.sh: the release isn't a pumpkinversion line, '<url> <sha256>', with an https URL" >&2
         exit 1
-    fi
-    if ! printf '%s\n' "$tag" | LC_ALL=C grep --quiet --extended-regexp '^[A-Za-z0-9][A-Za-z0-9._-]*$'; then
-        echo "pumpkin: invalid release tag '$tag'" >&2
-        exit 1
-    fi
+        ;;
+    esac
     parent=$(dirname "$dir")
     mkdir --parents "$parent"
     stage=$(mktemp --directory "$parent/.stage.XXXXXX")
     trap 'rm --recursive --force "$stage"' EXIT
     curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-        --output "$stage/pumpkin.tar.xz" \
-        "https://github.com/FrontierCS/Pumpkin/releases/download/$tag/pumpkin-$tag-x86_64-unknown-linux-musl.tar.xz"
+        --output "$stage/pumpkin.tar.xz" "$url"
     printf '%s  %s\n' "$sha256" "$stage/pumpkin.tar.xz" | sha256sum --check --strict
     mkdir --mode=0755 "$stage/release"
     tar --extract --xz --no-same-owner --file="$stage/pumpkin.tar.xz" --directory="$stage/release"
-    found=$(tr --delete '\r\n' < "$stage/release/commit")
-    if [ "$found" != "$commit" ]; then
-        echo "pumpkin: release $tag names commit $found, not $commit" >&2
-        exit 1
-    fi
-    printf '%s %s %s\n' "$tag" "$commit" "$sha256" > "$stage/release/.pin"
-    chmod 0644 "$stage/release/.pin"
     chmod 0755 "$stage/release"
     mv --no-target-directory "$stage/release" "$dir"
     ;;

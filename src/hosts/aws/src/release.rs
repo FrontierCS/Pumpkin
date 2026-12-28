@@ -1,17 +1,15 @@
 mod layout;
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use aws::ParameterArn;
 use host::{ADMIN, ReleasePin, Source, searchable, settings};
 use process::{Bound, Environment, Run};
-use stdx::{Context as _, whole};
+use stdx::Context as _;
 use voice::{Exit, say};
 
 use crate::ENVELOPES;
@@ -23,37 +21,40 @@ const CURRENT_LINK: &str = "/opt/pumpkin/current";
 const PUMPKIN_BIN: &str = "/usr/local/bin/pumpkin";
 const LOCK_DIR: &str = "/var/lib/pumpkin";
 const LOCK_FILE: &str = "/var/lib/pumpkin/release.lock";
-const CONVERGED_PIN_FILE: &str = "/var/lib/pumpkin/release.pin";
-const PIN_FILE: &str = ".pin";
-const COMMIT_FILE: &str = "commit";
+const UNFINISHED_FILE: &str = "/var/lib/pumpkin/release.unfinished";
 
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(6);
 const EXTRACT_TIMEOUT: Duration = Duration::from_mins(2);
-const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const INSTALL_TIMEOUT: Duration = Duration::from_mins(2);
 
 pub fn install_links(exe: &Path) -> Result<bool, String> {
-    let root = Path::new(RELEASES_DIR);
-    let Some(tag) = layout::release_tag_of(exe, root) else {
+    let releases = Path::new(RELEASES_DIR);
+    let Some(release) = layout::release_in(exe, releases) else {
         return Ok(false);
     };
     searchable(Path::new(OPT_DIR))?;
-    searchable(root)?;
-    let dir = root.join(&tag);
+    searchable(releases)?;
+    let dir = releases.join(release);
     File::open(&dir)
         .and_then(|dir| dir.set_modified(SystemTime::now()))
         .context(dir.display())?;
-    let current = Path::new(CURRENT_LINK);
-    converge_link(current, &Path::new("releases").join(&tag))?;
-    converge_link(
-        Path::new(ADMIN),
-        &current.join("bin").join(install::File::PumpkinAdmin.name()),
-    )?;
-    converge_link(
-        Path::new(PUMPKIN_BIN),
-        &current.join("bin").join(install::File::Pumpkin.name()),
-    )?;
+    converge_link(Path::new(ADMIN), &linked(install::File::PumpkinAdmin))?;
+    converge_link(Path::new(PUMPKIN_BIN), &linked(install::File::Pumpkin))?;
+    converge_link(Path::new(CURRENT_LINK), &dir)?;
     Ok(true)
+}
+
+fn linked(file: install::File) -> PathBuf {
+    Path::new(CURRENT_LINK).join("bin").join(file.name())
+}
+
+/// Whether the last install finished, and was of the release in `dir`.
+fn installed(dir: &Path) -> bool {
+    let leads = |link: &str, to: &Path| fs::read_link(link).is_ok_and(|at| at == to);
+    !Path::new(UNFINISHED_FILE).exists()
+        && leads(CURRENT_LINK, dir)
+        // An install by hand of a build that is no release puts its own file there.
+        && leads(ADMIN, &linked(install::File::PumpkinAdmin))
 }
 
 fn converge_link(link: &Path, target: &Path) -> Result<(), String> {
@@ -67,27 +68,6 @@ fn converge_link(link: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn mark_converged(exe: &Path) -> Result<(), String> {
-    let root = Path::new(RELEASES_DIR);
-    let Some(tag) = layout::release_tag_of(exe, root) else {
-        return Ok(());
-    };
-    let pin_path = root.join(&tag).join(PIN_FILE);
-    let text = match fs::read_to_string(&pin_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error).context(pin_path.display()),
-    };
-    let pin = ReleasePin::parse_file(&text).context(pin_path.display())?;
-    fs::create_dir_all(LOCK_DIR).context(LOCK_DIR)?;
-    whole::converge(
-        Path::new(CONVERGED_PIN_FILE),
-        format!("{pin}\n").as_bytes(),
-        0o644,
-    )?;
-    Ok(())
-}
-
 pub fn release(settings: &ParameterArn, install: &[OsString]) -> Result<Exit, String> {
     let _lock = acquire_lock()?;
     let source = Source::Parameter(settings.clone());
@@ -98,15 +78,18 @@ pub fn release(settings: &ParameterArn, install: &[OsString]) -> Result<Exit, St
     let Some(pin) = deployment.release else {
         return Ok(Exit::Success);
     };
-    if is_converged(&pin) {
-        prune_releases();
-        return Ok(Exit::Success);
+    let releases = Path::new(RELEASES_DIR);
+    let dir = releases.join(pin.sha256.hex());
+    if !installed(&dir) {
+        searchable(Path::new(OPT_DIR))?;
+        searchable(releases)?;
+        if !dir.exists() {
+            stage_release("curl", releases, &dir, &pin)?;
+        }
+        File::create(UNFINISHED_FILE).context(UNFINISHED_FILE)?;
+        handoff_install(&dir, install)?;
+        fs::remove_file(UNFINISHED_FILE).context(UNFINISHED_FILE)?;
     }
-    searchable(Path::new(OPT_DIR))?;
-    searchable(Path::new(RELEASES_DIR))?;
-    let release_dir = Path::new(RELEASES_DIR).join(pin.tag());
-    ensure_release(&release_dir, &pin)?;
-    handoff_install(&release_dir, install)?;
     prune_releases();
     Ok(Exit::Success)
 }
@@ -125,93 +108,21 @@ fn acquire_lock() -> Result<File, String> {
     Ok(lock)
 }
 
-fn is_converged(pin: &ReleasePin) -> bool {
-    let current = Path::new(CURRENT_LINK);
-    let admin_target = current.join("bin").join(install::File::PumpkinAdmin.name());
-    let pumpkin_target = current.join("bin").join(install::File::Pumpkin.name());
-    matches_pin(current, pin)
-        && layout::current_release_tag(current).as_deref() == Some(pin.tag())
-        && matches_pin_file(Path::new(CONVERGED_PIN_FILE), pin)
-        && layout::is_executable_file(&admin_target)
-        && layout::is_executable_file(&pumpkin_target)
-        && symlink_points_to(Path::new(ADMIN), &admin_target)
-        && symlink_points_to(Path::new(PUMPKIN_BIN), &pumpkin_target)
-}
-
-fn symlink_points_to(link: &Path, expected: &Path) -> bool {
-    fs::read_link(link).is_ok_and(|target| target == expected)
-}
-
-fn matches_pin(dir: &Path, expected: &ReleasePin) -> bool {
-    matches_pin_file(&dir.join(PIN_FILE), expected)
-}
-
-fn matches_pin_file(path: &Path, expected: &ReleasePin) -> bool {
-    let Ok(text) = fs::read_to_string(path) else {
-        return false;
-    };
-    ReleasePin::parse_file(&text).is_ok_and(|found| found == *expected)
-}
-
-fn verified_release(dir: &Path, pin: &ReleasePin) -> bool {
-    if !matches_pin(dir, pin) {
-        return false;
-    }
-    let Ok(commit) = fs::read_to_string(dir.join(COMMIT_FILE)) else {
-        return false;
-    };
-    if commit.trim() != pin.commit() {
-        return false;
-    }
-    let bin = dir.join("bin");
-    layout::is_executable_file(&bin.join(install::File::Pumpkin.name()))
-        && layout::is_executable_file(&bin.join(install::File::PumpkinAdmin.name()))
-}
-
-fn ensure_release(target_dir: &Path, pin: &ReleasePin) -> Result<(), String> {
-    let root = Path::new(RELEASES_DIR);
-    match fs::symlink_metadata(target_dir) {
-        Ok(meta) => {
-            if meta.is_dir() && verified_release(target_dir, pin) {
-                return Ok(());
-            }
-            let in_use = active_protected();
-            if in_use.contains(pin.tag()) {
-                return Err(format!(
-                    "{} exists with a different pin and is currently in use: refusing to overwrite",
-                    target_dir.display()
-                ));
-            }
-            if meta.is_dir() {
-                layout::remove_dir_aside(root, target_dir)?;
-            } else {
-                fs::remove_file(target_dir).context(target_dir.display())?;
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).context(target_dir.display()),
-    }
-    stage_release(root, target_dir, pin)
-}
-
-fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(), String> {
+fn stage_release(
+    curl: &str,
+    root: &Path,
+    target_dir: &Path,
+    pin: &ReleasePin,
+) -> Result<(), String> {
     let stage = tempfile::Builder::new()
         .prefix(layout::STAGE_PREFIX)
         .tempdir_in(root)
         .context(root.display())?;
     let tarball = stage.path().join("pumpkin.tar.xz");
-    let url = format!(
-        "{}/{tag}/pumpkin-{tag}-{}.tar.xz",
-        install::RELEASES_BASE_URL,
-        install::TARGET_TRIPLE,
-        tag = pin.tag()
-    );
-    say(format_args!(
-        "downloading Pumpkin {} ({})",
-        pin.tag(),
-        pin.commit()
-    ));
-    let mut curl = process::command("curl", Environment::Only(&["PATH"]));
+    // Without its query, which holds the signature of a signed link.
+    let address = pin.url.split('?').next().unwrap_or_default();
+    say(format_args!("downloading Pumpkin from {address}"));
+    let mut curl = process::command(curl, Environment::Only(&["PATH"]));
     curl.args([
         "--fail",
         "--silent",
@@ -227,15 +138,15 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
         "--output",
     ])
     .arg(&tarball)
-    .arg(&url);
+    .arg(&pin.url);
     process::run(&mut curl, Run::new(Bound::Within(DOWNLOAD_TIMEOUT)))
         .map_err(|failure| failure.to_string())?;
     let (actual, _) = controller_protocol::manifest::file_sha256(&tarball)?;
-    if actual != *pin.sha256() {
+    if actual != pin.sha256 {
         return Err(format!(
-            "{url} has SHA-256 {}, not {} pinned by settings",
+            "{address} has SHA-256 {}, not {} pinned by settings",
             actual.hex(),
-            pin.sha256().hex()
+            pin.sha256.hex()
         ));
     }
     let unpacked = stage.path().join("release");
@@ -249,46 +160,12 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
         .map_err(|failure| failure.to_string())?;
     fs::set_permissions(&unpacked, fs::Permissions::from_mode(0o755))
         .context(unpacked.display())?;
-    verify_unpacked(&unpacked, pin)?;
-    whole::replace(
-        &unpacked.join(PIN_FILE),
-        format!("{pin}\n").as_bytes(),
-        0o644,
-    )?;
+    // A crash after the rename would otherwise leave cut-off files that later runs trust.
+    host::ran("sync", &["--file-system", &unpacked.to_string_lossy()])?;
     fs::rename(&unpacked, target_dir).context(target_dir.display())?;
     File::open(root)
         .and_then(|dir| dir.sync_all())
         .context(root.display())
-}
-
-fn verify_unpacked(unpacked: &Path, pin: &ReleasePin) -> Result<(), String> {
-    let commit_path = unpacked.join(COMMIT_FILE);
-    let commit = fs::read_to_string(&commit_path).context(commit_path.display())?;
-    if commit.trim() != pin.commit() {
-        return Err(format!(
-            "release {} names commit `{}`, not `{}`",
-            pin.tag(),
-            commit.trim().escape_debug(),
-            pin.commit()
-        ));
-    }
-    let bin = unpacked.join("bin");
-    let pumpkin = bin.join(install::File::Pumpkin.name());
-    let admin = bin.join(install::File::PumpkinAdmin.name());
-    for file in [&pumpkin, &admin] {
-        if !layout::is_executable_file(file) {
-            return Err(format!(
-                "release {} lacks an executable {}",
-                pin.tag(),
-                file.display()
-            ));
-        }
-    }
-    let mut check = process::command(&admin, Environment::Only(&["PATH"]));
-    check.arg("--version");
-    process::run(&mut check, Run::new(Bound::Within(VERSION_TIMEOUT)))
-        .map_err(|failure| format!("release {} failed `--version`: {failure}", pin.tag()))?;
-    Ok(())
 }
 
 fn handoff_install(release_dir: &Path, args: &[OsString]) -> Result<(), String> {
@@ -308,27 +185,43 @@ fn handoff_install(release_dir: &Path, args: &[OsString]) -> Result<(), String> 
     Ok(())
 }
 
-fn active_protected() -> BTreeSet<String> {
-    let releases_dir = Path::new(RELEASES_DIR);
-    let mut protected = layout::proc_exe_releases(Path::new("/proc"), releases_dir);
-    if let Some(tag) = layout::current_release_tag(Path::new(CURRENT_LINK)) {
-        protected.insert(tag);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(tag) = layout::release_tag_in(&exe, releases_dir)
-    {
-        protected.insert(tag);
-    }
-    protected
-}
-
 fn prune_releases() {
-    let protected = active_protected();
-    let (removed, warnings) = layout::prune_releases_in(Path::new(RELEASES_DIR), &protected);
+    let releases = Path::new(RELEASES_DIR);
+    let mut protected = layout::proc_exe_releases(Path::new("/proc"), releases);
+    if let Ok(current) = fs::read_link(CURRENT_LINK) {
+        protected.extend(layout::release_in(&current, releases));
+    }
+    let (removed, warnings) = layout::prune_releases_in(releases, &protected);
     for warning in warnings {
         say(warning);
     }
     if !removed.is_empty() {
         say(format_args!("pruned old releases: {}", removed.join(", ")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use test_support::TestDir;
+
+    use super::*;
+
+    #[test]
+    fn an_archive_with_another_checksum_is_refused_and_not_kept() {
+        let dir = TestDir::new();
+        let curl = dir.path().join("curl");
+        let script = "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\necho > \"$2\"\n";
+        fs::write(&curl, script).unwrap();
+        fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+        let releases = dir.path().join("releases");
+        fs::create_dir(&releases).unwrap();
+        let pinned = "0".repeat(64);
+        let pin = format!("https://example.com/pumpkin.tar.xz?signature=signed {pinned}");
+        let pin = ReleasePin::try_from(pin).unwrap();
+
+        let curl = curl.to_str().unwrap();
+        let said = stage_release(curl, &releases, &releases.join(&pinned), &pin).unwrap_err();
+        assert!(said.contains(&pinned) && !said.contains("signed"), "{said}");
+        assert_eq!(fs::read_dir(&releases).unwrap().count(), 0);
     }
 }

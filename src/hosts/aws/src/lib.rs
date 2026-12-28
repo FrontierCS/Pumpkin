@@ -13,7 +13,7 @@ use gateway_ports::GATEWAY_PORTS;
 use host::settings::{Envelopes, Version};
 pub use iam::{HOST, JOB, Principal, policy};
 pub use idle::{IDLE, idle};
-pub use release::{install_links, mark_converged, release};
+pub use release::{install_links, release};
 use stdx::Context as _;
 
 pub const ENVELOPES: Envelopes = Envelopes {
