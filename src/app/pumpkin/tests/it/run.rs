@@ -1167,10 +1167,10 @@ fn runs_on_containerd() {
             pumpkin:    <t> the work phase ended
             pumpkin:    <t> final call job 0 asked on local/container
             pumpkin:    <t> final call job 0 started
-            pumpkin:    <t> final call job 0 ended: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)\n    18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}\n       |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    in `final_call()`, called at fails/final.star:3:5
+            pumpkin:    <t> final call job 0 ended: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
                    <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                   <t> final call job 0 on local/container, started after <t>, ran <t>: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)\n    18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}\n       |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    in `final_call()`, called at fails/final.star:3:5
+                   <t> final call job 0 on local/container, started after <t>, ran <t>: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)
                 sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished without a result: the final call gave none (error: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)
                   18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}

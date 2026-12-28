@@ -31,17 +31,17 @@ pub fn ended(call: &CallSpan) -> Option<Duration> {
     (call.end.as_ref().map(|(at, ..)| *at)).or(call.sandbox.gone)
 }
 
-/// How `call` ended, as its line and its milestone say it.
 pub fn call_end(call: &CallSpan) -> String {
     match &call.end {
         Some((_, CallEnd::Result(values), _)) => result(values),
-        Some((_, CallEnd::Failed(reason), _)) => super::call_failed(reason),
+        Some((_, CallEnd::Failed(reason), _)) => {
+            super::call_failed(reason.lines().next().unwrap_or_default())
+        }
         None => STOPPED.to_owned(),
     }
 }
 
-/// The line of a call.
-pub fn called(call: &CallSpan) -> String {
+pub fn called(call: &CallSpan, told: &str) -> String {
     let Some(at) = ended(call) else {
         return format!(
             "{} on {}, which never ended",
@@ -62,7 +62,12 @@ pub fn called(call: &CallSpan) -> String {
         ),
     };
     let mut line = format!("{} on {}, {took}: ", call_name(call), placed(&call.sandbox));
-    line.push_str(&call_end(call));
+    line.push_str(&match &call.end {
+        Some((_, CallEnd::Failed(reason), _)) if !told.contains(reason) => {
+            super::call_failed(reason)
+        }
+        _ => call_end(call),
+    });
     if call.end.is_none() {
         return line;
     }

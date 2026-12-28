@@ -226,13 +226,14 @@ fn prepare() {
     );
 }
 
-/// What becomes of a run of [`unrouted`], prepared into `runs`, below `dir`: the record it is begun
-/// in, or why it is refused; `dir` is shown as `<dir>`.
-fn prepared_in(dir: &Path, runs: &str) -> String {
+pub fn with_prepared<T>(
+    sim: &Sim,
+    (dir, runs): (&Path, &Path),
+    then: impl FnOnce(Result<Run<'_, System>, String>) -> T,
+) -> T {
     let ir: ir::Workflow = serde_json::from_value(unrouted()).unwrap();
-    let sim = Sim::new();
     let placed = placed(&ir, sim.ready()).unwrap();
-    let on = providers_of(&placed, &sim);
+    let on = providers_of(&placed, sim);
     let (args, unpriced, sources) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
     let recorded = Recorded {
         operator_args: None,
@@ -247,14 +248,23 @@ fn prepared_in(dir: &Path, runs: &str) -> String {
         budgets,
     };
     let id = new_id(UNIX_EPOCH + Duration::from_secs(1_767_225_599)).unwrap();
-    let prepared = Run::prepare(&System, placed, on, &dir.join(runs), id, models, recorded);
-    let shown = match prepared {
-        Ok(run) => format!(
-            "{runs}: begun in {}/<id>",
-            run.dir().parent().unwrap().display()
-        ),
-        Err(reason) => format!("{runs}: refused: {reason}"),
-    };
+    then(Run::prepare(
+        &System, placed, on, runs, id, models, recorded,
+    ))
+}
+
+fn prepared_in(dir: &Path, runs: &str) -> String {
+    let shown = with_prepared(
+        &Sim::new(),
+        (dir, &dir.join(runs)),
+        |prepared| match prepared {
+            Ok(run) => format!(
+                "{runs}: begun in {}/<id>",
+                run.dir().parent().unwrap().display()
+            ),
+            Err(reason) => format!("{runs}: refused: {reason}"),
+        },
+    );
     shown.replace(&dir.display().to_string(), "<dir>")
 }
 

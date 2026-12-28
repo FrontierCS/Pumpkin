@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use runtime::{AgentSpan, CallerName};
+use runtime::{AgentEnd, AgentSpan, CallerName, Record};
+use schema::sandbox::ExitStatus;
 use schema::words::counted;
 use stdx::terminal::Text;
 
 use super::child::exited;
 use super::model::{answered, failed_upstream, model};
-use super::{Phase, clock, in_flight, placed, span};
+use super::{Phase, RESULT_SHOWN_BYTES, clipped, clock, in_flight, placed, span};
 
 fn phase(
     name: &str,
@@ -69,10 +70,10 @@ pub fn line(agent: &AgentSpan) -> String {
         let _ = write!(line, ", started at {}", clock(started));
     }
     match &agent.end {
-        Some((at, runtime::AgentEnd::Exited(status))) => {
+        Some((at, AgentEnd::Exited(status))) => {
             let _ = write!(line, ", {} at {}", exited(*status), clock(*at));
         }
-        Some((at, runtime::AgentEnd::Failed(reason))) => {
+        Some((at, AgentEnd::Failed(reason))) => {
             let reason = Text::line(reason);
             let _ = write!(line, ", failed at {}: {reason}", clock(*at));
         }
@@ -82,6 +83,16 @@ pub fn line(agent: &AgentSpan) -> String {
         let _ = write!(line, "; its work ended at {}", clock(work_end));
     }
     line
+}
+
+pub fn failed(agent: &AgentSpan) -> Option<(Duration, String)> {
+    let (at, end) = agent.end.as_ref()?;
+    let how = match end {
+        AgentEnd::Exited(ExitStatus::Code(0)) => return None,
+        AgentEnd::Exited(status) => exited(*status),
+        AgentEnd::Failed(reason) => format!("failed: {}", Text::line(reason)),
+    };
+    Some((*at, format!("{} {how}", agent.role)))
 }
 
 pub fn work(progress: &runtime::Progress, at: Duration) -> Phase {
@@ -136,12 +147,19 @@ pub fn children(
 
 pub fn summarize(
     summary: &mut String,
+    record: &Record,
     progress: &runtime::Progress,
     prices: Option<&BTreeMap<String, runtime::TokenPrices>>,
 ) {
     for agent in progress.agents.values() {
         let line = line(agent);
         let _ = writeln!(summary, "  {:>7} {line}", clock(agent.sandbox.asked));
+        if failed(agent).is_some()
+            && let Some((stderr, last)) = record.agent_stderr(&agent.role)
+        {
+            let last = clipped(Text::line(&last), RESULT_SHOWN_BYTES);
+            let _ = writeln!(summary, "{:>9}   {stderr}: {last}", "");
+        }
         if let Some(usage) = &agent.model {
             let _ = writeln!(summary, "{:>9}   model: {}", "", model(usage, prices));
         }

@@ -559,7 +559,7 @@ pub struct Summary {
     pub driver: Option<runtime::DriverUse>,
 }
 
-pub fn summary_of(record: &Record, readout: &Readout) -> Summary {
+pub fn summary_of(record: &Record, readout: &Readout, ended: &str) -> Summary {
     let Readout { progress, unread } = readout;
     let unread = self::unread(unread);
     let driver = record.driver_use();
@@ -592,9 +592,8 @@ pub fn summary_of(record: &Record, readout: &Readout) -> Summary {
         Ok(_) => false,
     };
     let cost = cost::summary(progress, incomplete);
-    // Only a run that has a cost says what its tokens cost.
     let prices = cost.is_some().then_some(&progress.token_prices);
-    summarize_roles(&mut summary, progress, prices);
+    summarize_roles(&mut summary, record, progress, prices, ended);
     match record.ir() {
         Ok(ir) => {
             for line in ir
@@ -626,16 +625,17 @@ pub fn summary_of(record: &Record, readout: &Readout) -> Summary {
 
 fn summarize_roles(
     summary: &mut String,
+    record: &Record,
     progress: &Progress,
     prices: Option<&BTreeMap<String, runtime::TokenPrices>>,
+    ended: &str,
 ) {
     let now = progress.end.unwrap_or(progress.last);
-    agent::summarize(summary, progress, prices);
+    agent::summarize(summary, record, progress, prices);
     shared_summary(summary, progress);
     let calls = (progress.calls.iter()).map(|call| {
         let asked = call.sandbox.asked;
-        let mut line = called(call);
-        // Its own model requests, under it, as its leases are.
+        let mut line = called(call, ended);
         if call.model.requests > 0 {
             let model = model(&call.model, prices);
             let _ = write!(line, "\n{:>9}   model: {model}", "");
@@ -746,6 +746,7 @@ fn milestones(progress: &Progress) -> Vec<String> {
             let on = place(agent.sandbox.place.as_ref());
             milestones.push((at, format!("{} started on {on}", agent.role)));
         }
+        milestones.extend(agent::failed(agent));
     }
     for service in progress.shared.values() {
         let which = format!("`work_phase` target {}", service.role);

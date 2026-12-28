@@ -390,21 +390,22 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
     ) -> Result<Outcome, Stopped> {
         self.log
             .start(self.workflow(), unix, self.hard_end, &actions)?;
-        // The threads of calls borrow the run's workflow and sandboxes, and the scope ends
-        // once each has, so that no sandbox starts after the run's end, and the drain takes all
-        // they reported. A stop waits so for a child whose provider's create is under way, which
-        // nothing cuts short but its own deadline: a sandbox that a create made after the sweep's
-        // list would outlive the run, until its hard end, so the create's return, and the start's
-        // delete of what it made, come before the sweep.
+        // Every thread ends before the sweep: a sandbox that one made after the sweep's list would
+        // outlive the run.
         let end = thread::scope(|scope| {
             let end = match self.turns(scope, &mut core, actions) {
-                // As the loop heeds it, so that the record of each sandbox's end after it tells
-                // how long the stop took.
-                Err(interrupted @ Stopped::Interrupted(_)) => {
-                    let noted = self
-                        .log
-                        .entry(Entry::Note(format!("the run {interrupted}")));
-                    failed_also(Err(interrupted), noted)
+                Err(stopped) => {
+                    // Before the stop begins, so that the log tells how long it took.
+                    let noted = match &stopped {
+                        Stopped::Interrupted(_) => {
+                            self.log.entry(Entry::Note(format!("the run {stopped}")))
+                        }
+                        Stopped::Failed(_) => Ok(()),
+                    };
+                    let stopped = failed_also(Err(stopped), noted);
+                    // An agent may have started before the loop took its session from the inbox.
+                    let stopped = failed_also(stopped, self.settle());
+                    failed_also(stopped, self.stop_agents(scope))
                 }
                 end => end,
             };
@@ -939,8 +940,8 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 Input::Logged(_) if self.log.incomplete() => continue,
                 Input::Logged(entry) => self.log.entry(entry),
                 Input::Child(Report::Undeleted(reason)) => Err(reason),
+                Input::Prepared(id, agent) => self.prepared(None, id, agent),
                 Input::Agent(..)
-                | Input::Prepared(..)
                 | Input::Launched(..)
                 | Input::Shared(..)
                 | Input::Child(

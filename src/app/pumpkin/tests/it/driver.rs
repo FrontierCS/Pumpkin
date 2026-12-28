@@ -78,7 +78,8 @@ fn signaled_on_containerd() {
     let socket = containerd_socket();
     let namespace = containerd_namespace();
     let containers = containers(&socket, &namespace);
-    let ir = workflow("", &["sleep", "300"]);
+    let script = "echo so far; /.pumpkin/bin/sandboxctl ops >/dev/null; exec sleep 300";
+    let ir = workflow("", &["sh", "-c", script]);
     let deadline = ir["deadline_seconds"].as_u64();
     let deadline = Duration::from_secs(deadline.unwrap());
     scratch.write_task("sleeps", &ir);
@@ -94,7 +95,7 @@ fn signaled_on_containerd() {
     let (id, dir) = record(&stderr).unwrap();
     let record = scratch.0.join(dir);
     let log = || fs::read_to_string(record.join("log.jsonl")).unwrap_or_default();
-    poll(|| Some(()).filter(|()| log().contains(r#""kind":"agent_started""#)));
+    poll(|| Some(()).filter(|()| log().contains(r#""kind":"op_arrived""#)));
     let driver = live_driver(&record).unwrap();
     assert!(signal("TERM", driver), "the driver is gone");
     unlocked(&record);
@@ -104,20 +105,22 @@ fn signaled_on_containerd() {
         false,
     );
     let log = log();
-    let records = log
+    let stopped = log
         .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap());
-    let last = records
-        .rev()
-        .find(|record| record["note"].is_string())
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["note"] == "the run was interrupted by SIGTERM")
         .unwrap();
-    let at = Duration::from_nanos(last["at_ns"].as_str().unwrap().parse().unwrap());
+    let at = Duration::from_nanos(stopped["at_ns"].as_str().unwrap().parse().unwrap());
+    let printed = record.join("agents/agent/log/command.stdout");
     let tag = RunTag::try_from(id.to_owned()).unwrap();
     let sockets = record.join("sockets");
     let lines = [
         wait,
-        format!("the run log's last note: {}", last["note"]),
-        format!("it came before the deadline: {}", at < deadline),
+        format!("it was stopped before the deadline: {}", at < deadline),
+        format!(
+            "the agent printed: {}",
+            fs::read_to_string(printed).unwrap().trim_end()
+        ),
         format!("containers left: {}", containers.list(&tag).unwrap().len()),
         format!("socket directory left: {}", sockets.exists()),
     ];
@@ -135,8 +138,8 @@ fn signaled_on_containerd() {
                 sandboxes: 1 on local/container, <t> in all, 1 created, all deleted
             pumpkin: run <id> was interrupted by SIGTERM; its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml <scratch>/sleeps/task.star
-            the run log's last note: "the run was interrupted by SIGTERM"
-            it came before the deadline: true
+            it was stopped before the deadline: true
+            the agent printed: so far
             containers left: 0
             socket directory left: false"#]],
     );
