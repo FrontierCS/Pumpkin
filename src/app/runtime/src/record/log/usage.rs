@@ -59,6 +59,11 @@ impl Progress {
         self.last = self.last.max(now.since(self.started));
     }
 
+    pub fn all_deleted(&self) -> bool {
+        self.each_sandbox()
+            .all(|sandbox| sandbox.deleted != Some(false))
+    }
+
     fn each_sandbox(&self) -> impl Iterator<Item = &Sandbox> {
         let calls = self
             .calls
@@ -260,7 +265,6 @@ pub struct PlaceUse {
     pub charged: Option<(Duration, Duration)>,
     /// How many have a `sandbox.json`, so were created.
     pub created: u64,
-    /// How many of those that `sandbox.json` records as deleted.
     pub deleted: u64,
     /// The class's price an hour, if it has one.
     pub usd_per_hour: Option<f64>,

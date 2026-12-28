@@ -1113,7 +1113,8 @@ fn write_run(
             _ => None,
         };
         if let Some(sandbox) = sandbox {
-            let deleted = json!({ "delete": { "state": "deleted" } });
+            let deleted =
+                json!({ "provider": "aws", "id": sandbox, "delete": { "state": "deleted" } });
             scratch.write(&format!("runs/{id}/{sandbox}/sandbox.json"), &deleted);
         }
     }

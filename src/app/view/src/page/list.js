@@ -39,10 +39,6 @@ const COLUMNS = [
   ["", "rest"],
 ];
 
-// The states of a run whose page this build can't draw: another build's, and those of a job
-// whose run has no record.
-const UNOPENED = new Set(["unread", "building", "unstarted"]);
-
 // After the run's id, when some run names its member.
 const MEMBER = ["Member", ""];
 
@@ -127,9 +123,7 @@ export async function runsView() {
     }
     draw();
   };
-  // Whether a run's page can be opened: not for one whose record can't be read, or is another
-  // build's, or for a job whose run has no record.
-  const opens = (/** @type {ListedRun | Unlisted} */ run) => run.error === undefined && !UNOPENED.has(run.state);
+  const opens = (/** @type {ListedRun | Unlisted} */ run) => run.error === undefined && run.state !== "unread";
 
   // A row's cells: each its class, title and text, and the state's its mark.
   /** @typedef {{ cls: string, title: string | null, text: string, mark?: string, span?: number }} Cell */

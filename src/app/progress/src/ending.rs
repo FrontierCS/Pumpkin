@@ -171,7 +171,7 @@ pub fn end(
     let how = how_ended(ending);
     let exit = match ending {
         Ending::Returned { .. } => Exit::Success,
-        Ending::NoResult(_) => Exit::Partial,
+        Ending::NoResult { .. } => Exit::Partial,
         Ending::Stopped(_) => Exit::Failure,
         // It has no `outcome.json` to print.
         Ending::Lost => {
@@ -228,7 +228,7 @@ pub fn how_ended(ending: &Ending) -> String {
         Ending::Returned { values } => {
             format!("finished with a result ({})", crate::shown_values(values))
         }
-        Ending::NoResult(why) => why.clone(),
+        Ending::NoResult { why, logs } => format!("{why}; {logs}"),
         Ending::Stopped(stopped) => stopped.to_string(),
         Ending::Lost => "is lost: its driver ended without writing outcome.json, so nothing says \
                          how it ended"

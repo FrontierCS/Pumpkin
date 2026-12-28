@@ -73,6 +73,18 @@ fn cancelled(
         Ok(Writer::This) => {}
         writer => {
             stop(&request.id, &held)?;
+            if !runtime::left_nothing(&record) {
+                let build = match writer {
+                    Ok(Writer::Other(build)) => format!("pumpkin {build}"),
+                    Ok(Writer::Older | Writer::This) => "an older pumpkin".to_owned(),
+                    Err(error) => format!("a pumpkin that can't be told ({error})"),
+                };
+                let message = format!(
+                    "run {id} has ended, and {build} made it: to remove what it may have left, \
+                     cancel it with that build"
+                );
+                return Ok(CancelAnswer::EndedUnreaped { message });
+            }
             let writer = match writer {
                 Ok(Writer::Other(build)) => Some(build),
                 _ => None,

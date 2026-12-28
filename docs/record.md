@@ -37,7 +37,7 @@ If the driver exits without writing `outcome.json`, the run is lost, and a later
 - `record.json`, written first, holds `record_version`, which a Pumpkin build refuses if it isn't its own, the arguments that run the task again, and the build that made the record.
 - `driver.pid` is locked while the driver lives, and holds its process ID.
 - `provider.json`, written before the log, holds the providers and classes the run uses, each role's placement, and the model routes with the prices in effect.
-- The directory of each sandbox that the run created, among `agents/<role>/`, `shared/<role>/`, `jobs/<n>/` and `leases/<n>/`, holds a `sandbox.json` that names the sandbox and says whether its deletion was confirmed.
+- The directory of each sandbox that the run created, among `agents/<role>/`, `shared/<role>/`, `jobs/<n>/` and `leases/<n>/`, holds a `sandbox.json` that names the sandbox and says whether the run confirmed its deletion. A reap adds a line to `reaps.jsonl` for each sandbox that it deletes.
 - `sockets/` is where private sandboxes meet the gateway, which a reap removes.
 
 `log.jsonl` is one JSON object a line, appended as the run goes and never changed; a line counts once its newline is there. A line is either a `note`, a sentence for the operator, or an `event`, whose `kind` names it, with the `actions` that the runtime took on it, in order. A line's `at_ns` never decreases, but an event's `observed_ns` may be before an earlier line's `at_ns`, because a thread that observed it hands it over to be written.
@@ -60,7 +60,7 @@ After the README's [Hello run](../README.md#start), replace `<run-id>` with the 
 
 `usage` lists sandbox counts and lifetimes by provider and class, and model request and token counts. A work target's sandbox counts once across all its calls. If cleanup deletes a sandbox whose role is unknown, `usage.unplaced_sandbox` marks the cost as partial. That sandbox counts toward no class's count, time, or price.
 
-If a log write fails, the run stops and still attempts cleanup. Check each `sandbox.json` for its deletion status. When `usage.incomplete_log` is true, the totals cover only the events Pumpkin could record and read.
+If a log write fails, the run stops and still attempts cleanup. Check each `sandbox.json`, and `reaps.jsonl`, for its deletion status. When `usage.incomplete_log` is true, the totals cover only the events Pumpkin could record and read.
 
 `driver` gives what the driver used: its CPU time, that of the children it waited for, and its peak memory. A controller's job adds what its systemd unit used. A figure the driver couldn't read is `null`. An outcome that a reap wrote for a lost run has neither `usage` nor `driver`.
 
@@ -74,7 +74,7 @@ The route records the names of the headers it dropped, but not their values, so 
 
 ## The page
 
-Open the address that `pumpkin view` prints, which holds the token that the page needs. The page changes a run only by a cancel, which runs `pumpkin cancel`.
+Open the address that `pumpkin view` prints, which holds the token that the page needs. The page changes a run only by "Cancel run", or by "Clean up" once a run is lost or has left a sandbox. Each runs `pumpkin cancel`. On a controller, only the member whose run it is gets them.
 
 Other users of the machine may read a record, so keep secrets out of a task's files and arguments.
 

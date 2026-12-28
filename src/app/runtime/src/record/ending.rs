@@ -42,9 +42,8 @@ pub enum Ending {
     /// It finished with the result that its final call returned. `values` are the values the
     /// result shows, each by its name, in their order.
     Returned { values: Vec<(Name, Value)> },
-    /// It finished without a result because the final call gave none:
-    /// `finished without a result: <why>`.
-    NoResult(String),
+    /// `logs` is apart, as it names a path, which a member who views a controller's run can't open.
+    NoResult { why: String, logs: String },
     /// It stopped without an outcome, as the `Stopped`'s words say.
     Stopped(Stopped),
     /// Its driver ended without an outcome.
@@ -98,9 +97,8 @@ fn failed_final(failure: outcome::Failure, dir: &Path) -> Ending {
         Ok(job) => logs(&dir.join(format!("jobs/{job}/log"))),
         Err(error) => format!("its commands' logs can't be found: {error}"),
     };
-    Ending::NoResult(format!(
-        "finished without a result: the final call gave none ({failure}); {logs}"
-    ))
+    let why = format!("finished without a result: the final call gave none ({failure})");
+    Ending::NoResult { why, logs }
 }
 
 /// Where the final call's commands' logs are, `logs`, as its record has them: a call that ran no

@@ -14,7 +14,7 @@ use stdx::Context;
 use super::ending::State;
 use super::{Lasts, Record, replace, sockets, write_json};
 use crate::log;
-use crate::record::read_error::read_optional;
+use crate::record::read_error::{ReadError, form, read_optional};
 use crate::sandbox::sweep;
 
 const LOST: &str = "its driver ended without an outcome";
@@ -173,21 +173,25 @@ fn sandbox_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(dirs)
 }
 
+pub fn receipts(root: &Path) -> Result<Vec<Value>, ReadError> {
+    let path = root.join(REAPS);
+    let receipts = read_optional(&path)?.unwrap_or_default();
+    let receipts = serde_json::Deserializer::from_slice(&receipts).into_iter();
+    receipts
+        .collect::<Result<_, _>>()
+        .map_err(form(path.display()))
+}
+
+pub fn confirmed(receipts: &[Value], sandbox: &Value) -> bool {
+    sandbox["delete"]["state"] == "deleted"
+        || receipts.iter().any(|receipt| {
+            let same = |field: &str| receipt[field] == sandbox[field];
+            receipt["reaped"] == "removed" && same("provider") && same("id")
+        })
+}
+
 pub fn undeleted(root: &Path) -> Result<Vec<(Name, SandboxId)>, String> {
-    let reaps = root.join(REAPS);
-    let reaped = read_optional(&reaps)?.unwrap_or_default();
-    let reaped = String::from_utf8(reaped).context(reaps.display())?;
-    let mut removed = Vec::new();
-    for line in reaped.lines() {
-        let line: Value = serde_json::from_str(line).context(reaps.display())?;
-        if line["reaped"] == "removed" {
-            let on = serde_json::from_value::<Name>(line["provider"].clone())
-                .context(reaps.display())?;
-            let id =
-                serde_json::from_value::<String>(line["id"].clone()).context(reaps.display())?;
-            removed.push((on, id));
-        }
-    }
+    let receipts = receipts(root)?;
     let mut undeleted = Vec::new();
     for dir in sandbox_dirs(root)? {
         let path = dir.join("sandbox.json");
@@ -203,14 +207,9 @@ pub fn undeleted(root: &Path) -> Result<Vec<(Name, SandboxId)>, String> {
             ));
         };
         let provider = Name::try_from(provider.to_owned()).context(path.display())?;
-        if sandbox["delete"]["state"] == "deleted"
-            || removed
-                .iter()
-                .any(|(on, removed_id)| *on == provider && removed_id == id)
-        {
-            continue;
+        if !confirmed(&receipts, &sandbox) {
+            undeleted.push((provider, SandboxId::from(id.to_owned())));
         }
-        undeleted.push((provider, SandboxId::from(id.to_owned())));
     }
     Ok(undeleted)
 }

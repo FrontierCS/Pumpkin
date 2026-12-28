@@ -1690,6 +1690,7 @@ name = "view"
 version = "0.0.0"
 dependencies = [
  "jobs",
+ "members",
  "miniz_oxide",
  "process",
  "progress",
