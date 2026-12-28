@@ -331,8 +331,8 @@ fn found(client: &Client, digest: &str, deadline: Deadline) -> Result<ImageInfo,
     let info = client.find_image_by_digest(digest, deadline)?;
     info.ok_or_else(|| {
         format!(
-            "containerd namespace `{}` has no image {digest}: build or import it there, as \
-             Pumpkin pulls none into local containerd",
+            "containerd namespace `{}` has no unpacked image {digest}: build or import it there, \
+             as Pumpkin pulls none into local containerd",
             client.namespace()
         )
     })

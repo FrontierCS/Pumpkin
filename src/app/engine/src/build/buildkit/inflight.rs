@@ -289,7 +289,9 @@ fn lookup_containerd(
     name: &str,
     logical_tag: &str,
 ) -> Result<Option<Built>, String> {
-    let Some(info) = containerd.get_image(name)? else {
+    // BuildKit names an image before it unpacks it, and leaves the name if it is stopped in between:
+    // https://github.com/moby/buildkit/blob/412cc86ad3c4252b82e929f9b1b1ad167376ded8/exporter/containerimage/export.go#L310-L331
+    let Some(info) = containerd.get_unpacked_image(name)? else {
         return Ok(None);
     };
     let image = Image::try_from(info.digest)?;

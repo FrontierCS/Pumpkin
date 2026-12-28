@@ -196,6 +196,22 @@ fn prepare_snapshot(
     Ok(response.mounts)
 }
 
+pub fn has_snapshot(session: &mut Session<'_>, key: &str, by: Deadline) -> Result<bool, String> {
+    let asked = SnapshotKey {
+        snapshotter: SNAPSHOTTER.to_owned(),
+        key: key.to_owned(),
+    };
+    let stat: Result<Empty, _> = session.unary(PATH_SNAPSHOTS_STAT, &asked, by);
+    match stat {
+        Ok(_) => Ok(true),
+        Err(why) if why.code() == Some(GrpcCode::NotFound) => Ok(false),
+        Err(why) => Err(format_status(
+            &format!("checking for snapshot `{key}`"),
+            &why,
+        )),
+    }
+}
+
 fn remove_snapshot(
     session: &mut Session<'_>,
     snapshotter: &str,
@@ -415,23 +431,12 @@ pub fn remove_checked(
             .filter(|entry| entry.id == id)
             .ok_or_else(|| format!("containerd answered without the requested container `{id}`"))?,
         Err(why) if why.code() == Some(GrpcCode::NotFound) => {
-            // Older clients removed metadata before the ID-named rootfs. Without its
-            // ownership labels, a surviving snapshot cannot be deleted safely.
-            let key = SnapshotKey {
-                snapshotter: SNAPSHOTTER.to_owned(),
-                key: id.to_owned(),
-            };
-            let stat: Result<Empty, _> = session.unary(PATH_SNAPSHOTS_STAT, &key, by);
-            return match stat {
-                Err(why) if why.code() == Some(GrpcCode::NotFound) => Ok(()),
-                Err(why) => Err(format_status(
-                    &format!("checking for snapshot `{id}`"),
-                    &why,
-                )),
-                Ok(_) => Err(format!(
+            if has_snapshot(&mut session, id, by)? {
+                return Err(format!(
                     "snapshot `{id}` remains without container metadata identifying its owner"
-                )),
-            };
+                ));
+            }
+            return Ok(());
         }
         Err(why) => return Err(format_status(&op, &why)),
     };
