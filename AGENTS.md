@@ -12,7 +12,7 @@ To write a commit message, follow [the commit skill](.agents/skills/writing-comm
 - Format Rust and Markdown with `cargo xtask fmt`.
 - Format Starlark with `.pumpkin/bin/pumpkin fmt <file>...` on the files you changed. Name them, because without paths it also rewrites the language test fixtures, which pin source locations.
 - Run `cargo xtask ci` on the finished change, because it runs the checks every PR must pass. Also run `cargo xtask ci --full` when [the testing guide](docs/dev/testing.md#ci-and-release-checks) says to.
-- When you run a development build, pass `--config` to `check` and `run`, and `--config` or `--runs .pumpkin/runs` to `wait`, `ls`, `view`, `cancel`, and `reap`. Otherwise `pumpkin` reads `~/.config/pumpkin/pumpkin.toml`, which may send commands to a live controller.
+- When you run a development build, pass `--config` to `check` and `run`, and `--config` or `--runs .pumpkin/runs` to `wait`, `ls`, `show`, `view`, `cancel`, and `reap`. Otherwise `pumpkin` reads `~/.config/pumpkin/pumpkin.toml`, which may send commands to a live controller.
 
 ## Issues and PRs
 

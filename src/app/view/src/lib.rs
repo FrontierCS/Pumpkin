@@ -4,6 +4,7 @@ mod failure;
 mod http;
 mod json;
 mod page;
+pub mod shown;
 mod talk;
 mod trace;
 
@@ -22,6 +23,7 @@ use provider::RunTag;
 use runtime::{Ending, LogFold, ReadError, Readout, Record};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use stdx::Context;
 use voice::{next, say};
@@ -67,12 +69,8 @@ pub fn view(runs: Runs, serving: &str, port: Option<u16>) -> Result<Infallible, 
 pub struct Runs(Source);
 
 impl Runs {
-    pub fn here(runs: String, given: bool, absolute: String) -> Self {
-        let view = Box::new(View::new(
-            PathBuf::from(&runs),
-            given,
-            next::At::Runs(absolute),
-        ));
+    pub fn here(runs: String, given: bool, at: next::At) -> Self {
+        let view = Box::new(View::new(PathBuf::from(&runs), given, at));
         Self(Source::Here {
             view,
             runs_given: runs,
@@ -81,6 +79,25 @@ impl Runs {
 
     pub fn controller(remote: Box<dyn Remote>) -> Self {
         Self(Source::Controller(remote))
+    }
+
+    pub fn run(&mut self, id: &str) -> Result<Vec<u8>, String> {
+        #[derive(Deserialize)]
+        struct Refused {
+            error: String,
+        }
+        let response = match &mut self.0 {
+            Source::Here { view, .. } => replied(view.run_json(id)),
+            Source::Controller(remote) => {
+                asked_there(remote.as_mut(), &format!("/api/runs/{id}"), false)
+            }
+        };
+        let Sent { status, body, .. } = response.sent(false);
+        if status == Status::Ok {
+            return Ok(body);
+        }
+        let refused = serde_json::from_slice::<Refused>(&body);
+        Err(refused.context("reading the view's refusal failed")?.error)
     }
 }
 
@@ -486,12 +503,14 @@ fn route(request: &Request, local: &mut Local) -> Response {
             Err(error) => Response::refused(Status::BadGateway, &error),
         },
         (asked, Source::Here { view, .. }) => answered(asked, view),
-        (_, Source::Controller(remote)) => asked_there(remote.as_mut(), request),
+        (_, Source::Controller(remote)) => {
+            asked_there(remote.as_mut(), &request.target, request.deflate)
+        }
     }
 }
 
-fn asked_there(remote: &mut dyn Remote, request: &Request) -> Response {
-    match remote.ask(&request.target, request.deflate) {
+fn asked_there(remote: &mut dyn Remote, target: &str, deflate: bool) -> Response {
+    match remote.ask(target, deflate) {
         Ok(viewed) => {
             let Viewed {
                 status,
@@ -530,7 +549,7 @@ fn answered(asked: Asked, view: &mut View) -> Response {
             view.drop_ended();
             return reply.unwrap_or_else(Failed::response);
         }
-        Asked::Run { id } => view.run_json(&id),
+        Asked::Run { id } => view.run_json(id.as_str()),
         Asked::Since { id, log, log_epoch } => view.since_json(&id, log, log_epoch),
         Asked::Log { id, at, log_epoch } => view.log_json(&id, at, log_epoch),
         Asked::Start => {
@@ -558,10 +577,11 @@ fn answered(asked: Asked, view: &mut View) -> Response {
         },
     };
     view.drop_ended();
-    match answered {
-        Ok(json) => Response::json(&json),
-        Err(failed) => failed.response(),
-    }
+    replied(answered)
+}
+
+fn replied(answered: Result<Value, Failed>) -> Response {
+    answered.map_or_else(Failed::response, |json| Response::json(&json))
 }
 
 impl View {
@@ -722,9 +742,8 @@ impl View {
         Ok(json)
     }
 
-    fn held(&mut self, id: &RunTag) -> Result<&mut Held, Failed> {
+    fn held(&mut self, id: &str) -> Result<&mut Held, Failed> {
         self.reads += 1;
-        let id = id.as_str();
         let record = if self.held.contains_key(id) {
             None
         } else {
@@ -771,9 +790,9 @@ impl View {
         Ok(self.held.entry(id.to_owned()).or_insert(held))
     }
 
-    fn run_json(&mut self, id: &RunTag) -> Result<Value, Failed> {
-        let place = self.place(id.as_str())?;
-        if let Some(job) = self.job(id.as_str())? {
+    fn run_json(&mut self, id: &str) -> Result<Value, Failed> {
+        let place = self.place(id)?;
+        if let Some(job) = self.job(id)? {
             return Ok(job_json(&job, &self.at, &place));
         }
         let at = self.at.clone();
@@ -795,7 +814,7 @@ impl View {
             return Ok(json!({ "end": 0, "live": true, "run": run }));
         }
         let at = self.at.clone();
-        let held = self.held(id)?;
+        let held = self.held(id.as_str())?;
         let end = held.fold.taken();
         let live = held.ending.is_none();
         let from = line_at(held, log, log_epoch)?;
@@ -813,7 +832,7 @@ impl View {
     }
 
     fn log_json(&mut self, id: &RunTag, at: u64, log_epoch: Option<u64>) -> Result<Value, Failed> {
-        let held = self.held(id)?;
+        let held = self.held(id.as_str())?;
         let at = line_at(held, at, log_epoch)?;
         Ok(window_json(held, at)?)
     }

@@ -29,7 +29,7 @@ pub struct Served {
 }
 
 impl Served {
-    fn start(scratch: &Scratch) -> Self {
+    pub fn start(scratch: &Scratch) -> Self {
         Self::of(scratch.pumpkin(&["view", "--runs", "runs"]))
     }
 
@@ -160,9 +160,9 @@ fn fields(value: &Value, lines: &[&str]) -> String {
     text
 }
 
-const SERVED_ENDED: &str = "20261110-090000-0000000a";
+pub const SERVED_ENDED: &str = "20261110-090000-0000000a";
 
-const SERVED_LIVE: &str = "20261110-110000-0000000c";
+pub const SERVED_LIVE: &str = "20261110-110000-0000000c";
 
 #[test]
 fn missing_first_response_leaves_budget_spend_unknown() {
@@ -279,9 +279,8 @@ fn a_live_runs_cost_grows_while_its_log_says_nothing() {
     }
 }
 
-/// Writes the runs that the tests of the served page share, and returns the lock on the live
-/// run's `driver.pid`, which keeps `SERVED_LIVE` live until it is dropped.
-fn write_served(scratch: &Scratch) -> File {
+/// `SERVED_LIVE` stays live until the lock that this returns is dropped.
+pub fn write_served(scratch: &Scratch) -> File {
     let priced = lease_places(Prices::Both);
     let ended = SERVED_ENDED;
     let mut outcome = returned(49.36);

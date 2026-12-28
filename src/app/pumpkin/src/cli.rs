@@ -24,6 +24,7 @@ pub enum Command {
     Run(Run),
     Wait(Wait),
     Ls(Ls),
+    Show(Show),
     Cancel(Cancel),
     Reap(Reach),
     Check(Check),
@@ -276,6 +277,12 @@ fn ls_of(flags: flags::Ls) -> Result<Ls, String> {
     })
 }
 
+pub struct Show {
+    pub run: RunName,
+    pub reach: Reach,
+    pub json: bool,
+}
+
 pub struct Cancel {
     pub run: RunName,
     pub reach: Reach,
@@ -475,6 +482,11 @@ fn command_of(command: flags::PumpkinCmd) -> Result<Command, String> {
             printed: to_print(wait.outcome),
         }),
         Cmd::Ls(ls) => Command::Ls(ls_of(ls)?),
+        Cmd::Show(show) => Command::Show(Show {
+            run: run_name(show.run)?,
+            reach: reach(show.runs, show.config, show.controller)?,
+            json: show.json,
+        }),
         Cmd::Cancel(cancel) => Command::Cancel(Cancel {
             run: run_name(cancel.run)?,
             reach: reach(cancel.runs, cancel.config, cancel.controller)?,

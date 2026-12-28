@@ -138,6 +138,7 @@ fn usage() {
               run         Build a task and start a run
               wait        Follow a run to its end
               ls          List runs and their states
+              show        Show how a run stands or ended
               cancel      Stop a run and clean up its sandboxes
               view        Serve the runs to a local browser
               docs        List guides or read a topic such as workflows#roles
@@ -154,7 +155,7 @@ fn usage() {
               docs/running.md
             $ pumpkin bogus
             exit status: Some(2)
-            pumpkin: `bogus` is no command: name one of `check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `docs`, `examples`, `help`, `reap`, `controller`
+            pumpkin: `bogus` is no command: name one of `check`, `fmt`, `run`, `wait`, `ls`, `show`, `cancel`, `view`, `docs`, `examples`, `help`, `reap`, `controller`
             pumpkin: to read how to use it: pumpkin help
             $ pumpkin --bogus run
             exit status: Some(2)
@@ -257,7 +258,7 @@ fn usage() {
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin help bogus
             exit status: Some(2)
-            pumpkin: there is no help for `bogus`: name a command (`check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `docs`, `examples`, `help`, `reap`, `controller`), or read the docs at docs/running.md
+            pumpkin: there is no help for `bogus`: name a command (`check`, `fmt`, `run`, `wait`, `ls`, `show`, `cancel`, `view`, `docs`, `examples`, `help`, `reap`, `controller`), or read the docs at docs/running.md
             pumpkin: to read how to use it: pumpkin help help
             $ pumpkin help controller
             does what `pumpkin controller --help` does: true

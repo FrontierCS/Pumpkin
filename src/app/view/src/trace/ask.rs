@@ -280,7 +280,7 @@ impl View {
         asked: Asked,
         passes: &mut Vec<Trace>,
     ) -> Result<Answer, Failed> {
-        let held = self.held(id)?;
+        let held = self.held(id.as_str())?;
         let (caller, since, log_epoch) = match &asked {
             Asked::Steps {
                 caller,

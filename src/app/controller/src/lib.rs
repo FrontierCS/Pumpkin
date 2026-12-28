@@ -18,7 +18,7 @@ use std::time::Duration;
 use std::{env, fmt};
 
 use aws_host::client;
-pub use commands::{cancel, reap, run, wait};
+pub use commands::{cancel, found, reap, run, wait};
 use config::controller::{Address, Name};
 use config::{Find, Interface};
 use controller_protocol::link::USER;
@@ -26,7 +26,7 @@ pub use listing::ls;
 use location::{Found, Located, Location};
 use process::{Environment, Run};
 use stdx::Context as _;
-pub use viewing::Viewing;
+pub use viewing::view;
 use voice::{next, say};
 use workspace::Workspace;
 
