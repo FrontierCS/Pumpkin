@@ -238,6 +238,11 @@ impl Held {
         if changed || self.fold.taken() != taken || self.log_epoch != log_epoch {
             self.readout = self.fold.readout()?;
         }
+        if self.ending.is_none()
+            && let Some(progress) = &mut self.readout.progress
+        {
+            progress.live_at(progress::now());
+        }
         Ok(())
     }
 

@@ -24,11 +24,11 @@
   <text xml:space="preserve" class="container fg">
     <tspan x="10px" y="28px"><tspan class="bold">live</tspan>
 </tspan>
-    <tspan x="10px" y="46px"><tspan>  20261114-090000-00000002  example/lease  </tspan><tspan class="fg-cyan">ending</tspan><tspan>     &lt;t&gt; of 1h43m </tspan><tspan class="dimmed">──────────</tspan><tspan>  $1.04+  the end of lease 2</tspan>
+    <tspan x="10px" y="46px"><tspan>  20261114-090000-00000002  example/lease  </tspan><tspan class="fg-cyan">ending</tspan><tspan>     &lt;t&gt; of 1h43m </tspan><tspan class="dimmed">──────────</tspan><tspan>  &lt;usd&gt;+  the end of lease 2</tspan>
 </tspan>
     <tspan x="10px" y="64px"><tspan>    lease 2     &lt;t&gt;                    cpu of agent 0 on aws/judge, closed as the work phase ended; its sandbox isn't gone yet; `sleep 60` timed out</tspan>
 </tspan>
-    <tspan x="10px" y="82px"><tspan>  20261114-090000-00000001  example/lease  </tspan><tspan class="fg-cyan">work  </tspan><tspan>     &lt;t&gt; of 30m   </tspan><tspan class="fg-cyan">━━━━━━</tspan><tspan class="dimmed">────</tspan><tspan>  $0.95+  1 agent working</tspan>
+    <tspan x="10px" y="82px"><tspan>  20261114-090000-00000001  example/lease  </tspan><tspan class="fg-cyan">work  </tspan><tspan>     &lt;t&gt; of 30m   </tspan><tspan class="fg-cyan">━━━━━━</tspan><tspan class="dimmed">────</tspan><tspan>  &lt;usd&gt;+  1 agent working</tspan>
 </tspan>
     <tspan x="10px" y="100px"><tspan>    solver      &lt;t&gt; of 30m </tspan><tspan class="fg-cyan">━━━━━━</tspan><tspan class="dimmed">────</tspan><tspan>  3 model requests, the last answered &lt;t&gt; ago</tspan>
 </tspan>
@@ -54,7 +54,7 @@
 </tspan>
     <tspan x="10px" y="298px">
 </tspan>
-    <tspan x="10px" y="316px"><tspan>7 runs: </tspan><tspan class="fg-cyan">2 live</tspan><tspan>, </tspan><tspan class="fg-green">2 finished</tspan><tspan> </tspan><tspan class="fg-yellow">(1 without a result)</tspan><tspan>, </tspan><tspan class="fg-red bold">1 failed</tspan><tspan>, </tspan><tspan class="fg-yellow">1 interrupted</tspan><tspan>, </tspan><tspan class="fg-red bold">1 lost</tspan><tspan> · $3.10+</tspan>
+    <tspan x="10px" y="316px"><tspan>7 runs: </tspan><tspan class="fg-cyan">2 live</tspan><tspan>, </tspan><tspan class="fg-green">2 finished</tspan><tspan> </tspan><tspan class="fg-yellow">(1 without a result)</tspan><tspan>, </tspan><tspan class="fg-red bold">1 failed</tspan><tspan>, </tspan><tspan class="fg-yellow">1 interrupted</tspan><tspan>, </tspan><tspan class="fg-red bold">1 lost</tspan><tspan> · &lt;usd&gt;+</tspan>
 </tspan>
   </text>
 

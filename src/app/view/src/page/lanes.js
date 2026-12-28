@@ -233,8 +233,8 @@ function morePhasesSaid(count) {
   return plural(count, "more phase") + ", which the page leaves out";
 }
 
-/** @param {Lane} lane @param {HTMLElement} inspector @param {(lane: string, time: number) => void} nearest @param {Run} data @param {HTMLElement} callList @param {(failure: Failure) => HTMLElement} failureOf */
-export function inspectLane(lane, inspector, nearest, data, callList, failureOf) {
+/** @param {Lane} lane @param {HTMLElement} inspector @param {(lane: string, time: number) => void} nearest @param {Run} data @param {(failure: Failure) => HTMLElement} failureOf */
+export function inspectLane(lane, inspector, nearest, data, failureOf) {
   const { place, asked, started, gone, deleted, start } = lane.sandbox;
   const at = (/** @type {number | null} */ seconds, said = "") => h("dd", { title: utc(data.times && data.times.started_unix, seconds) }, clock(seconds) + said);
   const work = (lane.work || []).map((w) =>
@@ -285,6 +285,5 @@ export function inspectLane(lane, inspector, nearest, data, callList, failureOf)
       h("dd", {}, count(answers.count, "ans") + (answers.failed ? ", " + answers.failed.toLocaleString("en-US") + " failed" : "")),
     ),
     work.length ? h("ul", {}, work) : null,
-    lane.lifetime === "work_phase" ? callList : null,
   );
 }

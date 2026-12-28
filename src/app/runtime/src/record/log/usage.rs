@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use decision::Outcome;
+use provider::UnixTime;
 use schema::ir::{Api, ApiRoute};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -54,6 +55,10 @@ impl<C: Clock> Log<C> {
 }
 
 impl Progress {
+    pub fn live_at(&mut self, now: UnixTime) {
+        self.last = self.last.max(now.since(self.started));
+    }
+
     fn each_sandbox(&self) -> impl Iterator<Item = &Sandbox> {
         let calls = self
             .calls
@@ -74,8 +79,6 @@ impl Progress {
             .chain(leases)
     }
 
-    /// The run's sandboxes by place, as far as the log says: until the run's end, or the last line
-    /// read if it hasn't ended.
     pub fn sandboxes(&self) -> BTreeMap<Place, PlaceUse> {
         let now = self.end.unwrap_or(self.last);
         let mut sandboxes: BTreeMap<Place, PlaceUse> = BTreeMap::new();
