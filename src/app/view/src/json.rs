@@ -155,7 +155,6 @@ pub fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
     let record = &held.record;
     let id = record.id();
     let readout = &held.readout;
-    let summary = progress::summary_of(record, readout);
     let Readout { progress, unread } = readout;
     let now = progress::now();
     let listed = Listed::of(
@@ -177,6 +176,7 @@ pub fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
             "now": live_at.map(|at| at.as_secs_f64()),
         })
     });
+    let summary = progress::summary_of(record, readout, &status.verdict);
     let failure = held.ending.as_ref().map(|ending| {
         let ended = progress
             .as_ref()
@@ -396,7 +396,7 @@ fn lanes(progress: &Progress, talk: Option<&Talk>) -> Vec<Value> {
             "role": call.role,
             "of": call.of,
             "sandbox": sandbox(&call.sandbox),
-            "said": progress::called(call),
+            "said": progress::called(call, ""),
             "model": model_json(&call.model),
         });
         if let Some(shared) = call.shared {

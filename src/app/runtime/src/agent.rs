@@ -110,6 +110,7 @@ impl<C: Clock> Agent<C> {
     fn freeze_and_collect(
         &mut self,
         files: &SandboxFiles,
+        parts: [Part; 2],
         by: Duration,
         role: &str,
         log: impl Fn(Entry),
@@ -120,7 +121,7 @@ impl<C: Clock> Agent<C> {
                 "freezing the agent's sandbox failed: {error}"
             )));
         }
-        let parts = [Part::Out, Part::Log].map(|part| {
+        let parts = parts.map(|part| {
             let name = part.path();
             let entries = match files.collect_part(session, &part, by) {
                 Ok(entries) => entries,
@@ -143,6 +144,8 @@ impl<C: Clock> Agent<C> {
     }
 }
 
+const STOP_COLLECT: Duration = Duration::from_secs(10);
+
 impl<'r, H: Host + 'r> Runtime<'r, H> {
     pub fn prepared<'s>(
         &mut self,
@@ -164,7 +167,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         if self.starting.remove(&id) == Some(true)
             && let Some(scope) = scope
         {
-            self.finish_agent(scope, id)?;
+            self.finish_agent(scope, id, [Part::Out, Part::Log])?;
         }
         Ok(())
     }
@@ -178,10 +181,24 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             *starting = true;
             return Ok(());
         }
-        self.finish_agent(scope, id)
+        self.finish_agent(scope, id, [Part::Out, Part::Log])
     }
 
-    fn finish_agent<'s>(&mut self, scope: &'s Scope<'s, 'r>, id: AgentId) -> Result<(), String> {
+    pub fn stop_agents<'s>(&mut self, scope: &'s Scope<'s, 'r>) -> Result<(), String> {
+        let soon = self.clock.now().saturating_add(STOP_COLLECT);
+        self.teardown_due = self.teardown_due.min(soon);
+        let agents: Vec<AgentId> = self.agents.keys().copied().collect();
+        // The log first, as there may not be time for both.
+        (agents.into_iter())
+            .try_for_each(|agent| self.finish_agent(scope, agent, [Part::Log, Part::Out]))
+    }
+
+    fn finish_agent<'s>(
+        &mut self,
+        scope: &'s Scope<'s, 'r>,
+        id: AgentId,
+        parts: [Part; 2],
+    ) -> Result<(), String> {
         let Some(mut agent) = self.agents.remove(&id) else {
             let _ = self.inbox.sender().send(Input::Child(Report::Event(
                 self.clock.now(),
@@ -202,7 +219,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                     let _ = sender.send(Input::Logged(entry));
                 };
                 let role = &sandboxes.workflow().sandbox(id.role()).name;
-                agent.freeze_and_collect(&files, by, role.as_str(), log);
+                agent.freeze_and_collect(&files, parts, by, role.as_str(), log);
                 log(Entry::AgentCollected(id));
                 let (logged, result) = sandboxes.delete(agent.sandbox);
                 for entry in logged {

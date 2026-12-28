@@ -1305,6 +1305,38 @@ fn summarizes_an_interrupted_run() {
     );
 }
 
+#[test]
+fn says_why_an_agent_and_a_call_failed() {
+    let scratch = Scratch::new();
+    let id = "20261113-123335-0000000c";
+    let exited = json!({ "kind": "agent_exited", "caller": "agent-0", "status": { "code": 127 } });
+    let final_call = json!([{
+        "kind": "start_final_call", "job": 0, "timeout_ns": "60000000000",
+        "selections": [{ "role": "solver", "selection": null }],
+    }]);
+    let reason = "final.star:9:1: no score\n    9 | score()";
+    let failed = json!({ "kind": "call_failed", "job": 0, "reason": reason });
+    let mut log = Vec::from(started_work(0));
+    log.extend([
+        logged(1, exited, final_call),
+        logged(2, failed, json!([{ "kind": "finish" }])),
+    ]);
+    let outcome = json!({ "state": "failed", "reason": "deleting the sandbox failed" });
+    let places = lease_places(Prices::Nothing);
+    let dir = write_run(&scratch, id, asked(id, 0), &log, Some(outcome), &places);
+    let logs = dir.join("agents/solver/log");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("command.stderr"),
+        "starting\nsh: codex: not found\n",
+    )
+    .unwrap();
+    let said = waited(&scratch, id);
+    let agent = "agents/solver/log/command.stderr: sh: codex: not found\n";
+    assert!(said.contains(agent), "{said}");
+    assert!(said.contains(r"no score\n    9 | score()"), "{said}");
+}
+
 // `whole_log()` as builds before `call_torn_down` wrote it, which `pumpkin wait` reads as before.
 #[test]
 fn summarizes_a_record_in_the_old_order() {

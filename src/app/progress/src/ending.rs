@@ -175,7 +175,7 @@ pub fn end(
         Ending::Stopped(_) => Exit::Failure,
         // It has no `outcome.json` to print.
         Ending::Lost => {
-            summarize(record);
+            summarize(record, &how);
             say(closing(id, &how, record.dir()));
             again(record, at);
             advise("remove what it left", &next::of_run("cancel", at, id));
@@ -184,16 +184,16 @@ pub fn end(
         }
     };
     printed.print(record.dir())?;
-    summarize(record);
+    summarize(record, &how);
     say(closing(id, &how, record.dir()));
     again(record, at);
     Ok(exit)
 }
 
-fn summarize(record: &Record) {
+fn summarize(record: &Record, ended: &str) {
     match record.progress() {
         Ok(readout) => {
-            if let Some(summary) = crate::summary_of(record, &readout).text {
+            if let Some(summary) = crate::summary_of(record, &readout, ended).text {
                 say(summary);
             }
         }

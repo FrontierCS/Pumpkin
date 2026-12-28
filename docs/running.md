@@ -100,7 +100,7 @@ pumpkin reap --runs .pumpkin/runs
 
 `cancel` sends the run's driver SIGTERM and waits for it to end; a run that has ended or is lost gets no signal. `ls` and `reap` report a run that they can't read or reach, and go on with the others.
 
-A signal that the driver catches stops it cleanly: it deletes the run's sandboxes and records the run as `interrupted`. A driver that ends without handling a signal, as on SIGKILL or a crash, leaves the run lost and its sandboxes behind. After that, a pending create request can still make a sandbox. A reap deletes them. Without one, each sandbox ends as [How long a sandbox can last](providers.md#how-long-a-sandbox-can-last) says.
+A signal that the driver catches stops it cleanly: it collects what it can of what the agents have written, deletes the run's sandboxes and records the run as `interrupted`. A driver that ends without handling a signal, as on SIGKILL or a crash, leaves the run lost and its sandboxes behind. After that, a pending create request can still make a sandbox. A reap deletes them. Without one, each sandbox ends as [How long a sandbox can last](providers.md#how-long-a-sandbox-can-last) says.
 
 A reap deletes the sandboxes that carry the run's tag on its providers, plus those the record still marks as undeleted. It can't reach a provider that is down, or that the run's configuration no longer names, and then exits 3 if nothing else failed. A reap finds runs only through the records in its runs directory. So to remove an old record, delete its directory once the run has ended, but reap a lost run first. To find leftovers by hand, search each provider for the run's ID, which a label or tag of each sandbox holds.
 

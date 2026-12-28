@@ -9,13 +9,14 @@ use schema::ir::{AbsolutePath, Name};
 use schema::sandbox::op::{self, OUTPUT_TAIL_BYTES};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Entry, PUMPKIN_BYTES, RESULT_MAX_BYTES, RelativePath, log_dir, out_dir, pumpkin_dir,
+    Entry, PUMPKIN_BYTES, RESULT_MAX_BYTES, RelativePath, command_stderr, log_dir, out_dir,
+    pumpkin_dir,
 };
 use schema::workflow::Workflow;
 use serde_json::json;
 use stdx::Context;
 
-use super::Active;
+use super::{Active, Record};
 use crate::Clock;
 use crate::sandbox::Which;
 
@@ -138,6 +139,15 @@ impl SandboxFiles {
             name,
             dir: gets.join(self.gets.to_string()),
         })
+    }
+}
+
+impl Record {
+    pub fn agent_stderr(&self, agent: &str) -> Option<(String, String)> {
+        let path = format!("agents/{agent}/{}", command_stderr());
+        let written = tail(&self.dir.join(&path)).ok()?;
+        let last = written.trim_end().lines().next_back()?;
+        Some((path, last.to_owned()))
     }
 }
 

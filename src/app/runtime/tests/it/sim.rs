@@ -1,7 +1,3 @@
-//! A stand-in provider, [`Sim`], that declares one class and reserves simulated CPUs, for tests
-//! that place, prepare or reap a run without running it. It holds no sandbox: a create fails, a
-//! list finds none, and a delete has nothing to do.
-
 #![expect(
     clippy::unwrap_used,
     reason = "a test helper fails the test that calls it"
@@ -9,8 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
+use std::thread;
 
 use provider::{
     AssetDigest, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider,
@@ -18,7 +16,7 @@ use provider::{
     Undeleted,
 };
 use schema::ir::{AssetFiles, AssetPath, Image, Name};
-use schema::sandbox::SocketDial;
+use schema::sandbox::{SOCKET_NAME, SocketDial};
 use schema::workflow::{Class, Offers, StartupSeconds};
 use serde_json::json;
 
@@ -29,6 +27,7 @@ pub struct Sim {
     cpus: u64,
     publishes_assets: bool,
     unheld: Option<&'static str>,
+    sandbox: Option<fn(UnixStream)>,
     // The simulated CPUs that each live reservation holds.
     reserved: Mutex<Vec<(Weak<()>, u64)>>,
 }
@@ -57,6 +56,7 @@ impl Sim {
             cpus: 1 << 10,
             publishes_assets: false,
             unheld: None,
+            sandbox: None,
             reserved: Mutex::default(),
         }
     }
@@ -90,6 +90,16 @@ impl Sim {
         self.publishes_assets = true;
         self.unheld = Some(path);
         self
+    }
+
+    #[must_use]
+    pub fn playing(mut self, sandbox: fn(UnixStream)) -> Self {
+        self.sandbox = Some(sandbox);
+        self
+    }
+
+    fn played(&self) -> Result<fn(UnixStream), String> {
+        self.sandbox.ok_or_else(|| NOTHING.to_owned())
     }
 
     /// Sets the simulated CPUs that reservations share, 1024 at first.
@@ -159,7 +169,8 @@ impl Provider for Sim {
         _image: &Image,
         _interrupted: &dyn Fn() -> bool,
     ) -> Result<ImageRef, PublishError> {
-        Err(NOTHING.to_owned().into())
+        self.played()?;
+        Ok("image".to_owned().into())
     }
 
     fn publish_sandboxd(
@@ -167,7 +178,8 @@ impl Provider for Sim {
         _path: &Path,
         _interrupted: &dyn Fn() -> bool,
     ) -> Result<SandboxdRef, PublishError> {
-        Err(NOTHING.to_owned().into())
+        self.played()?;
+        Ok("sandboxd".to_owned().into())
     }
 
     fn meeting(&self) -> Meeting<'_> {
@@ -205,7 +217,13 @@ impl Assets for Sim {
 }
 
 impl Creator<SocketDial> for Sim {
-    fn create(&self, _create: &Create, _dial: SocketDial) -> Result<Created, String> {
-        Err(NOTHING.to_owned())
+    fn create(&self, create: &Create, dial: SocketDial) -> Result<Created, String> {
+        let sandbox = self.played()?;
+        let gateway = UnixStream::connect(dial.dir.join(SOCKET_NAME)).unwrap();
+        thread::spawn(move || sandbox(gateway));
+        Ok(Created {
+            id: create.name.to_string().into(),
+            phases: Vec::new(),
+        })
     }
 }
