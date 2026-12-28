@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use members::Member;
 use progress::Listed;
 use provider::RunTag;
 use runtime::{Ending, LogFold, ReadError, Readout, Record};
@@ -29,7 +30,7 @@ use self::asked::{Asked, START, allowed, asked};
 use self::failure::Failures;
 pub use self::http::{ContentType, Status};
 use self::http::{Method, Request, Response, Sent};
-use self::json::{listed_json, live_row, record_json, run_json};
+use self::json::{job_json, listed_json, live_row, record_json, run_json};
 use self::talk::Talk;
 
 const LIST_PAGE_RUNS: usize = 100;
@@ -85,13 +86,15 @@ impl Runs {
 
 pub struct Answering {
     home: PathBuf,
+    asks: Member,
     view: Option<View>,
 }
 
 impl Answering {
-    pub fn new(home: &Path) -> Self {
+    pub fn new(home: &Path, asks: &Member) -> Self {
         Self {
             home: home.to_owned(),
+            asks: asks.clone(),
             view: None,
         }
     }
@@ -99,8 +102,10 @@ impl Answering {
     pub fn answer(&mut self, target: &str, deflate: bool, at: next::At) -> Viewed {
         let home = &self.home;
         let view = self.view.get_or_insert_with(|| View {
-            again: false,
-            jobs: Some(home.join(jobs::JOBS)),
+            jobs: Some(Jobs {
+                dir: home.join(jobs::JOBS),
+                asks: self.asks.clone(),
+            }),
             ..View::new(workspace::runs_below(home), false, at.clone())
         });
         view.at = at;
@@ -161,14 +166,43 @@ struct View {
     runs: PathBuf,
     given: bool,
     at: next::At,
-    again: bool,
-    jobs: Option<PathBuf>,
+    jobs: Option<Jobs>,
     ended: BTreeMap<String, Row>,
     held: BTreeMap<String, Held>,
     log_epochs: BTreeMap<String, u64>,
     reads: u64,
     made: u64,
     trace: Vec<trace::Trace>,
+}
+
+struct Jobs {
+    dir: PathBuf,
+    asks: Member,
+}
+
+enum Place {
+    Here,
+    There {
+        member: Option<Member>,
+        asks: Member,
+    },
+}
+
+impl Place {
+    fn member(&self) -> Option<&Member> {
+        match self {
+            Self::Here => None,
+            Self::There { member, .. } => member.as_ref(),
+        }
+    }
+
+    /// Not a copy, which has `operator_args`, as only its controller reaches what its run left.
+    fn cancels(&self, record: Option<&Record>) -> bool {
+        match self {
+            Self::Here => record.is_some_and(|record| record.operator_args().is_none()),
+            Self::There { member, asks } => member.as_ref() == Some(asks),
+        }
+    }
 }
 
 struct Row {
@@ -235,7 +269,10 @@ impl Held {
         if !ended {
             self.take()?;
         }
-        if changed || self.fold.taken() != taken || self.log_epoch != log_epoch {
+        // A reap deletes what an ended run left.
+        let left = (self.readout.progress.as_ref())
+            .is_some_and(|progress| ended && !progress.all_deleted());
+        if changed || left || self.fold.taken() != taken || self.log_epoch != log_epoch {
             self.readout = self.fold.readout()?;
         }
         if self.ending.is_none()
@@ -533,7 +570,6 @@ impl View {
             runs,
             given,
             at,
-            again: true,
             jobs: None,
             ended: BTreeMap::new(),
             held: BTreeMap::new(),
@@ -551,7 +587,7 @@ impl View {
             Record::names(&self.runs)?
         };
         if let Some(jobs) = &self.jobs {
-            names.extend(jobs::ids(jobs)?);
+            names.extend(jobs::ids(&jobs.dir)?);
             names.sort_unstable();
             names.dedup();
         }
@@ -591,22 +627,34 @@ impl View {
         Ok(listed_json(&self.membered(row)?, None).into())
     }
 
-    fn job_row(&self, id: &str) -> Result<Option<JsonRow>, String> {
+    fn place(&self, id: &str) -> Result<Place, String> {
+        let Some(Jobs { dir, asks }) = &self.jobs else {
+            return Ok(Place::Here);
+        };
+        Ok(Place::There {
+            member: jobs::run_member(&dir.join(id))?,
+            asks: asks.clone(),
+        })
+    }
+
+    fn job(&self, id: &str) -> Result<Option<progress::Row>, String> {
         let Some(jobs) = &self.jobs else {
             return Ok(None);
         };
-        let job = jobs.join(id);
-        if !job.try_exists().context(job.display())? {
+        let (job, record) = (jobs.dir.join(id), self.runs.join(id).join("record.json"));
+        if !job.try_exists().context(job.display())?
+            || record.try_exists().context(record.display())?
+        {
             return Ok(None);
         }
         let listed = progress::listing::job_listed(jobs::running(id)?);
         let row = progress::Row::of(id, &listed, progress::now(), &self.at);
-        Ok(Some(listed_json(&self.membered(row)?, None).into()))
+        self.membered(row).map(Some)
     }
 
     fn membered(&self, mut row: progress::Row) -> Result<progress::Row, String> {
         if let Some(jobs) = &self.jobs {
-            row.member = jobs::run_member(&jobs.join(&row.id))?;
+            row.member = jobs::run_member(&jobs.dir.join(&row.id))?;
         }
         Ok(row)
     }
@@ -625,7 +673,8 @@ impl View {
             let has = dir.join("record.json").try_exists();
             let has = has.map_err(|error| ReadError::Failed(format!("{}: {error}", dir.display())));
             if !has? {
-                return self.job_row(id).map_err(ReadError::Failed);
+                let job = self.job(id).map_err(ReadError::Failed)?;
+                return Ok(job.map(|row| listed_json(&row, None).into()));
             }
             let record = Record::open(&dir)?;
             if let Some(ending) = record.ending()? {
@@ -723,9 +772,12 @@ impl View {
     }
 
     fn run_json(&mut self, id: &RunTag) -> Result<Value, Failed> {
-        let (at, again) = (self.at.clone(), self.again);
-        let held = self.held(id)?;
-        Ok(run_json(held, &at, again))
+        let place = self.place(id.as_str())?;
+        if let Some(job) = self.job(id.as_str())? {
+            return Ok(job_json(&job, &self.at, &place));
+        }
+        let at = self.at.clone();
+        Ok(run_json(self.held(id)?, &at, &place))
     }
 
     fn since_json(
@@ -734,7 +786,15 @@ impl View {
         log: u64,
         log_epoch: Option<u64>,
     ) -> Result<Value, Failed> {
-        let (at, again) = (self.at.clone(), self.again);
+        let place = self.place(id.as_str())?;
+        if let Some(job) = self.job(id.as_str())? {
+            if !job.live() {
+                return Ok(json!({ "end": 0, "live": false }));
+            }
+            let run = job_json(&job, &self.at, &place);
+            return Ok(json!({ "end": 0, "live": true, "run": run }));
+        }
+        let at = self.at.clone();
         let held = self.held(id)?;
         let end = held.fold.taken();
         let live = held.ending.is_none();
@@ -748,7 +808,7 @@ impl View {
             window_json(held, from)?
         };
         reply["live"] = json!(live);
-        reply["run"] = run_json(held, &at, again);
+        reply["run"] = run_json(held, &at, &place);
         Ok(reply)
     }
 

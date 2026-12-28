@@ -1585,6 +1585,29 @@ fn cancel_copies_the_record_when_reaping_fails() {
 }
 
 #[test]
+fn cancel_leaves_what_another_builds_run_left_to_that_build() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let id = id_ago(0, "0c000009");
+    ended_job(&scratch, &id, "");
+    let made = json!({ "record_version": "pumpkin.record/v1", "pumpkin": { "version": "1.2.3" }, "args": [] });
+    let record = format!("home/.pumpkin/runs/{id}");
+    scratch.write(&format!("{record}/record.json"), &made);
+    let sandbox = json!({ "provider": "aws", "id": "i-1", "delete": { "state": "failed" } });
+    scratch.write(&format!("{record}/agents/agent/sandbox.json"), &sandbox);
+    let cancel = on_client(&scratch, &client, &["cancel", &id]).output();
+    let cancel = cancel.unwrap();
+    let said = String::from_utf8_lossy(&cancel.stderr);
+    assert_eq!(cancel.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("has ended, and pumpkin 1.2.3 made it"),
+        "{said}"
+    );
+    let copy = format!("repo/.pumpkin/runs/alice/{id}/outcome.json");
+    assert!(scratch.0.join(copy).exists(), "{said}");
+}
+
+#[test]
 fn reap_by_writer() {
     let scratch = Scratch::new();
     let client = connected_client(&scratch);

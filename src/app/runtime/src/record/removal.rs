@@ -108,12 +108,22 @@ fn let_go(dir: &Path) -> Result<bool, String> {
 }
 
 fn has_unreaped_sandboxes(dir: &Path) -> Result<bool, String> {
+    Ok(has_this_form(dir)? && !super::reap::undeleted(dir)?.is_empty())
+}
+
+fn has_this_form(dir: &Path) -> Result<bool, String> {
     let path = dir.join("record.json");
     let Some(bytes) = read_optional(&path)? else {
         return Ok(false);
     };
     let header: Value = serde_json::from_slice(&bytes).context(path.display())?;
-    Ok(header["record_version"] == RECORD_VERSION && !super::reap::undeleted(dir)?.is_empty())
+    Ok(header["record_version"] == RECORD_VERSION)
+}
+
+pub fn left_nothing(dir: &Path) -> bool {
+    has_this_form(dir) == Ok(true)
+        && dir.join("outcome.json").exists()
+        && super::reap::undeleted(dir).is_ok_and(|left| left.is_empty())
 }
 
 /// Where the removal of the record in `dir` moves it: `.<id>.removed` beside it.

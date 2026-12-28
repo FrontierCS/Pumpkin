@@ -612,6 +612,7 @@ fn serves_runs() {
             {"next":null,"runs":[{"id":"20261110-100000-0000000b","member":null,"note":null,"phase":null,"ran_seconds":130,"requests":3,"result":null,"spent":{"partial":true,"usd":0.7290855555555555},"state":"lost","steps":[],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null},{"id":"<ended>","member":null,"note":null,"phase":null,"ran_seconds":1100,"requests":4,"result":[{"name":"score","value":49.36},{"name":"metrics","value":{"solved":3}}],"spent":{"partial":true,"usd":0.77},"state":"finished","steps":[],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null},{"id":"20261110-083000-0000000c","member":null,"note":null,"phase":null,"ran_seconds":60,"requests":2,"result":null,"spent":{"partial":true,"usd":0.45},"state":"finished","steps":[],"task":null,"tokens":{"cached":null,"input":1000,"output":100},"unread":null},{"id":"20261110-080000-00000009","member":null,"note":null,"phase":null,"ran_seconds":60,"requests":3,"result":null,"spent":{"partial":false,"usd":null},"state":"finished","steps":[],"task":null,"tokens":{"cached":null,"input":null,"output":null},"unread":null},{"id":"20261110-070000-00000008","member":null,"note":null,"phase":null,"ran_seconds":60,"requests":0,"result":null,"spent":{"partial":false,"usd":null},"state":"finished","steps":[],"task":null,"tokens":{"cached":null,"input":0,"output":0},"unread":null},{"id":"20261110-060000-00000005","member":null,"note":null,"phase":null,"ran_seconds":1100,"requests":4,"result":[{"name":"score","value":49.36},{"name":"metrics","value":{"solved":3}}],"spent":{"partial":true,"usd":0.65925},"state":"finished","steps":[],"task":"example/lease","tokens":{"cached":2600,"input":3500,"output":350},"unread":null},{"id":"20261110-050000-00000006","member":null,"note":null,"phase":null,"ran_seconds":1100,"requests":4,"result":[{"name":"score","value":49.36},{"name":"metrics","value":{"solved":3}}],"spent":{"partial":true,"usd":0.448724},"state":"finished","steps":[],"task":"example/lease","tokens":{"cached":2600,"input":3500,"output":350},"unread":null},{"id":"20261110-040000-00000007","member":null,"note":null,"phase":null,"ran_seconds":1100,"requests":4,"result":[{"name":"score","value":49.36},{"name":"metrics","value":{"solved":3}}],"spent":{"partial":true,"usd":null},"state":"finished","steps":[],"task":"example/lease","tokens":{"cached":2600,"input":3500,"output":350},"unread":null}]}
             GET /api/runs/<ended>
             again: {"command":"pumpkin run --runs <scratch>/runs <scratch>/task.star"}
+            cancel: null
             cost: {"said":"$1.11, $0.66 of it for tokens and $0.45 for sandboxes, and more without a price, and for 1 response's unreported tokens","shown":"$1.11+"}
             driver: {"rows":[["CPU","41.20s"],["children's CPU","3.10s"],["peak memory","212.0 MiB"],["job's CPU","unread"],["job's peak memory","690.0 MiB"],["job's peak tasks","1204"]],"shown":"41.20s"}
             end: 10332
@@ -632,6 +633,7 @@ fn serves_runs() {
               {"answered":[1020.0],"answers":{"count":1,"failed":1},"caller":"job-4","failed":[1020.0],"kind":"target","lane":"job 4","model":{"dropped_headers":["x-stainless-lang","x-title"],"failed":[{"code":"rate_limit_exceeded","count":1}],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":1,"tokens":{"cached":null,"input":500,"output":50},"took":{"count":0,"median":null}},"of":"final","role":"scorer","said":"final call job 4 on modal/a100_80 with NVIDIA A100-SXM4-80GB, started after 4s, ran 1m30s: score=49.36 metrics={\"solved\":3}","sandbox":{"asked":1006.0,"deleted":true,"gone":1100.0,"place":"modal/a100_80 with NVIDIA A100-SXM4-80GB","started":1010.0}}
             live: false
             log_epoch: 0
+            member: null
             model: {"dropped_headers":["x-stainless-lang","x-title"],"failed":[{"code":"rate_limit_exceeded","count":1}],"first_token":{"count":2,"median":1.375},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":4,"tokens":{"cached":2600,"input":3500,"output":350},"took":{"count":3,"median":5.0}}
             other_build: null
             result: {"values":[{"name":"score","value":49.36},{"name":"metrics","value":{"solved":3}}]}
@@ -888,6 +890,57 @@ fn lists_the_jobs_whose_runs_have_no_record() {
 }
 
 #[test]
+fn answers_for_a_job_whose_run_has_no_record() {
+    let scratch = Scratch::new();
+    let [building, bobs] = ["20261107-130100-2c9b0005", "20261107-130200-2c9b0006"];
+    for (id, member) in [(building, "alice\n"), (bobs, "bob\n")] {
+        scratch.write(&format!("jobs/{id}/member"), member);
+        fs::create_dir_all(scratch.0.join(format!("run/pumpkin/{id}"))).unwrap();
+    }
+    let mut piped = Piped::start(&scratch);
+    let mut ask = |path: &str| -> Value {
+        serde_json::from_slice(&piped.ask(&format!("/api/runs/{path}"), false).1).unwrap()
+    };
+    let run = ask(building);
+    assert_eq!(run["state"], "building");
+    let cancel = format!("'/client tools/pumpkin' cancel --controller alice {building}");
+    assert_eq!(run["cancel"]["command"], cancel);
+    let run = ask(bobs);
+    assert_eq!(
+        (&run["member"], &run["cancel"]),
+        (&json!("bob"), &Value::Null)
+    );
+    let since = format!("{building}/since?log=0");
+    assert_eq!(ask(&since)["run"]["state"], "building");
+    fs::remove_dir(scratch.0.join(format!("run/pumpkin/{building}"))).unwrap();
+    assert_eq!(ask(&since), json!({ "end": 0, "live": false }));
+    let run = ask(building);
+    assert_eq!(
+        (&run["live"], &run["cancel"]),
+        (&json!(false), &Value::Null)
+    );
+    let why = format!("'/client tools/pumpkin' wait --controller alice {building}");
+    let reason = run["failure"]["reason"].as_str().unwrap();
+    assert!(reason.ends_with(&why), "{run}");
+}
+
+#[test]
+fn names_no_path_of_a_controller() {
+    let scratch = Scratch::new();
+    write_record(&scratch, SERVED_ENDED, true, Some(super::unsubmitted()));
+    fs::rename(scratch.0.join("runs"), scratch.0.join(".pumpkin/runs")).unwrap();
+    let (_, run) = Piped::start(&scratch).ask(&format!("/api/runs/{SERVED_ENDED}"), false);
+    let run: Value = serde_json::from_slice(&run).unwrap();
+    let wait = format!("'/client tools/pumpkin' wait --controller alice {SERVED_ENDED}");
+    let verdict = run["verdict"].as_str().unwrap();
+    assert!(verdict.ends_with(&wait), "{verdict}");
+    assert!(
+        !run.to_string().contains(scratch.0.to_str().unwrap()),
+        "{run}"
+    );
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "most of it is the log that grows, and the polls that follow it"
@@ -1076,6 +1129,10 @@ fn cancels_a_run() {
         &cancel,
         &[("Origin", &page), ("X-Pumpkin-Token", "")],
     );
+    let in_query = format!("{cancel}?t={}", served.token);
+    let tokenless = [("Origin", page.as_str()), ("X-Pumpkin-Token", "")];
+    let (status, _) = served.ask("POST", &in_query, &tokenless);
+    assert_eq!(status, "HTTP/1.1 401 Unauthorized");
     ask("GET", &cancel, &[]);
     ask("POST", "/api/runs", &[("Origin", &page)]);
     ask("POST", "/api/controller/start", &[("Origin", &page)]);
@@ -1166,6 +1223,49 @@ fn cancels_a_run() {
 
             the workspace's tmp/ then holds: []"#]],
     );
+}
+
+#[test]
+fn offers_a_cancel_only_where_it_does_something() {
+    let scratch = Scratch::new();
+    let [live, lost, left, copy] = [1, 2, 3, 4].map(|n| format!("20261110-160000-0000002{n}"));
+    write_record(&scratch, &live, true, None);
+    write_record(&scratch, &lost, true, None);
+    let _driver = lock_driver(&scratch.0.join(format!("runs/{live}")));
+    let failed = json!({ "state": "failed", "reason": "r" });
+    let (log, places) = (cut(&whole_log(), 130), lease_places(Prices::Nothing));
+    write_run(
+        &scratch,
+        &left,
+        asked(&left, 1),
+        &log,
+        Some(failed),
+        &places,
+    );
+    let sandbox = json!({ "provider": "local", "id": "sb-1", "delete": { "state": "failed" } });
+    scratch.write(&format!("runs/{left}/agents/solver/sandbox.json"), &sandbox);
+    write_record(&scratch, &copy, true, None);
+    let of_a_controller =
+        json!({ "record_version": "pumpkin.record/v1", "args": [], "operator_args": [] });
+    scratch.write(&format!("runs/{copy}/record.json"), &of_a_controller);
+    let served = Served::start(&scratch);
+    let run = |id: &str| served.get(&format!("/api/runs/{id}"));
+    let offered = |id: &str| run(id)["cancel"]["name"].clone();
+    assert_eq!(offered(&live), "Cancel run");
+    assert_eq!(offered(&lost), "Clean up");
+    assert_eq!(offered(&copy), Value::Null);
+    assert_eq!(offered(&left), "Clean up");
+    let deleted = || run(&left)["lanes"][0]["sandbox"]["deleted"].clone();
+    assert_eq!(deleted(), false);
+    let receipt = json!({ "provider": "local", "id": "sb-1", "reaped": "removed" });
+    scratch.write(&format!("runs/{left}/reaps.jsonl"), &receipt);
+    assert_eq!((deleted(), offered(&left)), (json!(true), Value::Null));
+    let origin = format!("http://127.0.0.1:{}", served.port);
+    let path = format!("/api/runs/{lost}/cancel");
+    let (status, _) = served.ask("POST", &path, &[("Origin", &origin)]);
+    assert_eq!(status, "HTTP/1.1 202 Accepted");
+    poll(|| (offered(&lost) == Value::Null).then_some(()));
+    assert_eq!(run(&lost)["state"], "failed");
 }
 
 #[test]

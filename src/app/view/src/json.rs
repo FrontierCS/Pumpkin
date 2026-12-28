@@ -13,9 +13,10 @@ use schema::ir::{CompanionName, Container};
 use serde_json::{Value, json};
 use voice::next;
 
+use super::cancel::Offer;
 use super::failure::{self, Failures};
 use super::talk::Talk;
-use super::{Held, when};
+use super::{Held, Place, when};
 
 /// How many marks at most a lane's answers and failures are drawn as across the run's time: a
 /// lane's track on a page is about a thousand pixels wide, and a run makes thousands of requests.
@@ -115,7 +116,7 @@ struct Status {
     stage: Option<Value>,
 }
 
-fn status(held: &Held, row: &Row) -> Status {
+fn status(held: &Held, row: &Row, at: &next::At, place: &Place) -> Status {
     let id = &row.id;
     let publishing = held.ending.is_none() && held.readout.progress.is_none();
     let phase = row
@@ -124,7 +125,17 @@ fn status(held: &Held, row: &Row) -> Status {
         .filter(|_| held.ending.is_none())
         .map(|phase| (phase, progress::time(phase), progress::bound(phase)));
     let verdict = match (&held.ending, &phase) {
-        (Some(ending), _) => format!("Run {id} {}", progress::ending::how_ended(ending)),
+        (Some(Ending::NoResult { why, logs }), _) => {
+            let logs = match place {
+                Place::Here => logs.clone(),
+                Place::There { .. } => {
+                    let wait = next::of_run("wait", at, id);
+                    format!("to copy its record here: {wait}")
+                }
+            };
+            format!("Run {id} {}; {logs}", cut_text(why.clone()))
+        }
+        (Some(ending), _) => cut_text(format!("Run {id} {}", progress::ending::how_ended(ending))),
         (None, Some((phase, time, bound))) if !publishing => {
             let (first, others) = phase.name.split_at(1);
             let first = first.to_uppercase();
@@ -148,10 +159,7 @@ fn status(held: &Held, row: &Row) -> Status {
     }
 }
 
-/// The reply for one run: its state and verdict, times, lanes, talk, model use, cost and log end.
-///
-/// `again` adds the command that starts the run over.
-pub fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
+pub fn run_json(held: &Held, at: &next::At, place: &Place) -> Value {
     let record = &held.record;
     let id = record.id();
     let readout = &held.readout;
@@ -165,7 +173,7 @@ pub fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
         None,
     );
     let row = Row::of(id, &listed, now, at);
-    let status = status(held, &row);
+    let status = status(held, &row, at, place);
     let times = progress.as_ref().map(|progress| {
         let live_at = (held.ending.is_none()).then(|| now.since(progress.started));
         json!({
@@ -210,11 +218,52 @@ pub fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
         "unread": unread,
         "end": held.fold.taken(),
         "log_epoch": held.log_epoch,
+        "member": place.member(),
+        "cancel": (place.cancels(Some(record)))
+            .then(|| Offer::of(record, held.ending.is_none()))
+            .flatten()
+            .map(|offer| offer.json(id, at)),
     });
-    if again && let Some(args) = ending::rerun_args(record, at) {
+    // On a controller, the command names files on the machine of the member who sent the run.
+    if matches!(place, Place::Here)
+        && let Some(args) = ending::rerun_args(record, at)
+    {
         run["again"] = json!({ "command": next::run_again(args) });
     }
     run
+}
+
+pub fn job_json(job: &Row, at: &next::At, place: &Place) -> Value {
+    let id = &job.id;
+    let why = job.note.as_deref().unwrap_or_default();
+    let time = job.phase.as_ref().map(progress::time);
+    let verdict = match &time {
+        Some(time) => format!("Run {id} is building, for {time} so far"),
+        None => format!("Run {id} never started: {why}"),
+    };
+    let never = || {
+        failure::of_run(
+            "never started",
+            json!({ "kind": "run" }),
+            Some(why.into()),
+            None,
+        )
+    };
+    let cancels = job.live() && place.cancels(None);
+    json!({
+        "id": id,
+        "live": job.live(),
+        "state": job.state.name(),
+        "has_result": false,
+        "verdict": verdict,
+        "stage": time.map(|time| json!({ "name": job.state.name(), "time": time, "bound": "" })),
+        "failure": (!job.live()).then(never),
+        "failures": [],
+        "end": 0,
+        "log_epoch": 0,
+        "member": place.member(),
+        "cancel": cancels.then(|| Offer::Stop.json(id, at)),
+    })
 }
 
 /// What the run's driver used, in the words of the summary's `driver:` line. `shown` is the

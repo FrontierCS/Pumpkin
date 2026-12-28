@@ -43,6 +43,7 @@ pub use artifacts::{CommandLog, Part, SandboxFiles};
 pub use ending::Ending;
 pub use payload::reference;
 pub use reap::Reaped;
+pub use removal::left_nothing;
 pub use writer::{Writer, writer};
 use writer::{read_record_json, writer_of};
 

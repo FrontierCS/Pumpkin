@@ -18,6 +18,7 @@ use super::model_use::{Answered, ModelUse};
 use super::roles::Roles;
 use super::{Direction, Progress};
 use crate::record::read_error::{ReadError, form, read_optional};
+use crate::record::reap::{confirmed, receipts};
 use crate::sandbox::SandboxName;
 
 impl CallSpan {
@@ -122,8 +123,6 @@ pub struct Sandbox {
     /// sandbox was deleted, a call with no sandbox of its own ended, or a lease ended. The deletion
     /// also ends a sandbox when its run stops early.
     pub gone: Option<Duration>,
-    /// Whether its `sandbox.json` records the provider's delete as done; `None` if it has no
-    /// `sandbox.json`, so was never created.
     pub deleted: Option<bool>,
 }
 
@@ -355,7 +354,13 @@ pub fn readout(
             unread,
         });
     };
-    reading.place_roles(dir, roles)?;
+    let receipts = receipts(dir)?;
+    // Each sandbox's `sandbox.json` is rewritten as the run deletes it, so it is read now.
+    let deleted = |at: String| -> Result<Option<bool>, ReadError> {
+        let sandbox = json_file(&dir.join(at).join("sandbox.json"))?;
+        Ok((!sandbox.is_null()).then(|| confirmed(&receipts, &sandbox)))
+    };
+    reading.place_roles(roles, deleted)?;
     let Reading {
         started: _,
         last,
@@ -386,14 +391,12 @@ pub fn readout(
         prices: roles.prices.clone(),
         token_prices: roles.token_prices.clone(),
     };
-    // Each sandbox's `sandbox.json` is rewritten as the run deletes it, so it is read now.
     for lease in &mut progress.leases {
-        lease.sandbox.deleted = deleted(&dir.join(format!("leases/{}", lease.lease)))?;
+        lease.sandbox.deleted = deleted(format!("leases/{}", lease.lease))?;
     }
     for call in &mut progress.calls {
         if call.shared.is_none() {
-            let job = dir.join(format!("jobs/{}", call.job));
-            call.sandbox.deleted = deleted(&job)?;
+            call.sandbox.deleted = deleted(format!("jobs/{}", call.job))?;
         }
         // A call with no sandbox of its own, none created or a shared one, holds none once it ends.
         if call.sandbox.deleted.is_none() {
@@ -407,14 +410,7 @@ pub fn readout(
     })
 }
 
-fn set_place(
-    sandbox: &mut Sandbox,
-    roles: &Roles,
-    role: &str,
-    dir: &Path,
-) -> Result<(), ReadError> {
-    let deleted = deleted(dir)?;
-    // What the log told of the sandbox stays, and its role gives the rest.
+fn set_place(sandbox: &mut Sandbox, roles: &Roles, role: &str, deleted: Option<bool>) {
     let Sandbox {
         place: _,
         startup: _,
@@ -435,7 +431,6 @@ fn set_place(
         deleted,
         ..roles.sandbox(Some(role), Duration::ZERO)
     };
-    Ok(())
 }
 
 /// The JSON in `path`, or `null` if there is no such file.
@@ -460,11 +455,6 @@ pub fn places(provided: &Value) -> BTreeMap<String, Place> {
     places.collect()
 }
 
-fn deleted(dir: &Path) -> Result<Option<bool>, ReadError> {
-    let sandbox = json_file(&dir.join("sandbox.json"))?;
-    Ok((!sandbox.is_null()).then(|| sandbox["delete"]["state"] == "deleted"))
-}
-
 #[derive(Clone, Default)]
 pub struct Reading {
     started: Option<(UnixTime, Duration)>,
@@ -481,12 +471,16 @@ pub struct Reading {
 }
 
 impl Reading {
-    fn place_roles(&mut self, dir: &Path, roles: &Roles) -> Result<(), ReadError> {
+    fn place_roles(
+        &mut self,
+        roles: &Roles,
+        deleted: impl Fn(String) -> Result<Option<bool>, ReadError>,
+    ) -> Result<(), ReadError> {
         for (caller, role) in &roles.agents {
             let agent = self.agents.entry(*caller).or_default();
-            let path = dir.join("agents").join(&role.name);
+            let deleted = deleted(format!("agents/{}", role.name))?;
             agent.role.clone_from(&role.name);
-            set_place(&mut agent.sandbox, roles, &role.name, &path)?;
+            set_place(&mut agent.sandbox, roles, &role.name, deleted);
             agent.model = agent
                 .model
                 .take()
@@ -495,12 +489,8 @@ impl Reading {
         for (name, &id) in &roles.shared {
             let service = self.shared.entry(id).or_default();
             service.role.clone_from(name);
-            set_place(
-                &mut service.sandbox,
-                roles,
-                name,
-                &dir.join("shared").join(name),
-            )?;
+            let deleted = deleted(format!("shared/{name}"))?;
+            set_place(&mut service.sandbox, roles, name, deleted);
         }
         Ok(())
     }

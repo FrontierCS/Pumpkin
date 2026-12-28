@@ -51,7 +51,7 @@ fn requests(
     member: &Member,
     marks: &mut Marks,
 ) -> Result<Exit, String> {
-    let mut view = Answering::new(home);
+    let mut view = Answering::new(home, member);
     while arrives(input)? {
         let ask = match request_head(input) {
             Ok(Some(ask)) => ask,

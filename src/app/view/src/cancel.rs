@@ -5,7 +5,8 @@ use std::process::{Child, ExitStatus, Stdio};
 
 use process::Environment;
 use provider::RunTag;
-use serde_json::json;
+use runtime::Record;
+use serde_json::{Value, json};
 use stdx::Context as _;
 use tempfile::TempDir;
 use voice::next;
@@ -14,6 +15,40 @@ use workspace::Workspace;
 use super::http::{Response, Status};
 
 const SAID_MAX_BYTES: u64 = 64 * 1024;
+
+pub enum Offer {
+    Stop,
+    CleanUp,
+}
+
+impl Offer {
+    pub fn of(record: &Record, live: bool) -> Option<Self> {
+        if live {
+            return Some(Self::Stop);
+        }
+        (!runtime::left_nothing(record.dir())).then_some(Self::CleanUp)
+    }
+
+    pub fn json(&self, id: &str, at: &next::At) -> Value {
+        let (name, asks) = match self {
+            Self::Stop => (
+                "Cancel run",
+                format!(
+                    "Cancel run {id}? It stops the run, waits until it has ended, and removes \
+                     what it left. This can't be undone."
+                ),
+            ),
+            Self::CleanUp => (
+                "Clean up",
+                format!(
+                    "Clean up after run {id}? It removes the sandboxes that the run left, and \
+                     records a lost run as failed."
+                ),
+            ),
+        };
+        json!({ "name": name, "asks": asks, "command": next::of_run("cancel", at, id) })
+    }
+}
 
 #[derive(Default)]
 pub struct Cancels {

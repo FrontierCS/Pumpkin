@@ -214,23 +214,25 @@ fn request(byte: u64, record: &Value, talk: &Talk) -> Option<Failure> {
     })
 }
 
-/// The failure that a run that ended as `ending` at `end` ended with: its final call's, if it
-/// finished without a result and `stated` holds that call's failure, else the run's own, whose
-/// subject is the run; `null` for a run with a result, and for one whose record states no ending.
-pub fn ended_json(ending: &Ending, end: Option<f64>, stated: &Failures) -> Value {
-    let run = |subject: Value, reason: Option<String>| Failure {
+pub fn of_run(state: &str, subject: Value, reason: Option<String>, at: Option<f64>) -> Value {
+    let failure = Failure {
         subject,
         reason,
         evidence: Vec::new(),
         lane: None,
-        at: end,
+        at,
         record: None,
         role: None,
         between: None,
     };
+    failure.json(state)
+}
+
+pub fn ended_json(ending: &Ending, end: Option<f64>, stated: &Failures) -> Value {
+    let run = json!({ "kind": "run" });
     match ending {
         Ending::Returned { .. } | Ending::Lost => Value::Null,
-        Ending::NoResult(why) => {
+        Ending::NoResult { why, logs: _ } => {
             let state = "finished without a result";
             let last = stated.final_job.and_then(|job| {
                 let mut failed = stated.ended.iter().rev();
@@ -238,14 +240,15 @@ pub fn ended_json(ending: &Ending, end: Option<f64>, stated: &Failures) -> Value
             });
             match last {
                 Some(last) => last.json(state),
-                None => run(json!({ "kind": "run" }), Some(why.clone())).json(state),
+                None => of_run(state, run, Some(why.clone()), end),
             }
         }
         Ending::Stopped(Stopped::Failed(reason)) => {
-            run(json!({ "kind": "run" }), Some(reason.clone())).json("failed")
+            of_run("failed", run, Some(reason.clone()), end)
         }
         Ending::Stopped(Stopped::Interrupted(signal)) => {
-            run(json!({ "kind": "run", "signal": signal }), None).json("interrupted")
+            let run = json!({ "kind": "run", "signal": signal });
+            of_run("interrupted", run, None, end)
         }
     }
 }

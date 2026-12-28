@@ -41,9 +41,7 @@ pub struct Row {
     /// The values that a finished run's final call returned, in their order. A run that finished
     /// without a result has none.
     pub result: Option<Vec<Returned>>,
-    /// What a row says in place of a phase or a result. It says why a job's run never started, or
-    /// which build made a record that this one can't read.
-    note: Option<String>,
+    pub note: Option<String>,
     /// What of the run's log this `pumpkin` can't read, as `progress::unread` says it, if any.
     pub unread: Option<String>,
 }
@@ -179,7 +177,7 @@ impl Row {
                 row.result = Some(values.collect());
                 State::Finished
             }
-            Ending::NoResult(_) => State::Finished,
+            Ending::NoResult { .. } => State::Finished,
             Ending::Stopped(Stopped::Failed(_)) => State::Failed,
             Ending::Stopped(Stopped::Interrupted(_)) => State::Interrupted,
             Ending::Lost => State::Lost,

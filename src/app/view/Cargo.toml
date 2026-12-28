@@ -9,6 +9,7 @@ doctest = false
 
 [dependencies]
 jobs.workspace = true
+members.workspace = true
 miniz_oxide.workspace = true
 process.workspace = true
 progress.workspace = true

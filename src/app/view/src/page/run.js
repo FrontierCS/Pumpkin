@@ -30,6 +30,8 @@ import { drawLanes, inspectLane } from "./lanes.js";
  * @property {Failure | null} failure how a run that ended without a result ended; null for a run with a result, one that is live, and one that is lost
  * @property {Failure[]} failures each failure the log states, of a call, an agent, a lease, a shared sandbox or a model request
  * @property {{ command: string, error?: undefined } | { error: string, command?: undefined } | undefined} again
+ * @property {{ name: string, asks: string, command: string } | null} cancel
+ * @property {string | null} member
  * @property {string | null} other_build
  * @property {Times | null} times
  * @property {Lane[] | null} lanes
@@ -247,7 +249,6 @@ export async function runView(id) {
     redraw();
   };
 
-  // Draws what the address's filters keep of the records read, and what the selection lights.
   const redraw = () => {
     const data = state.data;
     if (!data) return;
@@ -421,7 +422,12 @@ export async function runView(id) {
         cancel.said = reply.said;
         if (reply.ended) {
           [cancel.phase, cancel.exit] = ["done", reply.exit];
-          return drawCancel();
+          drawCancel();
+          // A run that had ended isn't followed, and the cancel may have recorded how it ended.
+          const run = await get(base).catch(() => state.data);
+          if (!current()) return;
+          state.data = run;
+          return drawRun(), redraw();
         }
       } catch (error) {
         [cancel.phase, cancel.error] = ["refused", error instanceof Error ? error.message : String(error)];
@@ -451,30 +457,19 @@ export async function runView(id) {
     drawCancel();
   };
   const drawCancel = () => {
-    const live = !!state.data && state.data.live;
+    const offer = state.data && state.data.cancel;
     const said = cancel.said ? h("pre", {}, cancel.said) : null;
     const to = (/** @type {typeof cancel.phase} */ phase) => () => ((cancel.phase = phase), drawCancel());
-    const ask = h("button", { class: "danger", title: "Stop this run: asks you to confirm first", onclick: to("confirm") }, "Cancel run");
-    if (cancel.phase === "idle") return fill(cancelBox, live ? ask : null);
-    if (cancel.phase === "confirm") {
-      return fill(
-        cancelBox,
-        h(
-          "div",
-          { class: "sure" },
-          h("p", {}, "Cancel run ", h("code", {}, id), "? It stops the run, waits until it has ended, removes what it left, and writes its outcome.json. This ends a real run and can't be undone."),
-          h("button", { class: "danger", title: "Send the cancel now", onclick: startCancel }, "Yes, cancel"),
-          h("button", { title: "Leave the run as it is", onclick: to("idle") }, "Keep it running"),
-        ),
-      );
-    }
-    if (cancel.phase === "going") return fill(cancelBox, h("div", { class: "sure" }, h("p", {}, "Cancelling run ", h("code", {}, id), "…"), cancel.error ? h("p", { class: "error" }, cancel.error) : null, said));
+    const ask = offer && h("button", { class: "danger", title: "Asks you to confirm first", onclick: to("confirm") }, offer.name);
+    const ok = h("button", { title: "Close this", onclick: to("idle") }, "OK");
+    const box = (/** @type {import("./h.js").Child[]} */ ...shown) => fill(cancelBox, h("div", { class: "sure" }, shown));
+    if (cancel.phase === "going") return box(h("p", {}, "Running ", h("code", {}, "pumpkin cancel"), "…"), cancel.error ? h("p", { class: "error" }, cancel.error) : null, said);
     const how = cancel.exit === 0 ? "The run has ended and what it left is removed." : cancel.exit === 3 ? "The run has ended, but its provider was not reached." : "The cancel exited with status " + cancel.exit + ".";
-    if (cancel.phase === "done") return fill(cancelBox, h("div", { class: "sure" }, h("p", {}, how), said, h("button", { title: "Close this", onclick: to("idle") }, "OK")));
-    return fill(
-      cancelBox,
-      h("div", { class: "sure" }, h("p", { class: "error" }, cancel.error), live ? h("button", { class: "danger", title: "Ask to cancel again", onclick: to("confirm") }, "Cancel run") : null, h("button", { title: "Close this", onclick: to("idle") }, "OK")),
-    );
+    if (cancel.phase === "done") return box(h("p", {}, how), said, ok);
+    if (cancel.phase === "refused") return box(h("p", { class: "error" }, cancel.error), ask, ok);
+    // A run that ended while the page asked may leave nothing to ask about.
+    if (cancel.phase === "idle" || !offer) return fill(cancelBox, ask);
+    box(h("p", {}, offer.asks), h("button", { class: "danger", title: "Send it now", onclick: startCancel }, "Yes"), h("button", { title: "Leave the run as it is", onclick: to("idle") }, "No"));
   };
 
   const take = (/** @type {LogRecord[]} */ records, /** @type {number} */ next) => {
@@ -660,6 +655,7 @@ function drawFacts(facts, data) {
       ],
       stage ? stage.bound : "",
     ),
+    data.member ? fact("Member", data.member, []) : null,
     times ? fact("Started", utc(times.started_unix, 0).slice(5, 16), [["Started", utc(times.started_unix, 0).slice(0, 19) + " UTC"]], "UTC") : null,
     model
       ? fact(
