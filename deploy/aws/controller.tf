@@ -1,6 +1,3 @@
-# The team's controller: it builds the images and runs the drivers. It stops itself when idle, so
-# between runs it costs only its volumes.
-
 resource "aws_iam_role" "controller" {
   name               = "${local.prefix}-controller"
   description        = "Pumpkin's controller: run sandboxes in the envelope, and push their images"
@@ -142,19 +139,15 @@ locals {
 }
 
 resource "aws_instance" "controller" {
-  ami                    = data.aws_ssm_parameter.ubuntu.insecure_value
-  instance_type          = var.controller_instance_type
-  subnet_id              = var.subnet_id
-  vpc_security_group_ids = [aws_security_group.controller.id]
-  iam_instance_profile   = aws_iam_instance_profile.controller.name
-  # Its way out to SSM, ECR and Modal, and the address Modal's tunnels admit.
-  associate_public_ip_address = true
-  # A member's command starts it again after it stops itself.
+  ami                  = data.aws_ssm_parameter.ubuntu.insecure_value
+  instance_type        = var.controller_instance_type
+  iam_instance_profile = aws_iam_instance_profile.controller.name
+  primary_network_interface { network_interface_id = aws_network_interface.controller.id }
   instance_initiated_shutdown_behavior = "stop"
   user_data                            = local.controller_user_data
 
-  # The first boot's install reads the settings and the members' keys.
-  depends_on = [aws_iam_role_policy.controller]
+  # The first boot goes out by the address, and its install reads the settings and the members' keys.
+  depends_on = [aws_eip.controller, aws_iam_role_policy.controller]
 
   # One hop, so no build's container reaches the role.
   metadata_options {
@@ -170,13 +163,11 @@ resource "aws_instance" "controller" {
     encrypted   = true
   }
 
-  # `pumpkin` finds the controller by this tag.
-  tags = { Name = "${local.prefix}-controller", "pumpkin:controller" = var.name }
+  tags = { Name = "${local.prefix}-controller" }
 
   # User data runs only at first boot; routine release updates sync in place from settings.
   lifecycle {
-    # A stopped instance reads as having no public address, which would otherwise replace it.
-    ignore_changes = [ami, user_data, associate_public_ip_address]
+    ignore_changes = [ami, user_data]
     # EC2 takes 16 KiB of user data before base64 (at most 21,844 base64 characters), and refuses
     # the launch only after the old instance is gone.
     precondition {
@@ -184,6 +175,19 @@ resource "aws_instance" "controller" {
       error_message = "The controller's user data passes EC2's 16 KiB: shorten deploy/aws/controller.yaml or deploy/controller/."
     }
   }
+}
+
+# The controller's addresses outlive its instance, as each member's configuration names one.
+resource "aws_network_interface" "controller" {
+  subnet_id       = var.subnet_id
+  security_groups = [aws_security_group.controller.id]
+  tags            = { Name = "${local.prefix}-controller" }
+}
+
+resource "aws_eip" "controller" {
+  domain            = "vpc"
+  network_interface = aws_network_interface.controller.id
+  tags              = { Name = "${local.prefix}-controller" }
 }
 
 data "aws_subnet" "controller" {
@@ -221,19 +225,20 @@ resource "aws_ebs_volume" "engine" {
   }
 }
 
-# Stopping first lets shutdown unmount the volumes cleanly.
+# The volumes leave their machine as it is terminated. If it were stopped to detach them first, a
+# member's command could start it again meanwhile.
 resource "aws_volume_attachment" "controller" {
-  device_name                    = "/dev/sdf"
-  volume_id                      = aws_ebs_volume.controller.id
-  instance_id                    = aws_instance.controller.id
-  stop_instance_before_detaching = true
+  device_name  = "/dev/sdf"
+  volume_id    = aws_ebs_volume.controller.id
+  instance_id  = aws_instance.controller.id
+  skip_destroy = true
 }
 
 resource "aws_volume_attachment" "engine" {
-  device_name                    = "/dev/sdg"
-  volume_id                      = aws_ebs_volume.engine.id
-  instance_id                    = aws_instance.controller.id
-  stop_instance_before_detaching = true
+  device_name  = "/dev/sdg"
+  volume_id    = aws_ebs_volume.engine.id
+  instance_id  = aws_instance.controller.id
+  skip_destroy = true
 }
 
 # Pinned beside what install.sh pins.

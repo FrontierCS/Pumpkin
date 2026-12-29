@@ -82,13 +82,13 @@ fn key_with_options_refused() {
         ],
         &expect![[r#"
             "bob command=\"sh\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            refused: line 1: member `bob`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `bob`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "bob restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            refused: line 1: member `bob`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `bob`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "bob no-pty,command=\"sh\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bob@laptop"
-            refused: line 1: member `bob`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `bob`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
         "#]],
     );
 }
@@ -112,37 +112,37 @@ fn key_not_ed25519_refused() {
         ],
         &expect![[r#"
             "alice"
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "alice ssh-ed25519"
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa alice@laptop"
-            refused: line 1: member `ssh-ed25519`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `ssh-ed25519`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r"
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "alice  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "alice ssh-rsa AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "alice ssh-ed25519 AAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "alice ssh-ed25519 AAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa="
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa laptop\tkey"
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
 
             "alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa café"
-            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+            refused: line 1: member `alice`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
         "#]],
     );
 }

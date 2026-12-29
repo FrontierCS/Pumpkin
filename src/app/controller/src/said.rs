@@ -19,10 +19,8 @@ const SAID_TAIL_BYTES: usize = 4096;
 // https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/cmd/go/internal/test/test.go#L848
 const SAID_WAIT: Duration = Duration::from_secs(5);
 
-/// Whether `status` is the 255 that `ssh` exits with for an error of its own.
-pub fn ssh_failed(status: ExitStatus) -> bool {
-    status.code() == Some(255)
-}
+/// The status that `ssh` exits with for an error of its own.
+pub const SSH_FAILED: i32 = 255;
 
 /// The end of what a link's `ssh` wrote to its standard error, which the command there writes to
 /// as well.
@@ -32,9 +30,9 @@ pub struct Said {
     pub tail: Vec<u8>,
     /// Whether it wrote more before `tail`.
     pub cut: bool,
-    /// Whether the `ssh` ended with an error of its own, which its last line then says, rather
-    /// than with the command's status.
-    pub ssh_failed: bool,
+    /// The status that the `ssh` ended with, if it ended by itself: the command's, or 255 for an
+    /// error of its own, which its last line then says.
+    pub status: Option<i32>,
 }
 
 impl Said {
@@ -45,7 +43,7 @@ impl Said {
         Self {
             tail: stderr,
             cut,
-            ssh_failed: ssh_failed(status),
+            status: status.code(),
         }
     }
 }

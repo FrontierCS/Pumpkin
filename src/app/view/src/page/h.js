@@ -335,7 +335,7 @@ export function follow(read) {
         wait = againMs;
         againMs = Math.min(2 * againMs, AGAIN_MOST_MS);
         const stopped = error instanceof Refused ? error.start : null;
-        const button = stopped ? h("button", { title: "Start the controller's instance" }, "Start it") : null;
+        const button = stopped ? h("button", { title: "Start the controller's machine" }, "Start it") : null;
         if (stopped && button) button.addEventListener("click", () => start(stopped, button));
         notice.classList.add("error");
         fill(notice, said + " It tries again in " + wait / 1000 + " s. " + sentence(error instanceof Error ? error.message : String(error)), button ? [" ", button] : null);

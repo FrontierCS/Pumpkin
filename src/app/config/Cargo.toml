@@ -10,7 +10,6 @@ doctest = false
 [features]
 schemars = [
     "dep:schemars",
-    "aws/schemars",
     "carrier/schemars",
     "ec2/schemars",
     "engine/schemars",
@@ -21,7 +20,6 @@ schemars = [
 ]
 
 [dependencies]
-aws.workspace = true
 carrier.workspace = true
 containerd.workspace = true
 ec2.workspace = true

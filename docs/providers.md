@@ -87,7 +87,7 @@ A controller runs `pumpkin controller` and admits only the SSH keys on its membe
 
 The two kinds of controller differ in settings and reach:
 
-- An [EC2 controller](../deploy/aws/README.md) reads its jobs' settings from an SSM parameter. Clients find and start it through EC2, and reach it from its VPC or from address blocks the deployment admits. It stops itself when idle.
+- An [EC2 controller](../deploy/aws/README.md) reads its jobs' settings from an SSM parameter. It stops itself when idle. Clients reach it from its VPC or from address blocks the deployment admits.
 - A [containerd controller](../deploy/containerd/README.md) reads the administrator's settings file and runs jobs on its own containerd and BuildKit daemons. Clients reach it at its configured address, and it stays up when idle.
 
 Members are not isolated from one another. Every member's job runs as the controller's one Unix user, `pumpkin`, whose container engine access is root-equivalent. The members list prevents accidents, not a hostile member.
@@ -96,12 +96,12 @@ Members are not isolated from one another. Every member's job runs as the contro
 
 You can [submit a bundled example](running.md#running-an-example-on-a-controller) or run a task from any [task root](glossary.md#task-root). The client sends `PUMPKIN.star`, the entry file, the files it loads and each declared image's [build inputs](language.md#build-inputs). The controller stores the arguments for repeating the run, including the absolute entry path and any explicit configuration path on your machine. Other members can read those paths.
 
-The client runs `ssh`, `ssh-keygen` and, for an `aws` controller, `aws` from `PATH`. It also uploads its Pumpkin installation if the controller lacks that build. Its first command makes its key, which the controller admits once the administrator lists it under the member's name in the members' list. Until then, each command is refused with the line to send the administrator. The controller builds the images and runs the driver in a separate systemd unit for each job, with the deployment's settings.
+The client runs `ssh` from `PATH`, with your configuration and keys. If the controller doesn't answer, every command but `ls` and `show` runs its [`start`](configuration.md#keys), and those two read only the runs copied to this machine. The client also uploads its Pumpkin installation if the controller lacks that build. The controller admits a key once the administrator lists it under the member's name in the members' list. The controller builds the images and runs the driver in a separate systemd unit for each job, with the deployment's settings.
 
 With each job, the client sends these credentials and settings, and nothing else of its configuration:
 
 - its `[upstreams]` tables and each upstream's key file;
-- its `[controllers.<name>.aws.modal]` table, if it has one, and with it the section of Modal's configuration file, `~/.modal.toml`, of the profile that the table names.
+- its `[controllers.<name>.modal]` table, if it has one, and with it the section of Modal's configuration file, `~/.modal.toml`, of the profile that the table names.
 
 The controller writes them to a directory of the job that is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`. `cancel` and `reap` send the same section of the Modal file, which the controller keeps in memory for that request only.
 

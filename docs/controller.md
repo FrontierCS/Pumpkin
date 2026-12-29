@@ -13,15 +13,13 @@ Run `pumpkin-admin install <target> --settings <source>` as root on the controll
 | `ec2`        | ARN of the settings parameter in AWS Systems Manager | ARN of the members parameter      |
 | `containerd` | Absolute path to the settings file                   | Absolute path to the members file |
 
-Each nonblank line of the members' list holds `<member> <key>`. The key is the line from that member's `~/.config/pumpkin/ssh/key.pub`. To check individual `<member>.pub` files before assembling the list, run `pumpkin-admin check-members <dir>`.
+Each nonblank line of the members' list holds `<member> <key>`. The key is the ed25519 public key that `ssh` uses on that member's machine, such as `~/.ssh/id_ed25519.pub`. To check individual `<member>.pub` files before assembling the list, run `pumpkin-admin check-members <dir>`.
 
 The installer copies the members' keys first. If a line is invalid or a key appears twice, it rejects the whole list and leaves the installation unchanged. It then sets up the `pumpkin` user, `pumpkin-admin`, `/etc/pumpkin/controller.toml`, systemd units and SSH access for members. Repeating the installation prints only what changed.
 
 ## Checking a deployment
 
 From the directory containing a member's launcher, run `./pumpkin ls --controller <name>` with the name from the [client configuration](configuration.md#examples). This checks whether the member can reach the controller and list jobs. On AWS, [check more](../deploy/aws/README.md#checking-a-deployment).
-
-On AWS, `ls` can start a stopped controller.
 
 ## The controller's own commands
 

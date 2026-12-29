@@ -46,7 +46,7 @@ fn check_members() {
         exit status: Some(0)
         $ pumpkin-admin check-members members
         exit status: Some(1)
-        pumpkin: members/bob.pub, line 1: member `bob`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds
+        pumpkin: members/bob.pub, line 1: member `bob`'s key is not an ed25519 public key: expected `ssh-ed25519 <68 characters of base64>` and an optional comment of printable ASCII, as `ssh-keygen -t ed25519` makes
         $ pumpkin-admin check-members members
         exit status: Some(0)"#]].assert_eq(&lines.join("\n"));
 }

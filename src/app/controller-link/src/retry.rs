@@ -10,9 +10,9 @@ pub const AGAIN: [Duration; 6] = [
     Duration::from_mins(2),
 ];
 
-pub enum Attempt<T, C> {
+pub enum Attempt<T> {
     Done(T),
-    Cut { reason: String, at: C },
+    Cut(String),
 }
 
 /// Only consecutive cuts without progress spend a request's retry budget.
@@ -33,14 +33,14 @@ impl Retries {
     }
 }
 
-pub fn run<T, C>(
-    mut request: impl FnMut(&mut (dyn FnMut() + Send)) -> Result<Attempt<T, C>, String>,
+pub fn run<T>(
+    mut request: impl FnMut(&mut (dyn FnMut() + Send)) -> Result<Attempt<T>, String>,
     mut wait: impl FnMut(&str, Duration, usize),
-) -> Result<Attempt<T, C>, String> {
+) -> Result<Attempt<T>, String> {
     let mut retries = Retries::default();
     loop {
         let result = request(&mut || retries.progress())?;
-        let Attempt::Cut { reason, .. } = &result else {
+        let Attempt::Cut(reason) = &result else {
             return Ok(result);
         };
         let Some(delay) = retries.delay() else {

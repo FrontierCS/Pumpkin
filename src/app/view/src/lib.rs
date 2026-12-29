@@ -163,7 +163,7 @@ pub trait Remote {
     fn name(&self) -> &str;
     fn at(&self) -> next::At;
     fn ask(&mut self, target: &str, deflate: bool) -> Result<Viewed, Unviewed>;
-    fn start(&mut self) -> Result<(), String>;
+    fn start(&mut self) -> Result<String, String>;
 }
 
 pub struct Viewed {
@@ -174,7 +174,7 @@ pub struct Viewed {
 }
 
 pub enum Unviewed {
-    Stopped,
+    Startable(String),
     Down(String),
     Failed(String),
 }
@@ -492,12 +492,17 @@ fn route(request: &Request, local: &mut Local) -> Response {
             Status::NotFound,
             &format!(
                 "this view serves the runs of a directory, `{runs_given}`, not a controller's: \
-                 start a controller by a command that reaches it, which starts it: pumpkin ls"
+                 start a controller by a command that reaches it, which starts it: pumpkin view"
             ),
         ),
         (Asked::Start, Source::Controller(remote)) => match remote.start() {
-            Ok(()) => {
-                let said = format!("controller `{}` is starting", remote.name());
+            Ok(found) => {
+                let name = remote.name();
+                let said = if found.is_empty() {
+                    format!("the `start` of controller `{name}` ran")
+                } else {
+                    format!("the `start` of controller `{name}` says: {found}")
+                };
                 Response::json(&json!({ "said": said })).with_status(Status::Accepted)
             }
             Err(error) => Response::refused(Status::BadGateway, &error),
@@ -520,15 +525,14 @@ fn asked_there(remote: &mut dyn Remote, target: &str, deflate: bool) -> Response
             } = viewed;
             Response::relayed(status, content_type, body, deflated)
         }
-        Err(Unviewed::Stopped) => {
-            let stopped = format!(
-                "controller `{}` is stopped: start it by `POST {START}`, as the page's \
-                 \"Start it\" does, or run a command that reaches it, which starts it: {}",
-                remote.name(),
-                next::of_runs("ls", &remote.at())
+        Err(Unviewed::Startable(down)) => {
+            let down = format!(
+                "{down}: if it is off, start it by `POST {START}`, as the page's \"Start it\" \
+                 does, or run a command that reaches it, which starts it: {}",
+                next::of_runs("view", &remote.at())
             );
-            let stopped = json!({ "error": stopped, "start": START });
-            Response::json(&stopped).with_status(Status::ServiceUnavailable)
+            let down = json!({ "error": down, "start": START });
+            Response::json(&down).with_status(Status::ServiceUnavailable)
         }
         Err(Unviewed::Down(down)) => Response::refused(Status::ServiceUnavailable, &down),
         Err(Unviewed::Failed(error)) => Response::refused(Status::BadGateway, &error),

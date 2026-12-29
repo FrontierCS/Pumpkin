@@ -34,23 +34,23 @@ The build verifies `PUMPKIN_RELEASE`'s SHA-256. The container runs `pumpkin-inst
 Members add the controller to `~/.config/pumpkin/pumpkin.toml` and run commands from a task repository pinning this or a compatible later release:
 
 ```toml
-[controllers.lab.ssh]
-address = "lab.example.org:2222"
+[controllers.lab]
+address = "ssh://pumpkin@lab.example.org:2222"
 ```
 
 ## Members
 
-1. The member runs `./pumpkin ls --controller lab` from their task repository; the refusal prints their public key, which they send to the administrator.
-2. The administrator adds `<member> <key>` to `conf/members` and shares the controller's SSH host key fingerprint:
+1. The member sends the administrator their ed25519 public key, such as `~/.ssh/id_ed25519.pub`. `ssh-keygen -t ed25519` makes one.
+2. The administrator adds `<member> <key>` to `conf/members` and shares the fingerprint of the controller's host key:
 
    ```sh
    nerdctl compose exec controller ssh-keygen -l -f /etc/ssh/keys/ssh_host_ed25519_key.pub
    ```
 
-3. After a minute, the member retries and verifies the pinned fingerprint (keeping brackets and quotes):
+3. After a minute, the member connects once, and accepts the host key if its fingerprint is that one:
 
    ```sh
-   ssh-keygen -l -F '[lab.example.org]:2222' -f ~/.config/pumpkin/ssh/known_hosts
+   ssh ssh://pumpkin@lab.example.org:2222 true
    ```
 
 Removing a line from `conf/members` revokes new connections within a minute. If a member is no longer trusted, rebuild the host (they had root-equivalent access) and have members rotate upstream keys used while they were admitted.
@@ -59,7 +59,7 @@ Removing a line from `conf/members` revokes new connections within a minute. If 
 
 1. Set `drain = {}` (or `drain = { reason = "upgrading host" }`) at the top level of `conf/settings.toml` (immediately after `envelope`). New jobs are refused while active ones finish; check progress with `./pumpkin ls --controller lab`.
 2. Once idle, check out the new tag and update `PUMPKIN_RELEASE` in `.env`. If the tag's `settings.toml` has another `envelope` major than `conf/settings.toml`, rewrite `conf/settings.toml` in its form, keeping your values. Then rebuild without cache so Ubuntu security updates are pulled in: `nerdctl compose build --no-cache && nerdctl compose up --detach`. If replacement interrupted a job, run `./pumpkin reap --controller lab` with the build that started it.
-3. After `./pumpkin ls --controller lab` reaches the new controller, remove `drain`.
+3. Members update their launcher and pin, and their `[controllers.lab]` if its form in [Set up](#set-up) changed. After `./pumpkin ls --controller lab` reaches the new controller, remove `drain`.
 
 To pick up Ubuntu security updates between releases, repeat these steps on the current tag.
 

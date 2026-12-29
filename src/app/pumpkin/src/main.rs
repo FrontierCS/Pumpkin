@@ -289,13 +289,18 @@ fn view(flags: cli::View) -> Result<Exit, String> {
 
 fn show(flags: cli::Show) -> Result<Exit, String> {
     let cli::Show { run, reach, json } = flags;
-    let (mut runs, id) = if let Some((client, prefix)) = client_of(&run, &reach)? {
-        controller::found(&client, prefix)?
-    } else {
-        let (record, runs) = found(run, reach.runs())?;
-        let at = next::At::Runs(runs.clone());
-        (view::Runs::here(runs, true, at), record.id().to_owned())
-    };
+    let controller::Found { mut runs, id, exit } =
+        if let Some((client, prefix)) = client_of(&run, &reach)? {
+            controller::found(&client, prefix)?
+        } else {
+            let (record, runs) = found(run, reach.runs())?;
+            let at = next::At::Runs(runs.clone());
+            controller::Found {
+                runs: view::Runs::here(runs, true, at),
+                id: record.id().to_owned(),
+                exit: Exit::Success,
+            }
+        };
     let reply = runs.run(&id)?;
     let shown = if json {
         Text::json(&(String::from_utf8_lossy(&reply) + "\n"))
@@ -303,7 +308,7 @@ fn show(flags: cli::Show) -> Result<Exit, String> {
         Text::escaped(&view::shown::run(&reply)?)
     };
     terminal::print(&shown).context("printing the run failed")?;
-    Ok(Exit::Success)
+    Ok(exit)
 }
 
 fn found(run: cli::RunName, runs: Option<&str>) -> Result<(Record, String), String> {

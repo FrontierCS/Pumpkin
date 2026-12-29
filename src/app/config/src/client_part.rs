@@ -40,7 +40,7 @@ pub fn credentials(
     let mut credentials = BTreeMap::new();
     for part in client.parts() {
         let kind = part.kind();
-        let instead = format!("remove `[controllers.{controller}.aws.{}]`", kind.name());
+        let instead = format!("remove `[controllers.{controller}.{}]`", kind.name());
         let read = match part {
             Part::Modal(part) => part.credentials(&instead)?,
         };

@@ -25,6 +25,7 @@ pub struct Run<'a> {
     bound: Bound,
     input: Option<&'a [u8]>,
     name: Option<&'a str>,
+    interruptible: bool,
 }
 
 impl<'a> Run<'a> {
@@ -34,6 +35,7 @@ impl<'a> Run<'a> {
             bound,
             input: None,
             name: None,
+            interruptible: false,
         }
     }
 
@@ -42,6 +44,13 @@ impl<'a> Run<'a> {
     pub fn input(self, input: &'a [u8]) -> Self {
         Self {
             input: Some(input),
+            ..self
+        }
+    }
+
+    pub fn interruptible(self) -> Self {
+        Self {
+            interruptible: true,
             ..self
         }
     }
@@ -66,7 +75,12 @@ impl<'a> Run<'a> {
 ///
 /// Panics if `how`'s bound is never reached, as one past what the clock can hold is.
 pub fn run(command: &mut Command, how: Run<'_>) -> Result<Output, Failure> {
-    let Run { bound, input, name } = how;
+    let Run {
+        bound,
+        input,
+        name,
+        interruptible,
+    } = how;
     let name = name.map_or_else(|| command::name(command), str::to_owned);
     let by = match bound {
         Bound::Within(timeout) => Deadline::after(timeout),
@@ -94,7 +108,8 @@ pub fn run(command: &mut Command, how: Run<'_>) -> Result<Output, Failure> {
         Ok(child) => child,
         Err(error) => return Err(failure::unstarted(command, name, error)),
     };
-    match watch::to_end(child, by, input.unwrap_or_default()) {
+    let given_up = || by.remaining().is_none() || interruptible && stdx::signal::caught().is_some();
+    match watch::to_end(child, given_up, input.unwrap_or_default()) {
         Ok(Some(output)) if output.status.success() => Ok(output),
         Ok(Some(output)) => Err(Failure::Exited { name, output }),
         Ok(None) => Err(Failure::Unended {

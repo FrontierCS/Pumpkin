@@ -9,7 +9,7 @@ use provider::UnixTime;
 use schema::words::counted;
 use voice::{Exit, next, say};
 
-use super::linking::Build;
+use super::linking::{Build, Linked, Unlinked, if_on};
 use super::{Name, Reached};
 
 const STALE: Duration = Duration::from_secs(10);
@@ -20,61 +20,46 @@ pub fn ls(
     all: bool,
     json: bool,
 ) -> Result<Exit, String> {
-    let mut reached = Reached::reach(client)?;
+    let reached = Reached::reach(client);
+    let name = &reached.name;
+    let build = Build::of_this("expected to send it to the controller, to list the runs there")?;
     let now = progress::now();
     let since = progress::listed_since(prefixes, all, now);
-    let Answers {
-        health,
-        mut listing,
-        mut unlisted,
-        asked,
-    } = answered(&mut reached, prefixes, all)?;
-    said_beside(&listing, &unlisted);
+    let answers = if_on(|| answered(&reached, &build, prefixes, all));
     let at = reached.at();
-    let runs = super::copies(&reached.name)?;
-    let (here, unlisted_here) = listed_in(&runs, false, prefixes, since, now, &at)?;
-    said_beside(&here, &unlisted_here);
-    for (id, entry) in here.runs {
-        listing.runs.entry(id).or_insert(entry);
-    }
-    let rows = listing.runs.values().filter_map(Entry::row);
-    let jobs = rows.filter(|row| row.live()).count();
-    say(health.map_or_else(
-        |refused| refused,
-        |health| said(&reached.name, &health, jobs),
-    ));
-    unlisted.extend(unlisted_here);
+    let runs = super::copies(name)?;
+    let (mut listing, mut unlisted) = listed_in(&runs, false, prefixes, since, now, &at)?;
+    said_beside(&listing, &unlisted);
+    let (exit, asked) = match answers {
+        Ok(Answers {
+            health,
+            listing: there,
+            unlisted: unlisted_there,
+            asked,
+        }) => {
+            said_beside(&there, &unlisted_there);
+            listing.runs.extend(there.runs);
+            unlisted.extend(unlisted_there);
+            let rows = listing.runs.values().filter_map(Entry::row);
+            let jobs = rows.filter(|row| row.live()).count();
+            say(health.map_or_else(|refused| refused, |health| said(name, &health, jobs)));
+            (Exit::Success, Some(asked))
+        }
+        Err(Unlinked::Cut(said)) => {
+            reached.left_off(&said, "see the others", &next::of_runs("view", &at));
+            (Exit::Partial, None)
+        }
+        Err(Unlinked::Failed(error)) => return Err(error),
+    };
     printed_listing(&listing, &unlisted, &at, since, json)?;
-    said_when(asked);
+    if let Some(asked) = asked {
+        said_when(asked);
+    }
     if !unlisted.is_empty() {
         let runs = counted(unlisted.len(), "run");
         return Err(format!("{runs} can't be listed, as said above"));
     }
-    Ok(Exit::Success)
-}
-
-fn answered(reached: &mut Reached, prefixes: &[String], all: bool) -> Result<Answers, String> {
-    let build = Build::of_this("expected to send it to the controller, to list the runs there")?;
-    let (health, listed, asked) =
-        reached.asked(&build, "listing the runs", |reached, linked| {
-            let health = linked.ask(reached, HealthRequest {})?;
-            let asked = progress::now();
-            let prefixes = prefixes.to_vec();
-            let controller = reached.name.clone();
-            let config = reached.config.clone();
-            let listed = linked.ask(
-                reached,
-                ListRequest {
-                    prefixes,
-                    all,
-                    controller,
-                    config,
-                    program: next::program(),
-                },
-            )?;
-            Ok((health, listed, asked))
-        })?;
-    answers(&reached.name, health, listed, asked)
+    Ok(exit)
 }
 
 struct Answers {
@@ -84,14 +69,26 @@ struct Answers {
     asked: UnixTime,
 }
 
-fn answers(
-    name: &Name,
-    health: Result<Health, String>,
-    listed: Result<Listed, String>,
-    asked: UnixTime,
-) -> Result<Answers, String> {
-    let Listed { listing, unlisted } =
-        listed.map_err(|message| format!("controller `{name}` refused: {message}"))?;
+fn answered(
+    reached: &Reached,
+    build: &Build,
+    prefixes: &[String],
+    all: bool,
+) -> Result<Answers, Unlinked> {
+    let name = &reached.name;
+    let mut linked = Linked::open(reached, build)?;
+    let health = linked.ask(reached, HealthRequest {})?;
+    let asked = progress::now();
+    let request = ListRequest {
+        prefixes: prefixes.to_vec(),
+        all,
+        controller: name.clone(),
+        config: reached.config.clone(),
+        program: next::program(),
+    };
+    let Listed { listing, unlisted } = linked
+        .ask(reached, request)?
+        .map_err(|message| format!("controller `{name}` refused: {message}"))?;
     let health = health
         .map_err(|message| format!("controller `{name}` says nothing of its health: {message}"));
     Ok(Answers {

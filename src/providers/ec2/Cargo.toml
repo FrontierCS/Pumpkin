@@ -6,6 +6,9 @@ edition.workspace = true
 [lib]
 doctest = false
 
+[features]
+schemars = ["dep:schemars", "aws/schemars"]
+
 [dependencies]
 aws.workspace = true
 base64.workspace = true

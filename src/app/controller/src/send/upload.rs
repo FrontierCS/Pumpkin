@@ -10,8 +10,8 @@ use controller_protocol::manifest;
 use stdx::{Context as _, unpoisoned};
 use voice::say;
 
+use super::super::Reached;
 use super::super::linking::{Build, Linked, Unlinked};
-use super::super::{Located, Reached};
 use super::{counting, holds};
 use crate::hashed::Hashed;
 use crate::link::Link;
@@ -62,7 +62,7 @@ pub fn send(
     linked: &mut Linked,
     reached: &Reached,
     hashed: &Hashed,
-    peer: (&Build, &Located),
+    peer: &Build,
     previous: &mut Option<u64>,
     advanced: &mut (dyn FnMut() + Send),
 ) -> Result<(), Unlinked> {
@@ -85,7 +85,7 @@ pub fn send(
         say(holds(&reached.name, &hashed.manifest, &missing, bytes));
         let mut count = counting(&reached.name, bytes);
         let width = connections(&missing);
-        if let Some((build, at)) = peer
+        if let Some(build) = peer
             && width > 1
         {
             // Git LFS queues large blobs first so a late one won't hold the whole upload open.
@@ -97,7 +97,7 @@ pub fn send(
                 linked,
                 &groups,
                 width,
-                || Linked::open(reached, build, at),
+                || Linked::open(reached, build),
                 |link, group| {
                     put(
                         link,
@@ -149,7 +149,7 @@ fn together(
     let queued = Mutex::new(queued.iter().copied());
     let stop = || *unpoisoned(queued.lock()) = [].iter().copied();
     let terminal = |error: &Unlinked| {
-        if matches!(error, Unlinked::HostKey(_) | Unlinked::Failed(_)) {
+        if matches!(error, Unlinked::Failed(_)) {
             stop();
         }
     };

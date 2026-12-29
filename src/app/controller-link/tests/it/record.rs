@@ -165,16 +165,13 @@ fn copy_record(
         let reply = |held: &[u8]| Ok(Cursor::new(respond(held)));
         match record::transfer(copy, progress, reply) {
             Ok(result) => result.map(Attempt::Done),
-            Err(Unanswered::Unreached(reason)) => Ok(Attempt::Cut {
-                reason,
-                at: requests,
-            }),
+            Err(Unanswered::Unreached(reason)) => Ok(Attempt::Cut(reason)),
             Err(Unanswered::Failed(reason)) => Err(reason),
         }
     };
     match retry::run(request, |_, delay, _| delays.push(delay))? {
         Attempt::Done(received) => Ok(received),
-        Attempt::Cut { reason, at } => Err(format!("request {at}: {reason}")),
+        Attempt::Cut(reason) => Err(format!("request {requests}: {reason}")),
     }
 }
 

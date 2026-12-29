@@ -148,15 +148,12 @@ name = "aws-host"
 version = "0.0.0"
 dependencies = [
  "aws",
- "config",
  "controller-protocol",
  "expect-test",
  "host",
  "install",
- "jiff",
  "jobs",
  "process",
- "serde",
  "serde_json",
  "stdx",
  "tempfile",
@@ -239,7 +236,6 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 name = "config"
 version = "0.0.0"
 dependencies = [
- "aws",
  "carrier",
  "containerd",
  "ec2",
@@ -307,8 +303,6 @@ dependencies = [
 name = "controller"
 version = "0.0.0"
 dependencies = [
- "aws",
- "aws-host",
  "config",
  "controller-link",
  "controller-protocol",

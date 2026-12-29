@@ -20,11 +20,6 @@ use super::{
     lock_driver, masked, poll, report, returned, whole_log, workflow, write_record, write_run,
 };
 
-const SENT_MODAL: &str = r#"[modal]
-profile = "alice"
-classes = { a100 = { gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }, cpu_millis = 8000, memory_bytes = 68719476736, startup_seconds = 1800 } }
-"#;
-
 fn id_ago(days: u64, random: &str) -> String {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -45,15 +40,6 @@ url = "https://gateway.example/v1"
 key_file = "gateway.key"
 models = [{ name = "model-a", upstream_name = "provider/model-a" }]
 "#;
-
-fn noted(scratch: &Scratch) -> Vec<String> {
-    let path = scratch.0.join("bin/calls");
-    let calls = fs::read_to_string(&path).unwrap_or_default();
-    let _ = fs::remove_file(path);
-    let calls =
-        (calls.split_terminator("\n\n")).map(|call| call.lines().collect::<Vec<_>>().join(" "));
-    calls.collect()
-}
 
 fn check(scratch: &Scratch, text: &str, shown: &[(&str, &str)], expect: &Expect) {
     quiet(scratch);
@@ -161,10 +147,6 @@ fn job_refusals() {
 
 const PINNED: &str = "1fe98e9dcf36c2dafe0df654e3899facc7dfa6f8";
 
-const INSTANCE: &str = "i-0c00000000000a11c";
-
-const SHARED: &str = "repo/.pumpkin/controller/alice.us-west-1";
-
 const KEY: &str = "sk-client-stand-in";
 
 const SSH: &str = r#"#!/bin/sh
@@ -173,11 +155,12 @@ printf '%s\n' "$@" >> "$dir/argv"
 dd oflag=nonblock count=0 status=none >&2
 while :; do
     case $1 in
-        -o|-F|-i) shift 2 ;;
+        -o) shift 2 ;;
+        -G) exit 0 ;;
         *) break ;;
     esac
 done
-at=$1
+at=${1#ssh://}
 shift
 command=$*
 if [ -f "$HOME/.member" ]; then set -- pumpkin --member "$(cat "$HOME/.member")"; else set --; fi
@@ -185,6 +168,10 @@ first=$(printf '%s\n' "$command" | head --lines=1)
 printf '%s\n' "$first" >> "$dir/scripts"
 calls=$(wc --lines < "$dir/scripts")
 if [ -f "$dir/before-$calls" ]; then sh "$dir/before-$calls"; rm "$dir/before-$calls"; fi
+if [ -f "$dir/off" ]; then
+    echo "ssh: connect to host ${at#*@} port 22: Connection timed out" >&2
+    exit 255
+fi
 if [ -f "$dir/refused" ]; then
     echo "$at: Permission denied (publickey)." >&2
     exit 255
@@ -196,6 +183,7 @@ exec 4>&2 2> "$dir/stderr-$$"
 rm "$dir/stderr-$$"
 cd "$dir/../home" || exit 1
 export HOME="$PWD" XDG_RUNTIME_DIR="$dir/../run"
+if rm "$dir/leaving" 2>/dev/null; then unset XDG_RUNTIME_DIR; fi
 if mv "$dir/cut-in" "$dir/cut-in-$$" 2>/dev/null; then
     stdbuf --output=0 head --bytes="$(cat "$dir/cut-in-$$")" | /bin/sh -c "$command" "$@"
     exit 255
@@ -223,13 +211,9 @@ const SYSTEMCTL: &str = "#!/bin/sh\n";
 
 const SYSTEMD_RUN: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"${0%/*}/argv\"\n";
 
+const ADDRESS: &str = "[controllers.alice]\naddress = \"ssh://pumpkin@255.255.255.255\"";
+
 fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
-    if !scratch.0.join("bin/aws").exists() {
-        scratch.write_executable(
-            "bin/aws",
-            b"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"${0%/*}/calls\"\nexit 1\n",
-        );
-    }
     for (name, script) in [
         ("ssh", SSH),
         ("systemctl", SYSTEMCTL),
@@ -242,7 +226,7 @@ fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
     }
     install(scratch, &format!("repo/.pumpkin/{PINNED}/bin"));
     let config = format!(
-        "[controllers.alice.aws]\nregion = \"us-west-1\"\n\n{}",
+        "{ADDRESS}\n\n{}",
         UPSTREAMS.replace("\"gateway.key\"", "\"gateway-key\"")
     );
     scratch.write("client/.config/pumpkin/pumpkin.toml", &config);
@@ -262,7 +246,6 @@ fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
 
 fn connected_client(scratch: &Scratch) -> [(String, String); 2] {
     let client = set_up_client(scratch);
-    found_at(&scratch.0.join(SHARED));
     served(scratch);
     client
 }
@@ -311,11 +294,6 @@ fn set_up_member(scratch: &Scratch, name: &str) -> [(String, String); 2] {
         assert!(copied.unwrap().success());
     }
     install(scratch, &format!("{repo}/.pumpkin/{PINNED}/bin"));
-    found_at(
-        &scratch
-            .0
-            .join(format!("{repo}/.pumpkin/controller/alice.us-west-1")),
-    );
     [
         (
             "HOME".to_owned(),
@@ -354,19 +332,7 @@ fn started_job(scratch: &Scratch) -> ([(String, String); 2], String, String) {
     (client, id, ran)
 }
 
-fn found_at(dir: &Path) {
-    let file = dir.join("found");
-    if file.exists() {
-        return;
-    }
-    fs::create_dir_all(dir).unwrap();
-    let found = json!({ "ec2": { "instance": INSTANCE, "address": "255.255.255.255" } });
-    fs::write(&file, found.to_string()).unwrap();
-    fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap();
-}
-
 fn start(scratch: &Scratch, client: &[(String, String); 2]) -> (String, String) {
-    found_at(&scratch.0.join(SHARED));
     start_in(scratch, "repo", client)
 }
 
@@ -484,7 +450,6 @@ fn start_with_large_arguments_and_model_catalog() {
         contents.replace("workflow(", "TEXT = arg(\"text\", str)\nworkflow("),
     )
     .unwrap();
-    found_at(&scratch.0.join(SHARED));
     served(&scratch);
     let word = format!("text={}", "x".repeat(schema::frame::MAX_MESSAGE_BYTES));
     let output = on_client(
@@ -646,20 +611,8 @@ fn modes_of_what_the_client_keeps() {
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
-    let first = on_client(&scratch, &client, &["ls"]).output().unwrap();
-    assert!(!first.status.success(), "{first:?}");
-    fs::remove_file(scratch.0.join(SHARED).join("failed")).unwrap();
     let (id, _) = start(&scratch, &client);
-    fs::remove_file(scratch.0.join(SHARED).join("found")).unwrap();
     let lines = [
-        format!(
-            "this machine's key: {}",
-            mode_and_modes(&scratch.0.join("client/.config/pumpkin/ssh"))
-        ),
-        format!(
-            "the saved controller location: {}",
-            mode_and_modes(&scratch.0.join(SHARED))
-        ),
         format!(
             "the jobs' directories in tmpfs: {}",
             mode_and_modes(&scratch.0.join("run/pumpkin")).replace(&id, "<id>")
@@ -674,244 +627,79 @@ fn modes_of_what_the_client_keeps() {
         &lines.join("\n"),
         &[],
         &expect![[r#"
-            this machine's key: 700: key 600, key.pub 644
-            the saved controller location: 700: lock 600
             the jobs' directories in tmpfs: 700: <id> 700
             the job's directory in tmpfs: 700: config.toml 600, gateway.key 600, operator-args.json 600"#]],
     );
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "most of it is the cases and their snapshot"
-)]
 fn target_refusals() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
-    let mut lines = Vec::new();
-    let config = scratch.0.join("client/.config/pumpkin/pumpkin.toml");
-    let both = format!(
-        "{}\n[providers.local.containerd]\n",
-        fs::read_to_string(&config).unwrap()
-    );
-    scratch.write("both.toml", &both);
-    let misnamed = SENT_MODAL.replace("[modal]", "[controllers.alice.aws.modal]");
-    let misnamed = format!(
-        "{}\n{}",
-        fs::read_to_string(&config).unwrap(),
-        misnamed.replace(
-            "startup_seconds = 1800",
-            "startup_seconds = 1800, usd_per_hr = 4"
-        )
-    );
-    scratch.write("misnamed.toml", &misnamed);
-    let named = fs::read_to_string(&config).unwrap();
-    let region = "[controllers.alice.aws]\nregion = \"us-west-1\"";
-    let ssh = "[controllers.alice.ssh]\naddress";
-    let earlier_modal = |table: &str| {
-        SENT_MODAL.replace("[modal]", table).replace(
-            "gpu = { name = \"A100-80GB\", model = \"NVIDIA A100-SXM4-80GB\" }",
-            "gpu = \"A100-80GB\", gpu_model = \"NVIDIA A100-SXM4-80GB\"",
-        )
-    };
-    let finds = [
-        ("twice.toml", format!("{region}\n{ssh} = \"lab:2222\"")),
-        ("unfound.toml", "[controllers.alice]".to_owned()),
+    let named = fs::read_to_string(scratch.0.join("client/.config/pumpkin/pumpkin.toml")).unwrap();
+    let lab = "[controllers.lab]\naddress = \"ssh://lab:2222\"\n";
+    for (file, config) in [
         (
-            "optional.toml",
-            format!("{ssh} = \"-oProxyCommand=true:22\""),
+            "both.toml",
+            format!("{named}\n[providers.local.containerd]\n"),
+        ),
+        ("several.toml", format!("{named}\n{lab}")),
+        (
+            "misnamed.toml",
+            format!("{named}\n{lab}region = \"us-west-1\"\n"),
         ),
         (
-            "interface.toml",
-            format!("{ssh} = \"lab:2222\"\nssh_interface = \"public_ip\""),
+            "option.toml",
+            named.replace("pumpkin@255.255.255.255", "-oProxyCommand=true"),
         ),
-        (
-            "modal.toml",
-            format!(
-                "{ssh} = \"lab:2222\"\n{}",
-                SENT_MODAL.replace("[modal]", "[controllers.alice.ssh.modal]")
-            ),
-        ),
-        (
-            "unkeyed.toml",
-            "[controllers.alice]\naws = \"us-west-1\"".to_owned(),
-        ),
-        (
-            "earlier.toml",
-            format!(
-                "[controllers.alice]\nregion = \"us-west-1\"\n{}",
-                earlier_modal("[controllers.alice.modal]")
-            ),
-        ),
-        (
-            "earlier-twice.toml",
-            "[controllers.alice]\nregion = \"us-west-1\"\naddress = \"lab:2222\"".to_owned(),
-        ),
-        (
-            "earlier-interface.toml",
-            "[controllers.alice]\naddress = \"lab:2222\"\nssh_interface = \"public_ip\"".to_owned(),
-        ),
-        (
-            "earlier-modal.toml",
-            format!(
-                "[controllers.alice]\naddress = \"lab:2222\"\n{}",
-                SENT_MODAL.replace("[modal]", "[controllers.alice.modal]")
-            ),
-        ),
-        (
-            "earlier-address.toml",
-            "[controllers.alice]\naddress = \"lab:2222\"".to_owned(),
-        ),
-        (
-            "gpu-alone.toml",
-            format!(
-                "{region}\n[controllers.alice.aws.modal]\nprofile = \"alice\"\n\
-                 classes.a100 = {{ gpu = \"A100-80GB\", cpu_millis = 8000, \
-                 memory_bytes = 68719476736, startup_seconds = 1800 }}"
-            ),
-        ),
-        (
-            "earlier-provider.toml",
-            "[providers.gpus.modal]\nprofile = \"pumpkin\"\ndials_from = \"203.0.113.7\"\n\
-             images = { registry = \"aws\", repository = \"pumpkin/roles\" }\n\n\
-             [providers.gpus.modal.classes.h100]\ngpu = \"H100!\"\n\
-             gpu_model = \"NVIDIA H100 80GB HBM3\"\ncpu_millis = 4000\n\
-             memory_bytes = 17179869184\nstartup_seconds = 1800"
-                .to_owned(),
-        ),
+    ] {
+        scratch.write(file, &config);
+    }
+    let cases: [&[&str]; 6] = [
+        &["--config", "../both.toml"],
+        &["--config", "../several.toml"],
+        &["--config", "../several.toml", "--controller", "bob"],
+        &["--config", "../misnamed.toml", "--controller", "alice"],
+        &["--config", "../option.toml"],
+        &["--runs", "runs"],
     ];
-    for (file, find) in &finds {
-        scratch.write(file, &named.replace(region, find));
+    let mut lines = Vec::new();
+    for args in cases {
+        let args = [&["run", "stand-in/task.star"], args].concat();
+        let ran = on_client(&scratch, &client, &args).output().unwrap();
+        lines.push(report(args.join(" "), &ran, &scratch.0, false));
     }
-    let single = named.replace("[controllers.alice.aws]", "[controller]\nname = \"alice\"");
-    let single = format!("{single}\n{}", earlier_modal("[controller.modal]"));
-    scratch.write("single.toml", &single);
-    scratch.write(
-        "several.toml",
-        &format!("{named}\n[controllers.lab.ssh]\naddress = \"lab:2222\"\n"),
-    );
-    let files = ["../both.toml", "../misnamed.toml", "../single.toml"];
-    let finds = finds.iter().map(|(file, _)| format!("../{file}"));
-    let several = ["../several.toml".to_owned()];
-    for named in (files.into_iter().map(str::to_owned).chain(finds)).chain(several) {
-        let named = named.as_str();
-        let mut refused = on_client(
-            &scratch,
-            &client,
-            &["run", "stand-in/task.star", "--config", named],
-        );
-        let invoked = invocation(&refused);
-        lines.push(report(
-            invoked,
-            &refused.output().unwrap(),
-            &scratch.0,
-            false,
-        ));
-    }
-    let mut unnamed = on_client(
-        &scratch,
-        &client,
-        &[
-            "run",
-            "stand-in/task.star",
-            "--config",
-            "../several.toml",
-            "--controller",
-            "bob",
-        ],
-    );
-    let invoked = invocation(&unnamed);
-    lines.push(report(
-        invoked,
-        &unnamed.output().unwrap(),
-        &scratch.0,
-        false,
-    ));
-    let mut runs = on_client(
-        &scratch,
-        &client,
-        &["run", "stand-in/task.star", "--runs", "runs"],
-    );
-    let invoked = invocation(&runs);
-    lines.push(report(invoked, &runs.output().unwrap(), &scratch.0, false));
-    let calls = fs::read_to_string(scratch.0.join("bin/calls")).unwrap_or_default();
-    let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap_or_default();
-    lines.push(format!(
-        "calls of aws and ssh: {}",
-        calls.lines().count() + argv.lines().count()
-    ));
+    lines.push(format!("ssh ran: {}", scratch.0.join("bin/argv").exists()));
     check(
         &scratch,
         &lines.join("\n"),
         &[],
         &expect![[r#"
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../both.toml
-            exit status: Some(1)
-            pumpkin: ../both.toml: it names `[controllers]` beside `[providers]`: a machine's runs go either to its controllers or to its own providers, so keep `[controllers]`, beside `[upstreams]`, or remove it
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../misnamed.toml
-            exit status: Some(1)
-            pumpkin: ../misnamed.toml: no table of a configuration takes `controllers.alice.aws.modal.classes.a100.usd_per_hr`: remove it, as docs/configuration.md says what each table takes
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../single.toml
-            exit status: Some(1)
-            pumpkin: ../single.toml: a configuration names each controller in `[controllers.<name>.<kind>]`, not `[controller]`: rename `[controller]` to `[controllers.alice.aws]`, `[controller.modal]` to `[controllers.alice.aws.modal]` and so on, and remove `name`; a class names its GPU's Modal name and model in one table: in `[controller.modal.classes.a100]`, replace `gpu` and `gpu_model` with `gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../twice.toml
-            exit status: Some(1)
-            pumpkin: ../twice.toml: `[controllers.alice]` names both `aws` and `ssh`: keep the one of how the client finds the controller
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../unfound.toml
-            exit status: Some(1)
-            pumpkin: ../unfound.toml: `[controllers.alice]` names no kind: name `[controllers.alice.aws]` for a controller that deploy/aws made, or `[controllers.alice.ssh]` for one elsewhere
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../optional.toml
-            exit status: Some(1)
-            pumpkin: ../optional.toml: TOML parse error at line 2, column 11
-                |
-              2 | address = "-oProxyCommand=true:22"
-                |           ^^^^^^^^^^^^^^^^^^^^^^^^
-              `-oProxyCommand=true:22` is not a controller's address: give its host and the port of its `sshd`, such as `lab.example.org:2222` or `192.0.2.1:2222`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../interface.toml
-            exit status: Some(1)
-            pumpkin: ../interface.toml: no table of a configuration takes `controllers.alice.ssh.ssh_interface`: remove it, as docs/configuration.md says what each table takes
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../modal.toml
-            exit status: Some(1)
-            pumpkin: ../modal.toml: no table of a configuration takes `controllers.alice.ssh.modal`: remove it, as docs/configuration.md says what each table takes
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../unkeyed.toml
-            exit status: Some(1)
-            pumpkin: ../unkeyed.toml: TOML parse error at line 2, column 7
-                |
-              2 | aws = "us-west-1"
-                |       ^^^^^^^^^^^
-              invalid type: string "us-west-1", expected a table of the controller's `region`, and its `ssh_interface` and `modal`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier.toml
-            exit status: Some(1)
-            pumpkin: ../earlier.toml: `[controllers.alice]` takes its keys under the key of how the client finds the controller: move `region` to `[controllers.alice.aws]`, `[controllers.alice.modal]` to `[controllers.alice.aws.modal]`; a class names its GPU's Modal name and model in one table: in `[controllers.alice.modal.classes.a100]`, replace `gpu` and `gpu_model` with `gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier-twice.toml
-            exit status: Some(1)
-            pumpkin: ../earlier-twice.toml: `[controllers.alice]` names `address`, of a controller elsewhere, beside `region`, of one that deploy/aws made: keep the keys of one kind, under `[controllers.alice.ssh]` or `[controllers.alice.aws]`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier-interface.toml
-            exit status: Some(1)
-            pumpkin: ../earlier-interface.toml: `[controllers.alice]` names `address`, of a controller elsewhere, beside `ssh_interface`, of one that deploy/aws made: keep the keys of one kind, under `[controllers.alice.ssh]` or `[controllers.alice.aws]`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier-modal.toml
-            exit status: Some(1)
-            pumpkin: ../earlier-modal.toml: `[controllers.alice]` names `address`, of a controller elsewhere, beside `[controllers.alice.modal]`, of one that deploy/aws made: keep the keys of one kind, under `[controllers.alice.ssh]` or `[controllers.alice.aws]`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier-address.toml
-            exit status: Some(1)
-            pumpkin: ../earlier-address.toml: `[controllers.alice]` takes its keys under the key of how the client finds the controller: move `address` to `[controllers.alice.ssh]`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../gpu-alone.toml
-            exit status: Some(1)
-            pumpkin: ../gpu-alone.toml: a class names its GPU's Modal name and model in one table: in `[controllers.alice.aws.modal.classes.a100]`, replace `gpu` with `gpu = { name = "A100-80GB", model = "<model>" }`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../earlier-provider.toml
-            exit status: Some(1)
-            pumpkin: ../earlier-provider.toml: a class names its GPU's Modal name and model in one table: in `[providers.gpus.modal.classes.h100]`, replace `gpu` and `gpu_model` with `gpu = { name = "H100!", model = "NVIDIA H100 80GB HBM3" }`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../several.toml
-            exit status: Some(1)
-            pumpkin: ../several.toml: it names several controllers, `alice`, `lab`: name one with `--controller`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../several.toml --controller bob
-            exit status: Some(1)
-            pumpkin: ../several.toml: it names no controller `bob`: name one of `alice`, `lab` with `--controller`
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --runs runs
-            exit status: Some(1)
-            pumpkin: `--runs` names a directory of this machine's, but its configuration sends runs to controller `alice`: leave it out
-            calls of aws and ssh: 0"#]],
+        run stand-in/task.star --config ../both.toml
+        exit status: Some(1)
+        pumpkin: ../both.toml: it names `[controllers]` beside `[providers]`: a machine's runs go either to its controllers or to its own providers, so keep `[controllers]`, beside `[upstreams]`, or remove it
+        run stand-in/task.star --config ../several.toml
+        exit status: Some(1)
+        pumpkin: ../several.toml: it names several controllers, `alice`, `lab`: name one with `--controller`
+        run stand-in/task.star --config ../several.toml --controller bob
+        exit status: Some(1)
+        pumpkin: ../several.toml: it names no controller `bob`: name one of `alice`, `lab` with `--controller`
+        run stand-in/task.star --config ../misnamed.toml --controller alice
+        exit status: Some(1)
+        pumpkin: ../misnamed.toml: no table of a configuration takes `controllers.lab.region`: remove it, as docs/configuration.md says what each table takes
+          a controller's admin gives its `[controllers.<name>]` table
+        run stand-in/task.star --config ../option.toml
+        exit status: Some(1)
+        pumpkin: ../option.toml: TOML parse error at line 2, column 11
+            |
+          2 | address = "ssh://-oProxyCommand=true"
+            |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+          `ssh://-oProxyCommand=true` is not a controller's address: give `ssh://[user@]host[:port]`, such as `ssh://pumpkin@lab.example.org:2222`
+          a controller's admin gives its `[controllers.<name>]` table
+        run stand-in/task.star --runs runs
+        exit status: Some(1)
+        pumpkin: `--runs` names a directory of this machine's, but its configuration sends runs to controller `alice`: leave it out
+        ssh ran: false"#]],
     );
 }
 
@@ -2211,7 +1999,6 @@ fn ls_installs_its_serve_there() {
     let renamed = bin.with_file_name("renamed");
     fs::rename(bin.join("pumpkin"), &renamed).unwrap();
     symlink(&renamed, bin.join("pumpkin")).unwrap();
-    found_at(&scratch.0.join(SHARED));
     write_record(
         &scratch,
         "20261107-120000-1b8a0001",
@@ -2264,108 +2051,80 @@ fn ls_installs_its_serve_there() {
 }
 
 #[test]
-fn repair_uses_the_failure_at_the_new_location() {
-    repair_while_waiting(
-        "another command could not reach this location",
-        &expect![[r#"
-            SSH attempts: 2
-            AWS calls: 0"#]],
-    );
-}
-
-fn repair_while_waiting(error: &str, expected: &Expect) {
+fn a_run_starts_a_controller_that_is_off_and_a_question_does_not() {
     let scratch = Scratch::new();
-    let client = connected_client(&scratch);
-    let dir = scratch.0.join(SHARED);
-    let lock = File::create(dir.join("lock")).unwrap();
-    lock.lock().unwrap();
-    let _ = calls(&scratch);
-    for call in 1..=2 {
-        scratch.write(
-            &format!("bin/before-{call}"),
-            &format!("echo 0 > '{}/bin/cut-out'\n", scratch.0.display()),
-        );
-    }
-    let mut child = on_client(&scratch, &client, &["ls"])
-        .stderr(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stderr = BufReader::new(child.stderr.take().unwrap());
-    let mut said = String::new();
-    while !said.contains("waiting for another command") {
-        assert!(stderr.read_line(&mut said).unwrap() > 0, "{said}");
-    }
-    for _ in 0..2 {
-        fs::copy(dir.join("found"), dir.join("found.new")).unwrap();
-        fs::rename(dir.join("found.new"), dir.join("found")).unwrap();
-    }
-    fs::write(dir.join("failed"), error).unwrap();
-    drop(lock);
-    let output = ended(child, stderr, said);
-    assert!(!output.status.success(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains(error),
-        "{output:?}"
-    );
-    let attempts = fs::read_to_string(scratch.0.join("bin/scripts"))
-        .unwrap()
-        .lines()
-        .count();
-    check(
-        &scratch,
-        &format!(
-            "SSH attempts: {attempts}\nAWS calls: {}",
-            noted(&scratch).len()
-        ),
-        &[],
-        expected,
-    );
+    let client = set_up_client(&scratch);
+    served(&scratch);
+    let id = "20261107-120000-1b8a0001";
+    copied_run(&scratch, &client, id);
+    turned_off(&scratch, 2);
+    let off = fs::read(scratch.0.join("bin/off")).unwrap();
+    let asked = |args: &[&str]| -> serde_json::Value {
+        let asked = on_client(&scratch, &client, args).output().unwrap();
+        assert_eq!(asked.status.code(), Some(3), "{asked:?}");
+        serde_json::from_slice(&asked.stdout).unwrap()
+    };
+    assert_eq!(asked(&["ls", "--json", "2026"])["runs"][0]["id"], id);
+    assert_eq!(asked(&["show", "--json", "1b8a"])["id"], id);
+    assert_eq!(fs::read(scratch.0.join("bin/off")).unwrap(), off);
+    let args = ["run", "stand-in/task.star"];
+    let run = on_client(&scratch, &client, &args).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
 }
 
 #[test]
-fn commands_share_a_recent_failed_repair() {
+fn a_failing_start_ends_a_wait_unless_it_had_a_link() {
     let scratch = Scratch::new();
-    let client = connected_client(&scratch);
-    let _ = calls(&scratch);
-    let dir = scratch.0.join("bin");
-    for call in 1..=2 {
-        scratch.write(
-            &format!("bin/before-{call}"),
-            &format!("echo 0 > '{}/cut-out'\n", dir.display()),
-        );
-    }
-    let first = ls_ran(&scratch, &client, &[]);
-    let attempts = fs::read_to_string(dir.join("scripts"))
-        .unwrap()
-        .lines()
-        .count();
-    let _ = calls(&scratch);
-    let _ = noted(&scratch);
-    let second = ls_ran(&scratch, &client, &[]);
-    let recent = fs::read_to_string(scratch.0.join(SHARED).join("failed")).unwrap();
-    assert!(first.contains(&recent) && second.contains(&recent));
-    let lines = format!(
-        "first command: {attempts} SSH attempts\nsecond command: {}\nAWS calls after the failure: {}",
-        calls(&scratch),
-        noted(&scratch).len()
+    let client = set_up_client(&scratch);
+    served(&scratch);
+    let id = "20261107-120000-1b8a0001";
+    ended_job(&scratch, id, "");
+    turned_off(&scratch, 2);
+    let start = fs::read_to_string(scratch.0.join("bin/start")).unwrap();
+    let start = format!("{start}echo 'Token has expired' >&2\nexit 1\n");
+    scratch.write_executable("bin/start", start.as_bytes());
+    let wait = || {
+        on_client(&scratch, &client, &["wait", id])
+            .output()
+            .unwrap()
+    };
+    let refused = wait();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.lines().last().unwrap().contains("Token has expired"),
+        "{said}"
     );
-    check(
-        &scratch,
-        &lines,
-        &[],
-        &expect![[r#"
-        first command: 2 SSH attempts
-        second command: the calls: none
-        AWS calls after the failure: 0"#]],
+    let _ = calls(&scratch);
+    scratch.write("bin/cut-out", "1000");
+    // Off, and then a login that gets no `XDG_RUNTIME_DIR`, as while the machine shuts down.
+    let bin = scratch.0.join("bin");
+    let off = format!(
+        "cd '{}' && printf 'x\\nx\\n' > off && touch leaving\n",
+        bin.display()
     );
+    scratch.write("bin/before-2", &off);
+    let waited = wait();
+    assert!(waited.status.success(), "{waited:?}");
+    assert!(!scratch.0.join("bin/cut-out").exists());
+    assert!(!scratch.0.join("bin/leaving").exists());
+}
+
+fn turned_off(scratch: &Scratch, starts: usize) {
+    let bin = scratch.0.join("bin");
+    let config = "client/.config/pumpkin/pumpkin.toml";
+    let named = fs::read_to_string(scratch.0.join(config)).unwrap();
+    let start = format!("{ADDRESS}\nstart = [\"{}/start\", \"it\"]", bin.display());
+    scratch.write(config, &named.replace(ADDRESS, &start));
+    scratch.write("bin/off", &"x\n".repeat(starts));
+    let script = "#!/bin/sh\ncd \"${0%/*}\" && sed --in-place 1d off && [ -s off ] || rm off\n";
+    scratch.write_executable("bin/start", script.as_bytes());
 }
 
 #[test]
 fn wait_names_its_run_there() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
-    found_at(&scratch.0.join(SHARED));
     let hex = served(&scratch);
     for id in ["20261107-120000-1b8a0001", "20261107-130000-2c9b0002"] {
         scratch.write(&format!("home/jobs/{id}/log"), "");
@@ -2815,60 +2574,19 @@ fn member_unread() {
 }
 
 #[test]
-fn serve_refuses_member() {
+fn enrolment_refused() {
     let scratch = Scratch::new();
-    connected_client(&scratch);
-    let bad = set_up_member(&scratch, "bob");
-    scratch.write("client-bob/.member", "Bad!\n");
-    let ls = ran_by(
-        &scratch,
-        on_repo(&scratch, "repo-bob", &bad, &["ls"]),
-        &["ls"],
-    );
-    let (ls, _) = ls.split_once("; SSH at its last private address").unwrap();
-    let there = said_there(&scratch);
-    assert!(
-        there
-            .lines()
-            .all(|line| ls.contains(&format!("  {line}\n")))
-    );
+    let client = set_up_client(&scratch);
+    scratch.write("bin/refused", "");
+    let ls = ran_by(&scratch, on_client(&scratch, &client, &["ls"]), &["ls"]);
     check(
         &scratch,
-        ls,
+        &ls,
         &[],
         &expect![[r#"
             $ pumpkin ls
             exit status: Some(1)
-            pumpkin: the link to controller `alice` wrote to its standard error:
-                pumpkin: --member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
-                pumpkin: to read how to use it: pumpkin controller serve --help
-            pumpkin: controller `alice` didn't answer: ended before its hello: opening it again now, attempt 2 of 8
-            pumpkin: the link to controller `alice` wrote to its standard error:
-                pumpkin: --member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
-                pumpkin: to read how to use it: pumpkin controller serve --help
-            pumpkin: controller `alice` didn't answer: ended before its hello"#]],
-    );
-}
-
-#[test]
-fn enrolment_refused() {
-    let scratch = Scratch::new();
-    let client = set_up_client(&scratch);
-    found_at(&scratch.0.join(SHARED));
-    scratch.write("bin/refused", "");
-    let ls = ran_by(&scratch, on_client(&scratch, &client, &["ls"]), &["ls"]);
-    let key = fs::read_to_string(scratch.0.join("client/.config/pumpkin/ssh/key.pub")).unwrap();
-    let aws = scratch.0.join("bin/calls").exists();
-    let lines = [ls, format!("aws ran: {aws}")];
-    check(
-        &scratch,
-        &lines.join("\n"),
-        &[(key.trim_end(), "<key.pub>")],
-        &expect![[r#"
-            $ pumpkin ls
-            exit status: Some(1)
-            pumpkin: controller `alice` refused this machine's key: ask its admin to add this line under your name in deploy/aws's `members`, and to apply: "<key.pub>". If the key is listed already, run the command again in a minute, once the controller has copied the list
-            aws ran: false"#]],
+            pumpkin: controller `alice` refused this machine's SSH key: ssh says: pumpkin@255.255.255.255: Permission denied (publickey): give its admin the public key that `ssh` uses here, such as `~/.ssh/id_ed25519.pub`, for the members' list. If it is listed already, see that this asks for nothing: ssh ssh://pumpkin@255.255.255.255 true. A controller that has just been set up or replaced may take some minutes to copy the list"#]],
     );
 }
 
@@ -3191,7 +2909,6 @@ fn a_copy_is_noted_only_while_the_record_holds_what_it_sent() {
 fn copy_with_unreadable_directories() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
-    found_at(&scratch.0.join(SHARED));
     let hex = served(&scratch);
     let id = id_ago(0, "0d000003");
     ended_job(&scratch, &id, "built\n");
@@ -3295,7 +3012,6 @@ fn copy_refuses_a_live_run_or_linked_directory() {
 
 fn viewed(scratch: &Scratch) -> ([(String, String); 2], File, [&'static str; 2]) {
     let client = set_up_client(scratch);
-    found_at(&scratch.0.join(SHARED));
     let (ended, live) = ("20261110-090000-0000000a", "20261110-110000-0000000c");
     let places = lease_places(Prices::Both);
     let outcome = returned(49.36);
@@ -3510,56 +3226,26 @@ fn viewed_reply(status: &str, content_type: &str) -> Vec<u8> {
 }
 
 #[test]
-fn view_asks_ec2_once_no_link_opens() {
+fn view_starts_a_controller_only_when_asked_to() {
     let scratch = Scratch::new();
-    let (client, driver, [ended, _]) = viewed(&scratch);
-    let hex = served(&scratch);
+    let (client, driver, _) = viewed(&scratch);
+    served(&scratch);
+    turned_off(&scratch, 1);
     scratch.write("bin/cut-out", "1000");
+    fs::rename(scratch.0.join("bin/off"), scratch.0.join("bin/later")).unwrap();
     let served = Served::of(on_client(&scratch, &client, &["view"]));
-    let exe = scratch.0.join(format!("home/.pumpkin/{hex}/bin/pumpkin"));
-    let aside = scratch.0.join("aside");
-    fs::rename(&exe, &aside).unwrap();
-    scratch.write_executable(&format!("home/.pumpkin/{hex}/bin/pumpkin"), b"#!/bin/sh\n");
-    let window = format!("/api/runs/{ended}/log?at=0");
-    let mut steps = vec![got(&served, &window, &["end"])];
-    let terminated = json!([{ "Instances": [{
-        "InstanceId": INSTANCE,
-        "State": { "Name": "terminated" },
-        "LaunchTime": "2026-11-08T12:00:00Z",
-    }] }]);
-    for reservations in [terminated, json!([])] {
-        let script = format!(
-            "#!/bin/sh\necho '{}'\n",
-            json!({ "Reservations": reservations })
-        );
-        scratch.write_executable("bin/aws", script.as_bytes());
-        steps.push(got(&served, &window, &["end"]));
-    }
-    scratch.write_executable("bin/aws", b"#!/bin/sh\nexit 1\n");
-    fs::rename(&aside, &exe).unwrap();
-    steps.push(got(&served, &window, &["end"]));
+    fs::rename(scratch.0.join("bin/later"), scratch.0.join("bin/off")).unwrap();
+    let off = served.ask("GET", "/api/runs", &[]);
+    let still_off = served.ask("GET", "/api/runs", &[]);
+    assert_eq!(off, still_off);
+    let down: serde_json::Value = serde_json::from_str(&off.1).unwrap();
+    let start = down["start"].as_str().unwrap();
+    let page = format!("http://127.0.0.1:{}", served.port);
+    let (started, said) = served.ask("POST", start, &[("Origin", &page)]);
+    assert!(started.contains("202"), "{started}: {said}");
+    let (status, listed) = served.ask("GET", "/api/runs", &[]);
+    assert!(status.contains("200"), "{status}: {listed}");
     drop(driver);
-    check(
-        &scratch,
-        &steps.join("\n"),
-        &[
-            (ended, "<ended>"),
-            (&log_bytes(&scratch, ended), "<log bytes>"),
-        ],
-        &expect![[r#"
-            GET /api/runs/<ended>/log?at=0
-            HTTP/1.1 502 Bad Gateway
-            "controller `alice` didn't answer: ended before its hello; asking EC2 whether it runs failed too: `aws --version` failed with exit status: 1 and wrote nothing to standard error: expected it to exit with 0"
-            GET /api/runs/<ended>/log?at=0
-            HTTP/1.1 503 Service Unavailable
-            "controller `alice`, i-0c00000000000a11c, is terminated: stop this view and start it again, which finds the controller anew"
-            GET /api/runs/<ended>/log?at=0
-            HTTP/1.1 503 Service Unavailable
-            "controller `alice`, i-0c00000000000a11c, is no longer there: stop this view and start it again, which finds the controller anew"
-            GET /api/runs/<ended>/log?at=0
-            HTTP/1.1 200 OK
-            end: <log bytes>"#]],
-    );
 }
 
 #[test]
@@ -3573,15 +3259,14 @@ fn view_says_its_key_is_refused_on_reopening() {
     let window = format!("/api/runs/{ended}/log?at=0");
     let step = got(&served, &window, &["end"]);
     drop(driver);
-    let key = fs::read_to_string(scratch.0.join("client/.config/pumpkin/ssh/key.pub")).unwrap();
     check(
         &scratch,
         &step,
-        &[(ended, "<ended>"), (key.trim_end(), "<key.pub>")],
+        &[(ended, "<ended>")],
         &expect![[r#"
             GET /api/runs/<ended>/log?at=0
             HTTP/1.1 502 Bad Gateway
-            "controller `alice` refused this machine's key: ask its admin to add this line under your name in deploy/aws's `members`, and to apply: \"<key.pub>\". If the key is listed already, run the command again in a minute, once the controller has copied the list; asking EC2 whether it runs failed too: `aws --version` failed with exit status: 1 and wrote nothing to standard error: expected it to exit with 0""#]],
+            "controller `alice` refused this machine's SSH key: ssh says: pumpkin@255.255.255.255: Permission denied (publickey): give its admin the public key that `ssh` uses here, such as `~/.ssh/id_ed25519.pub`, for the members' list. If it is listed already, see that this asks for nothing: ssh ssh://pumpkin@255.255.255.255 true. A controller that has just been set up or replaced may take some minutes to copy the list""#]],
     );
 }
 
