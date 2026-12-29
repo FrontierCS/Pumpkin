@@ -21,9 +21,9 @@ fn launcher_workspace() {
     let workspace = scratch.0.join("consumer/.pumpkin");
     fs::create_dir_all(&workspace).unwrap();
     fs::rename(scratch.0.join("runs"), workspace.join("runs")).unwrap();
-    let mut command = scratch.program(super::PUMPKIN, &["ls"]);
-    command.env("PUMPKIN_WORKSPACE", &workspace);
-    let output = command.output().unwrap();
+    let launcher = workspace.with_file_name("pumpkin");
+    let by_it = ["--launcher", launcher.to_str().unwrap(), "ls"];
+    let output = scratch.program(super::PUMPKIN, &by_it).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8(output.stdout).unwrap().contains(id));
 }

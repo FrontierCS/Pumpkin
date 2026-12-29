@@ -3,7 +3,6 @@ use std::fs::File;
 use std::io::Read as _;
 use std::process::{Child, ExitStatus, Stdio};
 
-use process::Environment;
 use provider::RunTag;
 use serde_json::json;
 use stdx::Context as _;
@@ -78,8 +77,7 @@ impl Cancels {
         let path = scratch.path().join(SAID);
         let said = File::create(&path).context(path.display())?;
         let also = said.try_clone().context(path.display())?;
-        let exe = workspace::exe("expected it to run `pumpkin cancel`")?;
-        let mut command = process::command(exe, Environment::Inherited);
+        let mut command = workspace::again();
         command.arg("cancel");
         command.args(at.flags());
         command.arg(id.as_str());

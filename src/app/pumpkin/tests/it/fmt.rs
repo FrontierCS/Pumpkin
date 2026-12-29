@@ -85,11 +85,10 @@ fn suggested_command_works_outside_the_repository() {
     symlink(scratch.0.join(".pumpkin/bin/pumpkin"), &launcher).unwrap();
     for via_launcher in [false, true] {
         scratch.write(entry, "X=1\n");
-        let mut check = scratch.pumpkin(&["fmt", "--check", entry]);
-        if via_launcher {
-            check.env("PUMPKIN_LAUNCHER", &launcher);
-        }
-        let output = check.output().unwrap();
+        let by_it = ["--launcher", launcher.to_str().unwrap()];
+        let by: &[&str] = if via_launcher { &by_it } else { &[] };
+        let args = [by, &["fmt", "--check", entry]].concat();
+        let output = scratch.pumpkin(&args).output().unwrap();
         let said = String::from_utf8(output.stderr).unwrap();
         let command = said
             .lines()

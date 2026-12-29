@@ -104,4 +104,4 @@ if [ ! -e "$entry" ]; then
 fi
 mkdir --parents "$workspace"
 [ -f "$workspace/.gitignore" ] || printf '*\n' > "$workspace/.gitignore"
-PUMPKIN_LAUNCHER="$root/${0##*/}" PUMPKIN_WORKSPACE="$workspace" exec "$entry/bin/pumpkin" "$@"
+exec "$entry/bin/pumpkin" --launcher "$root/${0##*/}" "$@"

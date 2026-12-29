@@ -200,16 +200,16 @@ fn envelope(
     if version.major > major {
         return Err(format!(
             "{named} are of {deployment}'s envelope {version}, a major that this release, which \
-             takes {major}.x from {oldest}, doesn't know: raise `.pumpkinversion`, or run the \
-             `pumpkin-admin`, of a release that takes {}.x",
+             takes {major}.x from {oldest}, doesn't know: take the launcher and \
+             `.pumpkinversion`, or run the `pumpkin-admin`, of a release that takes {}.x",
             version.major
         ));
     }
     if oldest.later(version) {
         return Err(format!(
             "{named} are of {deployment}'s envelope {version}, older than this release takes, \
-             {major}.x from {oldest}: {update}; until then, a member may keep a `.pumpkinversion` \
-             of a release that takes {}.x",
+             {major}.x from {oldest}: {update}; until then, a member may keep the launcher and \
+             `.pumpkinversion` of a release that takes {}.x",
             version.major
         ));
     }

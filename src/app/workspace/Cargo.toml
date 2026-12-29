@@ -1,6 +1,6 @@
 [package]
 name = "workspace"
-description = "Locates `pumpkin`'s files on this machine."
+description = "Tells how `pumpkin` was started, and where its files on this machine are."
 edition.workspace = true
 
 [lib]
@@ -8,6 +8,7 @@ test = false
 doctest = false
 
 [dependencies]
+process.workspace = true
 stdx.workspace = true
 tempfile.workspace = true
 

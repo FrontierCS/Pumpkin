@@ -122,15 +122,15 @@ fn each_deployment_versions_its_settings() {
     assert_eq!(
         taken("3.0", aws_host::ENVELOPES).unwrap_err(),
         "the settings are of deploy/aws's envelope 3.0, a major that this release, which takes \
-         2.x from 2.0, doesn't know: raise `.pumpkinversion`, or run the `pumpkin-admin`, of a \
-         release that takes 3.x"
+         2.x from 2.0, doesn't know: take the launcher and `.pumpkinversion`, or run the \
+         `pumpkin-admin`, of a release that takes 3.x"
     );
     assert_eq!(
         taken("2.0", containerd_host::ENVELOPES).unwrap_err(),
         "the settings are of deploy/containerd's envelope 2.0, older than this release takes, \
          3.x from 3.0: the controller's admin upgrades the controller to this release, settings \
-         and all, as deploy/containerd's README says; until then, a member may keep a \
-         `.pumpkinversion` of a release that takes 2.x"
+         and all, as deploy/containerd's README says; until then, a member may keep the \
+         launcher and `.pumpkinversion` of a release that takes 2.x"
     );
 }
 
