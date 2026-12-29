@@ -10,15 +10,10 @@
 
 use std::ffi::OsString;
 
-use controller_host::Kind;
-
 program! {
     src "./src/cli/admin/flags.rs"
     cmd pumpkin-admin ("Administer a Pumpkin controller", "controller.md", None) {
-        cmd install ("Install the controller host's software as root", "controller.md#installing") {
-            [optional target: String] Kind;
-            [required --settings settings: String] "SSM parameter ARN on EC2 or absolute file path on containerd.";
-        }
+        cmd install ("Install the controller host's software as root", "controller.md#installing") {}
         cmd idle ("Stop an idle controller", "controller.md#the-controllers-own-commands") {}
         cmd members ("Refresh the members' SSH keys", "controller.md#the-controllers-own-commands") {}
         cmd release ("Sync the pinned controller release as root", "controller.md#the-controllers-own-commands") {}
@@ -53,11 +48,7 @@ pub enum PumpkinAdminCmd {
 }
 
 #[derive(Debug)]
-pub struct Install {
-    pub target: Option<String>,
-
-    pub settings: String,
-}
+pub struct Install;
 
 #[derive(Debug)]
 pub struct Idle;

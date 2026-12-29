@@ -175,9 +175,18 @@ variable "members" {
   description = "The team's members, by name, each with the `ssh-ed25519` public keys of their machines, such as `~/.ssh/id_ed25519.pub`. The controller admits only these keys."
   type        = map(list(string))
 
+  # The controller refuses the whole list for one wrong line, and then keeps on whoever was taken off.
   validation {
-    condition     = alltrue([for key in flatten(values(var.members)) : !strcontains(key, "\n")])
-    error_message = "A member's key holds a newline, which would list a line of its own: give each key as one line."
+    condition = alltrue(flatten([for member, keys in var.members : [
+      can(regex("^[a-z][a-z0-9-]{0,31}$", member)),
+      [for key in keys : can(regex("^ssh-ed25519 [A-Za-z0-9+/]{68}( [ -~]*)?$", key))],
+    ]]))
+    error_message = "A member's name is not 1 to 32 of a-z, 0-9 and `-`, starting with a letter, or a key is not one line that begins with `ssh-ed25519`, as `ssh-keygen -t ed25519` makes."
+  }
+
+  validation {
+    condition     = length(distinct([for key in flatten(values(var.members)) : try(split(" ", key)[1], key)])) == length(flatten(values(var.members)))
+    error_message = "A key is listed twice: list each once, under the member whose machine holds it."
   }
 }
 

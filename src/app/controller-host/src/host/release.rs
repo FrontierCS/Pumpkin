@@ -1,19 +1,16 @@
 mod layout;
 
-use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use aws::ParameterArn;
-use host::{ADMIN, ReleasePin, Source, searchable, settings};
+use host::{ADMIN, ReleasePin, searchable, settings};
 use process::{Bound, Environment, Run};
 use stdx::Context as _;
 use voice::{Exit, say};
 
-use crate::ENVELOPES;
-use crate::iam::HOST;
+use super::deployment::Deployment;
 
 const OPT_DIR: &str = "/opt/pumpkin";
 const RELEASES_DIR: &str = "/opt/pumpkin/releases";
@@ -68,14 +65,9 @@ fn converge_link(link: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn release(settings: &ParameterArn, install: &[OsString]) -> Result<Exit, String> {
+pub fn release(deployment: &Deployment) -> Result<Exit, String> {
     let _lock = acquire_lock()?;
-    let source = Source::Parameter(settings.clone());
-    let value = source.read(&HOST.settings)?;
-    let named = format!("the controller's settings, {source},");
-    let mut tables = settings::tables(&value, &named)?;
-    let deployment = settings::deployment(&mut tables, &named, ENVELOPES)?;
-    let Some(pin) = deployment.release else {
+    let Some(pin) = settings::read(&deployment.settings(None)?)?.release else {
         return Ok(Exit::Success);
     };
     let releases = Path::new(RELEASES_DIR);
@@ -87,7 +79,7 @@ pub fn release(settings: &ParameterArn, install: &[OsString]) -> Result<Exit, St
             stage_release("curl", releases, &dir, &pin)?;
         }
         File::create(UNFINISHED_FILE).context(UNFINISHED_FILE)?;
-        handoff_install(&dir, install)?;
+        handoff_install(&dir)?;
         fs::remove_file(UNFINISHED_FILE).context(UNFINISHED_FILE)?;
     }
     prune_releases();
@@ -168,12 +160,12 @@ fn stage_release(
         .context(root.display())
 }
 
-fn handoff_install(release_dir: &Path, args: &[OsString]) -> Result<(), String> {
+fn handoff_install(release_dir: &Path) -> Result<(), String> {
     let admin = release_dir
         .join("bin")
         .join(install::File::PumpkinAdmin.name());
     let mut install = process::command(&admin, Environment::Only(&["PATH"]));
-    install.args(args);
+    install.arg("install");
     let output = process::run(&mut install, Run::new(Bound::Within(INSTALL_TIMEOUT)))
         .map_err(|failure| failure.to_string())?;
     for line in String::from_utf8_lossy(&output.stderr).lines() {

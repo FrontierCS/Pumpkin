@@ -10,10 +10,8 @@ mod flags;
 
 use std::ffi::OsString;
 
-use controller_host::{Kind, Target};
-
 use self::flags::PROGRAM as ADMIN;
-use super::{Command, Refusal, help_of, invalid, needed, one_of, read};
+use super::{Command, Refusal, help_of, needed, read};
 
 pub const NAME: &str = install::File::PumpkinAdmin.name();
 
@@ -27,10 +25,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusa
 fn command_of(command: flags::PumpkinAdminCmd) -> Result<Command, String> {
     use flags::PumpkinAdminCmd as Cmd;
     Ok(match command {
-        Cmd::Install(install) => {
-            let kind = one_of("<target>", Kind::ALL, Kind::name, install.target)?;
-            Command::Install(invalid("--settings", Target::new(kind, install.settings))?)
-        }
+        Cmd::Install(_) => Command::Install,
         Cmd::Idle(_) => Command::Idle,
         Cmd::Members(_) => Command::Members,
         Cmd::Release(_) => Command::Release,

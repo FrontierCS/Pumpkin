@@ -135,30 +135,11 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "aws"
 version = "0.0.0"
 dependencies = [
- "http-client",
  "process",
  "schemars",
  "serde",
  "serde_json",
  "stdx",
-]
-
-[[package]]
-name = "aws-host"
-version = "0.0.0"
-dependencies = [
- "aws",
- "controller-protocol",
- "expect-test",
- "host",
- "install",
- "jobs",
- "process",
- "serde_json",
- "stdx",
- "tempfile",
- "test-support",
- "voice",
 ]
 
 [[package]]
@@ -271,13 +252,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "containerd-host"
-version = "0.0.0"
-dependencies = [
- "host",
-]
-
-[[package]]
 name = "containerd-provider"
 version = "0.0.0"
 dependencies = [
@@ -331,11 +305,8 @@ dependencies = [
 name = "controller-host"
 version = "0.0.0"
 dependencies = [
- "aws",
- "aws-host",
  "config",
  "containerd",
- "containerd-host",
  "controller-link",
  "controller-protocol",
  "embedded",
@@ -632,9 +603,9 @@ dependencies = [
 name = "host"
 version = "0.0.0"
 dependencies = [
- "aws",
  "config",
  "controller-protocol",
+ "jobs",
  "process",
  "schema",
  "serde",
@@ -1030,7 +1001,6 @@ version = "0.0.0"
 dependencies = [
  "anstream",
  "anstyle-svg",
- "aws-host",
  "carrier",
  "config",
  "containerd",

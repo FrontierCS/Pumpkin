@@ -31,13 +31,21 @@ pub use self::copy::open_file;
 
 const IDLE: Duration = Duration::from_mins(1);
 
+/// `pumpkin-admin idle` stops the machine neither while this is locked nor soon after its time.
+pub const WORKED: &str = ".worked";
+
 pub fn serve(member: &Member) -> Result<Exit, String> {
     let home = workspace::home("run `serve` as the controller's user, whose home holds the runs")?;
+    let mut output = io::stdout().lock();
+    // A machine that shuts down gives a login no such directory, so the client has to try again.
+    if jobs::runtime_dir().is_err() {
+        delivered(frame::write(&mut output, &Hello::Leaving, &[]))?;
+        return Ok(Exit::Success);
+    }
     let mut marks = Marks::default();
     marks.mark();
     let stdin = io::stdin().as_fd().try_clone_to_owned();
     let mut input = BufReader::new(File::from(stdin.context("the standard input")?));
-    let mut output = io::stdout().lock();
     if !delivered(frame::write(&mut output, &Hello::Serving, &[]))? {
         return Ok(Exit::Success);
     }
@@ -59,6 +67,7 @@ fn requests(
             Err(error) => return invalid_request(output, error),
         };
         marks.mark();
+        let _working = works(&ask).then(|| Working::begin(home));
         let body = match body::buffered(&ask, input) {
             Ok(body) => body,
             Err(error) => return invalid_request(output, error),
@@ -237,6 +246,45 @@ impl Marks {
     }
 }
 
+fn works(ask: &Ask) -> bool {
+    match ask {
+        Ask::Copy(_)
+        | Ask::Start(_)
+        | Ask::Cancel(_)
+        | Ask::Reap(_)
+        | Ask::Lacks(_)
+        | Ask::Put(_)
+        | Ask::Puts { .. } => true,
+        Ask::Copied(_)
+        | Ask::Follow { .. }
+        | Ask::Health(_)
+        | Ask::Jobs(_)
+        | Ask::List(_)
+        | Ask::View(_) => false,
+    }
+}
+
+struct Working(Option<File>);
+
+impl Working {
+    fn begin(home: &Path) -> Self {
+        let path = home.join(WORKED);
+        let locked = host::mark(&path).and_then(|worked| {
+            worked.lock_shared().context(path.display())?;
+            Ok(worked)
+        });
+        Self(locked.map_err(say).ok())
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        if let Some(worked) = &self.0 {
+            let _ = worked.set_modified(SystemTime::now());
+        }
+    }
+}
+
 fn mark_used() -> Result<(), String> {
     let exe = workspace::exe("expected it to mark its install as used")?;
     let Some(install) = exe.parent().and_then(Path::parent) else {
@@ -249,12 +297,14 @@ fn mark_used() -> Result<(), String> {
 fn health(home: &Path) -> Result<Health, String> {
     let up_seconds = host::up_seconds()?;
     let disks = crate::job::Volumes::discover(home)?.health_disks()?;
-    let drain = crate::job::drain_status(&aws_host::JOB.settings)
-        .and_then(|status| status.drain.ok().flatten())
+    let drain = crate::job::drain_status()
+        .and_then(|drain| drain.ok().flatten())
         .map(HealthDrain::from);
+    let failed = host::failed_units()?;
     Ok(Health {
         up_seconds,
         disks,
+        failed,
         drain,
     })
 }

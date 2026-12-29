@@ -1,17 +1,17 @@
 mod pin;
 pub mod settings;
-mod source;
 
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use controller_protocol::link::USER;
+use jobs::UNIT_PREFIX;
 pub use pin::ReleasePin;
 use process::{Bound, Environment, Failure, Run};
-pub use source::{Source, parameter_value};
 use stdx::Context as _;
 use voice::say;
 
@@ -33,6 +33,14 @@ pub fn searchable(dir: &Path) -> Result<(), String> {
         say(format_args!("made {} 0755", dir.display()));
     }
     Ok(())
+}
+
+pub fn mark(mark: &Path) -> Result<File, String> {
+    let made = File::options().create(true).append(true).open(mark);
+    let made = made.context(mark.display())?;
+    made.set_modified(SystemTime::now())
+        .context(mark.display())?;
+    Ok(made)
 }
 
 pub struct UserPasswd {
@@ -78,6 +86,49 @@ fn getent(database: &str, key: &str) -> Result<Option<String>, String> {
         Err(Failure::Exited { output, .. }) if output.status.code() == Some(2) => Ok(None),
         Err(failure) => Err(failure.to_string()),
     }
+}
+
+pub fn job_units(passwd: &UserPasswd) -> Result<String, String> {
+    let runtime_dir = jobs::runtime_dir_for(passwd.uid);
+    let socket = runtime_dir.join("systemd/private");
+    if !socket.try_exists().context(socket.display())? {
+        return Ok(String::new());
+    }
+    let pattern = format!("{UNIT_PREFIX}*");
+    let args = [
+        "--user",
+        "list-units",
+        "--type=service",
+        "--state=active,activating,deactivating",
+        "--no-legend",
+        "--plain",
+        &pattern,
+    ];
+    let mut command = command("systemctl", &args);
+    command.uid(passwd.uid).gid(passwd.gid);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`systemctl --user` finds the user's manager by it alone"
+    )]
+    command.env("XDG_RUNTIME_DIR", &runtime_dir);
+    let listed = run(command).map_err(|failure| failure.to_string())?;
+    process::printed(listed)
+}
+
+pub fn failed_units() -> Result<Vec<String>, String> {
+    let args = [
+        "list-units",
+        "--state=failed",
+        "--no-legend",
+        "--plain",
+        "pumpkin-*",
+    ];
+    let listed = run(command("systemctl", &args)).map_err(|failure| failure.to_string())?;
+    let listed = process::printed(listed)?;
+    let units = listed
+        .lines()
+        .filter_map(|line| line.split_whitespace().next());
+    Ok(units.map(str::to_owned).collect())
 }
 
 pub fn ran(program: &str, args: &[&str]) -> Result<(), String> {

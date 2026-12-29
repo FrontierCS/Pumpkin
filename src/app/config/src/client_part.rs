@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -58,7 +57,6 @@ impl ClientParts {
         &self,
         tables: &mut toml::Table,
         credentials: &BTreeMap<ClientPartKind, PathBuf>,
-        public_ipv4: &Result<Ipv4Addr, String>,
         named: &str,
     ) -> Result<(), String> {
         let parts = self.parts();
@@ -74,7 +72,7 @@ impl ClientParts {
             let providers = providers(tables, kind);
             let credentials = credentials.get(&kind).map(PathBuf::as_path);
             match part {
-                Part::Modal(part) => part.complete(providers, credentials, public_ipv4, named)?,
+                Part::Modal(part) => part.complete(providers, credentials, named)?,
             }
         }
         Ok(())

@@ -1,5 +1,5 @@
 [workspace]
-members = ["src/app/*", "src/hosts/*", "src/libs/*", "src/providers/*", "src/tools/*"]
+members = ["src/app/*", "src/libs/*", "src/providers/*", "src/tools/*"]
 resolver = "3"
 
 [workspace.package]
@@ -7,11 +7,9 @@ edition = "2024"
 
 [workspace.dependencies]
 aws = { path = "src/libs/aws" }
-aws-host = { path = "src/hosts/aws" }
 carrier = { path = "src/app/carrier" }
 config = { path = "src/app/config" }
 containerd = { path = "src/app/containerd" }
-containerd-host = { path = "src/hosts/containerd" }
 containerd-provider = { path = "src/providers/containerd-provider" }
 controller = { path = "src/app/controller" }
 controller-host = { path = "src/app/controller-host" }

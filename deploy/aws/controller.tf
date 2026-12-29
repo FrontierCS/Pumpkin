@@ -36,6 +36,7 @@ locals {
   modal_settings = flatten([for _ in aws_iam_role.modal_pull : [
     "",
     "[providers.modal.modal]",
+    "dials_from = ${jsonencode(aws_eip.controller.public_ip)}",
     "images = { registry = \"aws\", repository = ${jsonencode(aws_ecr_repository.images["roles"].name)}, secret = ${jsonencode(local.modal_secret)} }",
   ]])
   ec2_settings = concat(
@@ -62,18 +63,10 @@ resource "aws_ssm_parameter" "settings" {
   type = "String"
   tier = "Advanced"
   value = join("\n", concat(
-    ["envelope = \"2.0\""],
+    ["envelope = \"4.0\"", "release = ${jsonencode(var.pumpkin_release)}"],
     var.drain != null ? [
       var.drain.reason != null ? "drain = { reason = ${jsonencode(var.drain.reason)} }" : "drain = {}"
     ] : [],
-    [
-      "",
-      "[deployment]",
-      "name = ${jsonencode(var.name)}",
-      "members = ${jsonencode(aws_ssm_parameter.members.arn)}",
-      "release = ${jsonencode(var.pumpkin_release)}",
-    ],
-    [for role in aws_iam_role.modal_pull : "modal_pull_role = ${jsonencode(role.arn)}"],
     [
       "",
       "[buildkit]",
@@ -83,6 +76,9 @@ resource "aws_ssm_parameter" "settings" {
       "address = ${jsonencode(local.registry_address)}",
       "credential_helper = \"ecr-login\"",
       "cache = ${jsonencode(aws_ecr_repository.images["cache"].name)}",
+      "",
+      "[gateway]",
+      "private = \"${aws_network_interface.controller.private_ip}:0\"",
       "",
       "[providers.aws.ec2]",
     ],
@@ -121,7 +117,9 @@ locals {
     uv_version              = local.controller_versions.uv
     uv_sha256               = local.controller_versions.uv_sha256
     pumpkin_release         = var.pumpkin_release
-    settings_arn            = aws_ssm_parameter.settings.arn
+    region                  = local.region
+    settings_name           = aws_ssm_parameter.settings.name
+    members_name            = aws_ssm_parameter.members.name
     build_parallelism       = var.controller_build_parallelism
     buildkit_reserved_space = var.controller_buildkit_reserved_space
     buildkit_max_used_space = var.controller_buildkit_max_used_space

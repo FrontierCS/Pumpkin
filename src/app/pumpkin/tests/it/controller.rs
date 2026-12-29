@@ -2308,7 +2308,6 @@ fn members_attributed() {
     let bob = set_up_member(&scratch, "bob");
     let member = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/member"))).unwrap();
     let release = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/release"))).unwrap();
-    let envelope = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/envelope"))).ok();
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     let argv: Vec<&str> = argv.lines().collect();
     let unit = argv.iter().rposition(|line| *line == "--user").unwrap();
@@ -2324,7 +2323,6 @@ fn members_attributed() {
             "the job's release is the build's: {}",
             release == format!("{}\n", runtime::BUILD)
         ),
-        format!("the envelopes it takes: {envelope:?}"),
         format!("systemd-run {}", argv[unit..].join(" ")),
         ls,
     ];
@@ -2341,7 +2339,6 @@ fn members_attributed() {
         &expect![[r#"
             the job's member: "alice\n"
             the job's release is the build's: true
-            the envelopes it takes: None
             systemd-run --user --quiet --expand-environment=no --unit=pumpkin-job-<id> --working-directory=<scratch>/home/trees/repo/<id> --property=ExitType=cgroup --property=ExecStopPost=/usr/bin/rm --recursive --force <scratch>/bin/../run/pumpkin/<id> --property=StandardOutput=append:<scratch>/home/jobs/<id>/out --property=StandardError=append:<scratch>/home/jobs/<id>/log -- <scratch>/home/.pumpkin/<install>/bin/pumpkin controller job <id> --tree <tree> -- run -- stand-in/task.star
             $ pumpkin ls
             exit status: Some(0)
@@ -2569,6 +2566,7 @@ fn member_unread() {
             $ pumpkin cancel --any-member <unread>
             exit status: Some(0)
             pumpkin: run <unread>'s job on controller `alice` is stopped, before the run started
+            list-units --state=failed --no-legend --plain pumpkin-*
             --user stop pumpkin-job-<unread>"#]],
     );
 }
@@ -2758,6 +2756,25 @@ fn serve_cut_and_malformed_uploads() {
               {"type":"serving"}, and a body of 0 bytes
               {"message":"a part of the request's body holds 2 bytes: expected 1 to 1: expected a request of this pumpkin","type":"refused"}, and a body of 0 bytes"#]],
     );
+}
+
+#[test]
+fn an_upload_keeps_the_machine_on_for_as_long_as_it_takes() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.0.join("home")).unwrap();
+    let mut serve = serve_process(&scratch);
+    let mut upload = serve.stdin.take().unwrap();
+    let put = json!({"type":"put", "digest":format!("sha256:{}", sha256(b"xy")), "from":0, "size_bytes":2});
+    schema::frame::write(&mut upload, &put, &[]).unwrap();
+    schema::frame::write(&mut upload, &(), b"x").unwrap();
+    let kept_on = || {
+        let worked = File::open(scratch.0.join("home/.worked")).ok()?;
+        worked.try_lock().is_err().then_some(())
+    };
+    poll(kept_on);
+    drop(upload);
+    serve.wait_with_output().unwrap();
+    assert!(kept_on().is_none());
 }
 
 #[test]
@@ -3388,6 +3405,20 @@ fn ls_with_health(health_json: &serde_json::Value) -> (Scratch, String) {
     );
     let output = ls_ran(&scratch, &client, &[]);
     (scratch, output)
+}
+
+#[test]
+fn ls_names_a_unit_of_the_controller_that_fails() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let listed = "pumpkin-members.service loaded failed failed Copy the keys";
+    let systemctl = format!("#!/bin/sh\necho '{listed}'\n");
+    scratch.write_executable("bin/systemctl", systemctl.as_bytes());
+    let said = ls_ran(&scratch, &client, &[]);
+    assert!(
+        said.contains("failing there: pumpkin-members.service:"),
+        "{said}"
+    );
 }
 
 #[test]

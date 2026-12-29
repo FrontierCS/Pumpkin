@@ -11,7 +11,6 @@ pub struct Page {
 
 pub enum Field {
     Argument(&'static str),
-    Choices(&'static str, fn() -> Vec<&'static str>),
     Flag {
         spelling: &'static str,
         meaning: &'static str,
@@ -71,17 +70,12 @@ impl Program {
 impl Page {
     fn usage(&self, text: &mut String) {
         let mut args = String::new();
-        let mut choices = String::new();
         let mut options = String::new();
         let mut optional = false;
         for field in self.fields {
             match field {
                 Field::Argument(arg) => {
                     let _ = write!(args, " {arg}");
-                }
-                Field::Choices(arg, values) => {
-                    let _ = write!(args, " <{arg}>");
-                    let _ = write!(choices, "\n\n{arg}: {}", values().join(", "));
                 }
                 Field::Flag {
                     spelling,
@@ -100,7 +94,7 @@ impl Page {
         if optional {
             text.push_str(" [OPTIONS]");
         }
-        let _ = write!(text, "{args}{choices}\n\nOptions:\n{options}");
+        let _ = write!(text, "{args}\n\nOptions:\n{options}");
     }
 
     pub fn action(&self, name: &OsStr) -> Option<&'static Self> {
@@ -136,9 +130,6 @@ macro_rules! field {
     };
     ([repeated $name:ident : $ty:ident] trailing) => {
         $crate::cli::help::Field::Argument(concat!("-- <", stringify!($name), ">..."))
-    };
-    ([optional $name:ident : $ty:ident] $choices:ident) => {
-        $crate::cli::help::Field::Choices(stringify!($name), || $choices::ALL.iter().map(|item| item.name()).collect())
     };
 }
 

@@ -73,12 +73,15 @@ impl Link {
         }
     }
 
-    /// Reads `serve`'s hello: whether it is there, which [`Hello::Absent`] says it isn't.
     pub fn hello(&mut self) -> Result<bool, Unanswered> {
-        Ok(match self.received("its hello")? {
-            Hello::Serving => true,
-            Hello::Absent => false,
-        })
+        match self.received("its hello")? {
+            Hello::Serving => Ok(true),
+            Hello::Absent => Ok(false),
+            Hello::Leaving => Err(Unanswered::Unreached(
+                "its machine may be shutting down, as the login there got no XDG_RUNTIME_DIR"
+                    .to_owned(),
+            )),
+        }
     }
 
     /// What the `ssh` wrote to its standard error before the link gave `error`, which ends it. An

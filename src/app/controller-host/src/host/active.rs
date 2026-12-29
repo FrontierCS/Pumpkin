@@ -1,18 +1,15 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use host::{UserPasswd, command, run};
+use host::UserPasswd;
 use jobs::{JOBS, UNIT_PREFIX};
 use rustix::process::Signal;
 use schema::words::counted;
 use stdx::Context as _;
 use voice::{Exit, say};
-
-use crate::job::DrainStatus;
 
 const POLL: Duration = Duration::from_secs(2);
 const SLEEP_SLICE: Duration = Duration::from_millis(100);
@@ -105,15 +102,7 @@ fn wait_until_empty(passwd: &UserPasswd) -> Result<Exit, String> {
             }
             return Ok(Exit::Success);
         }
-        if previous.is_none()
-            && matches!(
-                crate::job::drain_status(&aws_host::HOST.settings),
-                Some(DrainStatus {
-                    drain: Ok(None),
-                    ..
-                })
-            )
-        {
+        if previous.is_none() && matches!(crate::job::drain_status(), Some(Ok(None))) {
             say(
                 "the controller is not draining: new jobs may start while waiting; set \
                  `drain = {}` first",
@@ -197,7 +186,7 @@ fn interrupted_sleep(duration: Duration) -> bool {
 fn collect(passwd: &UserPasswd) -> Result<Vec<ActiveJob>, String> {
     let runtime_jobs = jobs::runtime_jobs_for(passwd.uid);
     let runtime_ids = jobs::ids(&runtime_jobs)?;
-    let mut states = systemd_job_states(passwd)?;
+    let mut states = parse_units(&host::job_units(passwd)?);
     for id in runtime_ids {
         states.entry(id).or_insert(JobState::Runtime);
     }
@@ -216,34 +205,6 @@ fn collect(passwd: &UserPasswd) -> Result<Vec<ActiveJob>, String> {
         })
         .collect();
     Ok(jobs)
-}
-
-fn systemd_job_states(passwd: &UserPasswd) -> Result<BTreeMap<String, JobState>, String> {
-    let runtime_dir = jobs::runtime_dir_for(passwd.uid);
-    let socket = runtime_dir.join("systemd/private");
-    if !socket.try_exists().context(socket.display())? {
-        return Ok(BTreeMap::new());
-    }
-    let pattern = format!("{UNIT_PREFIX}*");
-    let args = [
-        "--user",
-        "list-units",
-        "--type=service",
-        "--state=active,activating,deactivating",
-        "--no-legend",
-        "--plain",
-        &pattern,
-    ];
-    let mut cmd = command("systemctl", &args);
-    cmd.uid(passwd.uid).gid(passwd.gid);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "`systemctl --user` finds the user's manager by it alone"
-    )]
-    cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
-    let listed = run(cmd).map_err(|failure| failure.to_string())?;
-    let stdout = process::printed(listed)?;
-    Ok(parse_units(&stdout))
 }
 
 fn parse_units(stdout: &str) -> BTreeMap<String, JobState> {

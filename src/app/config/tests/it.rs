@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use config::{ClientPartKind, ClientParts};
@@ -19,6 +18,7 @@ images = { registry = "aws", roles = "pumpkin/roles", sandboxd = "pumpkin/sandbo
 
 [providers.gpus.modal]
 profile = "controller"
+dials_from = "203.0.113.7"
 images = { registry = "modal_only", repository = "pumpkin/roles" }
 "#;
 
@@ -32,8 +32,7 @@ fn brought_parts_complete_their_kinds_providers() {
     let path = PathBuf::from("/run/user/1000/pumpkin/job/modal.credentials");
     let credentials = BTreeMap::from([(ClientPartKind::Modal, path)]);
     let mut tables: toml::Table = toml::from_str(SETTINGS).unwrap();
-    let public_ipv4 = Ok(Ipv4Addr::new(203, 0, 113, 7));
-    (parts.complete(&mut tables, &credentials, &public_ipv4, "the settings")).unwrap();
+    (parts.complete(&mut tables, &credentials, "the settings")).unwrap();
     expect![[r#"
         [providers.cpus.ec2.images]
         registry = "aws"
@@ -66,9 +65,8 @@ fn brought_parts_complete_their_kinds_providers() {
 #[test]
 fn kinds_not_brought_go_with_the_registries_only_they_use() {
     let mut tables: toml::Table = toml::from_str(SETTINGS).unwrap();
-    let public_ipv4 = Err("unread".to_owned());
     let parts = ClientParts::default();
-    (parts.complete(&mut tables, &BTreeMap::new(), &public_ipv4, "the settings")).unwrap();
+    (parts.complete(&mut tables, &BTreeMap::new(), "the settings")).unwrap();
     expect![[r#"
         [providers.cpus.ec2.images]
         registry = "aws"

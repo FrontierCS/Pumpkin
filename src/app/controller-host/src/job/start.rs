@@ -13,7 +13,7 @@ use retention::KEPT_DAYS;
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
 
-use super::{DrainStatus, Envelopes, OWN, SENT_CONFIG, TREES, credentials_file};
+use super::{OWN, SENT_CONFIG, TREES, credentials_file};
 
 mod preflight;
 
@@ -34,23 +34,12 @@ pub fn start(
     if preflight::check(&dir, &start.project, keys_match)? == preflight::Decision::AlreadyStarted {
         return Ok(StartAnswer::AlreadyStarted);
     }
-    let envelopes = match super::drain_status(&aws_host::JOB.settings) {
-        None => None,
-        Some(DrainStatus {
-            drain: Ok(None),
-            envelopes,
-            ..
-        }) => Some(envelopes),
-        Some(DrainStatus {
-            drain: Ok(Some(drain)),
-            named,
-            ..
-        }) => return Err(super::drained(&named, &drain)),
-        Some(DrainStatus {
-            drain: Err(refused),
-            ..
-        }) => return Err(refused),
-    };
+    match super::drain_status() {
+        // Settings that can't be read in time hold up no start, as the job reads them again.
+        None | Some(Ok(None)) => {}
+        Some(Ok(Some(drain))) => return Err(super::drained(&drain)),
+        Some(Err(refused)) => return Err(refused),
+    }
     let jobs = jobs::tmpfs()?;
     DirBuilder::new()
         .recursive(true)
@@ -70,7 +59,7 @@ pub fn start(
     }
     super::store::required(&home.join(super::STORE), &start.tree)?;
     let pumpkin = installed(home, &start.install)?;
-    let job = DropGuard::new(new_job(&home.join(JOBS), id, member, envelopes)?, |job| {
+    let job = DropGuard::new(new_job(&home.join(JOBS), id, member)?, |job| {
         let _ = fs::remove_dir_all(job);
     });
     let sent = new_job_dir(&jobs, id, 0o700)?;
@@ -94,12 +83,7 @@ pub fn start(
     Ok(answer)
 }
 
-fn new_job(
-    jobs: &Path,
-    id: &str,
-    member: &Member,
-    envelopes: Option<Envelopes>,
-) -> Result<PathBuf, String> {
+fn new_job(jobs: &Path, id: &str, member: &Member) -> Result<PathBuf, String> {
     fs::create_dir_all(jobs).context(jobs.display())?;
     let staged = tempfile::Builder::new()
         .prefix(".")
@@ -107,7 +91,7 @@ fn new_job(
         .tempdir_in(jobs)
         .context(jobs.display())?;
     jobs::write_member(staged.path(), member)?;
-    super::release::write(staged.path(), envelopes)?;
+    super::release::write(staged.path())?;
     let dir = jobs.join(id);
     fs::rename(staged.path(), &dir).context(dir.display())?;
     drop(staged.keep());

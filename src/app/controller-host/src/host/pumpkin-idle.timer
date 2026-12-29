@@ -4,6 +4,9 @@ Description=Check every 5 minutes whether the Pumpkin controller is idle
 [Timer]
 OnBootSec=5min
 OnUnitActiveSec=5min
+# Otherwise systemd may run it up to a minute late, as a member's login wakes the machine, which
+# would then stop just as a run arrives.
+AccuracySec=1us
 
 [Install]
 WantedBy=timers.target

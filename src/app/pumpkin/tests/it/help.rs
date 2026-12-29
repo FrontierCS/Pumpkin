@@ -1,8 +1,6 @@
 use std::fs;
 use std::process::Command;
 
-use controller_host::Kind;
-
 use super::{PUMPKIN, Scratch};
 
 #[test]
@@ -133,13 +131,10 @@ fn raw(program: fn(&Scratch, &[&str]) -> Command, args: &[&str]) -> String {
 #[test]
 fn documented_defaults() {
     let running = include_str!("../../../../../docs/running.md");
-    let controller = include_str!("../../../../../docs/controller.md");
     let shown = progress::ENDED_SHOWN;
     let hours = progress::LISTED_FOR.as_secs() / 3600;
-    let minutes = aws_host::IDLE.as_secs() / 60;
     assert!(running.contains(&format!("newest {shown} runs")));
     assert!(running.contains(&format!("{hours} hours")));
-    assert!(controller.contains(&format!("{minutes} minutes")));
 }
 
 #[test]
@@ -156,17 +151,6 @@ fn usage_distinguishes_semantic_requirements_and_internal_commands() {
     );
     let check = raw(Scratch::pumpkin, &["check", "--help"]);
     assert!(check.contains("<entry>..."));
-    let install = raw(Scratch::admin, &["install", "--help"]);
-    let choices = |help: &str, label: &str| {
-        help.lines()
-            .find_map(|line| line.strip_prefix(label))
-            .unwrap()
-            .split(", ")
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    let targets: Vec<_> = Kind::ALL.iter().map(|target| target.name()).collect();
-    assert_eq!(choices(&install, "target: "), targets);
 }
 
 fn fits(page: &str) {

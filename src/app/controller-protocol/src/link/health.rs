@@ -42,12 +42,12 @@ pub enum HealthDisks {
     Split { records: Disk, engine: Disk },
 }
 
-/// The controller's uptime, disk usage and drain status.
-/// It judges nothing: it reads the same whether or not the controller can run a job.
 #[derive(Serialize, Deserialize)]
 pub struct Health {
     pub up_seconds: u64,
     pub disks: HealthDisks,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drain: Option<HealthDrain>,
 }
