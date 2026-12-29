@@ -9,12 +9,13 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use rustix::fs::{Access, AtFlags, CWD, accessat};
 use rustix::io::Errno;
 use rustix::net::RecvFlags;
 use rustix::process::{
     self, DumpableBehavior, Gid, Pid, Signal, Uid, WaitId, WaitIdOptions, WaitOptions,
 };
-use rustix::thread;
+use rustix::thread::{self, CapabilitySet, CapabilitySets};
 use stdx::Context;
 
 /// Waits until a child has exited, or a child that made this process its tracer has stopped,
@@ -52,20 +53,17 @@ pub fn reap() -> io::Result<Option<(i32, i32)>> {
     }
 }
 
-/// Kills every other process in this one's PID namespace that it may signal, as the first
-/// process of its namespace, and skips the others: each that `/proc` lists. A process that
-/// another forks while `/proc` is read may be missed; freezing kills again each time a child is
-/// reaped ([`Commands::freeze`](crate::commands::Commands::freeze)). Where something other than
-/// the user's rights keeps it from killing a process, such as a security module's policy, it may
-/// fail. Every process is tried, and the first failure is returned.
-pub fn kill_all_others() -> io::Result<()> {
+/// A process that another forks while `/proc` is read may be missed; freezing kills again each time
+/// a child is reaped ([`Commands::freeze`](crate::commands::Commands::freeze)).
+pub fn kill_all_others(spared: Option<Pid>) -> io::Result<()> {
     let own = process::getpid();
     let mut outcome = Ok(());
     for entry in fs::read_dir("/proc")? {
         // Each process is listed by its ID, among files of other names.
         let name = entry?.file_name();
         let pid = (name.to_str()).and_then(|name| name.parse().ok());
-        let Some(pid) = pid.and_then(Pid::from_raw).filter(|&pid| pid != own) else {
+        let others = |&pid: &Pid| pid != own && Some(pid) != spared;
+        let Some(pid) = pid.and_then(Pid::from_raw).filter(others) else {
             continue;
         };
         // One this process may not signal is skipped, as is one gone since `/proc` listed it.
@@ -115,6 +113,24 @@ pub fn become_user(uid: u32, gid: u32) -> io::Result<()> {
     thread::set_thread_res_gid(gid, gid, gid)?;
     thread::set_thread_res_uid(uid, uid, uid)?;
     Ok(())
+}
+
+/// A mount may refuse what the mode allows.
+pub fn writable(path: &Path) -> bool {
+    accessat(CWD, path, Access::WRITE_OK, AtFlags::EACCESS).is_ok()
+}
+
+/// Threads that run already keep their capabilities.
+pub fn renounce() -> io::Result<()> {
+    let none = CapabilitySet::empty();
+    thread::set_no_new_privs(true)?;
+    // An ambient capability goes with its permitted one.
+    let sets = CapabilitySets {
+        effective: none,
+        permitted: none,
+        inheritable: none,
+    };
+    Ok(thread::set_capabilities(None, sets)?)
 }
 
 /// Makes this process non-dumpable, so that the commands it starts, though they run as the

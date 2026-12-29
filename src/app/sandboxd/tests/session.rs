@@ -28,8 +28,8 @@ use schema::ir::{AbsolutePath, Argv, Env, EnvVar, Name};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
     Admission, Entry, ExitStatus, FromSandbox, Launch, RelativePath, Root, SANDBOXD_GIVEN,
-    SANDBOXD_GRANT, SOCKET_NAME, SocketDial, ToSandbox, dir_mode, file_mode, read_admission,
-    read_hello,
+    SANDBOXD_GRANT, SANDBOXD_PATH, SOCKET_NAME, SocketDial, ToSandbox, dir_mode, file_mode,
+    read_admission, read_hello,
 };
 use serde_json::json;
 use stdx::Deadline;
@@ -493,6 +493,65 @@ fn serves_the_peer_with_its_grant_alone() {
 
     let unclaimed = start(unlistened(), -60);
     assert!(ended(unclaimed).starts_with("exit status: 1"));
+}
+
+#[test]
+fn ends_by_itself_at_the_hard_end() {
+    let mut sandboxd = process::command(env!("CARGO_BIN_EXE_sandboxd"), PATH_ONLY);
+    sandboxd.args(["serve", "--by-unix-seconds", &unix_seconds(3600)]);
+    sandboxd.args(["--until-unix-seconds", &unix_seconds(2)]);
+    assert_eq!(exited(&mut sandboxd.spawn().unwrap()).code(), Some(1));
+}
+
+#[test]
+#[ignore = "needs Docker: run cargo xtask live containerd"]
+fn serves_in_a_closed_container_alone() {
+    let dir = TestDir::new();
+    let sandboxd = dir.path().join("sandboxd");
+    fs::copy(test_support::sandboxd(), &sandboxd).unwrap();
+    fs::set_permissions(&sandboxd, fs::Permissions::from_mode(0o777)).unwrap();
+    let mount = format!("--volume={}:{SANDBOXD_PATH}", sandboxd.display());
+    let read_only = format!("{mount}:ro");
+    let docker = |args: &[&str]| {
+        let mut docker = process::command("docker", Environment::Only(&["HOME", "PATH"]));
+        let output = docker.args(args).stdin(Stdio::null()).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.success(), said.trim().to_owned())
+    };
+    let (by, until) = (unix_seconds(60), unix_seconds(3600));
+    let said = |options: [&str; 5]| {
+        let mut run = vec!["run", "--detach"];
+        run.extend(options.iter().filter(|option| !option.is_empty()));
+        run.extend([test_support::BUSYBOX_IMAGE, SANDBOXD_PATH, "serve"]);
+        run.extend(["--by-unix-seconds", &by, "--until-unix-seconds", &until]);
+        let (started, id) = docker(&run);
+        assert!(started, "{options:?}");
+        let (_, said) = docker(&["exec", "--interactive", &id, SANDBOXD_PATH, "stdio"]);
+        docker(&["rm", "--force", &id]);
+        said
+    };
+    let closed = [
+        "--network=none",
+        "--memory=256m",
+        "--user=1234:1235",
+        "--tmpfs=/pumpkin:uid=1234",
+        &read_only,
+    ];
+    let served = said(closed);
+    assert!(served.contains("{}"), "{served}");
+    for (at, open, why) in [
+        (0, "", "a network"),
+        (1, "--init", "first process"),
+        (1, "", "holds no limit"),
+        (2, "", "as root"),
+        (3, "--volume=/etc:/pumpkin:ro", "holds files"),
+        (4, &mount, "could replace"),
+    ] {
+        let mut options = closed;
+        options[at] = open;
+        let said = said(options);
+        assert!(said.contains(why), "{options:?}: {said}");
+    }
 }
 
 fn unix_seconds(offset: i64) -> String {

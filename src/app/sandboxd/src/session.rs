@@ -1,11 +1,11 @@
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
-use std::{fmt, thread};
 
-use carrier::Carried;
 use process::{Bound, Environment, Run, printed};
+use rustix::process::Pid;
 use schema::frame;
 use schema::ir::GpuModel;
 use schema::sandbox::{FromSandbox, Hello, MAX_HELLO_BYTES, ToSandbox};
@@ -21,14 +21,14 @@ use crate::ops::Ops;
 const GPUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn serve(
-    (carried, at): (Carried, &dyn fmt::Display),
+    (input, mut output): (impl Read, impl Write + Send + 'static),
     gpus: Option<Vec<GpuModel>>,
     (serve_ops, serve_model): (bool, bool),
+    carrier: Option<Pid>,
 ) -> Result<(), String> {
-    let opening = format_args!("opening the session with the gateway at {at} failed");
-    open(&carried, &hello(gpus)).context(opening)?;
-    let connection = Arc::new((carried, Mutex::new(())));
-    let sender = Sender(Arc::clone(&connection));
+    frame::write(&mut output, &hello(gpus), &[])
+        .context("opening the session with the gateway failed: sending the hello failed")?;
+    let sender = Sender(Arc::new(Mutex::new(Box::new(output))));
     let ops = Ops::default();
     if serve_ops {
         ops.serve(sender.clone()).context("serving ops failed")?;
@@ -38,8 +38,8 @@ pub fn serve(
         let served = model.serve(sender.clone());
         served.context("serving the model endpoint failed")?;
     }
-    let commands =
-        Commands::start_reaping(sender.clone(), serve_ops).context("starting the reaper failed")?;
+    let commands = Commands::start_reaping(sender.clone(), serve_ops, carrier)
+        .context("starting the reaper failed")?;
     let mut session = Session {
         sender,
         commands,
@@ -47,7 +47,7 @@ pub fn serve(
         model,
         puts: Puts::default(),
     };
-    let served = session.serve(&mut BufReader::new(&connection.0));
+    let served = session.serve(&mut BufReader::new(input));
     // The op in flight, the callers waiting their turns and the model requests in flight end as
     // `sandboxd` exits, which closes their connections.
     session.commands.kill_all();
@@ -79,17 +79,13 @@ fn hello(gpus: Option<Vec<GpuModel>>) -> Hello {
     Hello { gpus: None }
 }
 
-fn open(mut carried: &Carried, hello: &Hello) -> Result<(), String> {
-    frame::write(&mut carried, hello, &[]).context("sending the hello failed")
-}
-
+// Locked for a whole frame, so that the frames of different threads don't interleave.
 #[derive(Clone)]
-pub struct Sender(Arc<(Carried, Mutex<()>)>);
+pub struct Sender(Arc<Mutex<Box<dyn Write + Send>>>);
 
 impl Sender {
     pub fn send(&self, message: &FromSandbox, body: &[u8]) -> io::Result<()> {
-        let _guard = unpoisoned(self.0.1.lock());
-        frame::write(&mut &self.0.0, message, body)
+        frame::write(&mut *unpoisoned(self.0.lock()), message, body)
     }
 
     pub fn reply(&self, stream: u32, outcome: Result<(), String>) -> io::Result<()> {

@@ -23,6 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::{env, io, thread};
 
 use process::Environment;
+use rustix::process::Pid;
 use schema::ir::Env;
 use schema::sandbox::op::REASON_BYTES;
 use schema::sandbox::{ExitStatus, FromSandbox, Launch, SANDBOXCTL_PATH};
@@ -57,6 +58,7 @@ struct State {
     /// it. Each leads a process group of its own.
     running: BTreeMap<i32, u32>,
     frozen: bool,
+    carrier: Option<Pid>,
 }
 
 impl Shared {
@@ -70,12 +72,15 @@ impl Shared {
 }
 
 impl Commands {
-    /// Starts the thread that reaps children and reports exits through `sender`. If a wait for
-    /// a child fails, the thread kills the commands and ends `sandboxd`.
-    pub fn start_reaping(sender: Sender, serve_ops: bool) -> io::Result<Self> {
+    pub fn start_reaping(
+        sender: Sender,
+        serve_ops: bool,
+        carrier: Option<Pid>,
+    ) -> io::Result<Self> {
         let state = State {
             running: BTreeMap::new(),
             frozen: false,
+            carrier,
         };
         let shared = Arc::new(Shared {
             state: Mutex::new(state),
@@ -168,7 +173,7 @@ impl Commands {
 /// other alive, and the first failure is returned.
 fn kill_everything(state: &State) -> io::Result<()> {
     if sys::gets_orphans()? {
-        return sys::kill_all_others();
+        return sys::kill_all_others(state.carrier);
     }
     let killed = state.running.keys().copied().map(process::kill_group);
     killed.fold(Ok(()), Result::and)

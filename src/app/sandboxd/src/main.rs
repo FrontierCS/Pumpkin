@@ -19,6 +19,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use carrier::Carried;
+use flags::{At, SandboxdCmd};
 use schema::ir::{CompanionName, User};
 use schema::sandbox::{
     Attestation, PRESENTATION_TIMEOUT, RegistrationGrant, SANDBOXD_ATTESTATION, SANDBOXD_GIVEN,
@@ -35,6 +36,7 @@ mod ctl;
 mod files;
 mod model;
 mod ops;
+mod serve;
 mod session;
 mod sys;
 
@@ -63,50 +65,70 @@ mod flags {
         /// Serves a sandbox's session as its supervisor, until the gateway ends it. Exits with
         /// 0 then, and with 1 on any error, bad arguments included.
         cmd sandboxd {
-            /// The gateway's address, over which the session runs: the absolute path of the
-            /// sandbox's own Unix socket, or a TCP address, such as `192.0.2.1:7433`. Over TCP,
-            /// sandboxd presents the attestation that the environment's SANDBOXD_ATTESTATION
-            /// holds, which it keeps from the commands it starts.
-            required gateway: Address
-            /// Listens at the gateway's address, a TCP address of the sandbox's own, such as
-            /// `0.0.0.0:7434`, rather than dial it, until --by, and serves the first peer that
-            /// presents the grant that SANDBOXD_GRANT holds as it connects, giving each peer 15 s,
-            /// and no time past that deadline, to present it.
-            /// Refused with a Unix socket's path.
-            optional --listen
-            /// With --listen, which needs it, when its start is due by, in whole seconds since the
-            /// Unix epoch, as the host's clock reads it: a sandboxd that no peer has claimed a
-            /// minute after it exits with 1, since the gateway that would claim it gives up then,
-            /// which ends a sandbox that its provider made too late. Refused without --listen.
-            optional --by seconds: u64
-            /// With --listen, serves the session under TLS, as a companion behind its sandbox's
-            /// relay does. SANDBOXD_TLS_CERTIFICATE and SANDBOXD_TLS_KEY hold the certificate
-            /// and its PKCS #8 key, each as the lowercase hexadecimal digits of its DER. No
-            /// command that sandboxd starts gets either. Refused without --listen.
-            optional --tls
-            /// With --listen, relays at this TCP address of the sandbox's own, such as
-            /// `0.0.0.0:7435`, from before it listens for the gateway. A connection there first
-            /// names a companion, in a line. It is then carried to that companion's sandboxd, or
-            /// closed. Needs --relayed. Refused without --listen, and with --tls.
-            optional --relay address: SocketAddr
-            /// A companion that --relay carries connections to, by its name, which must resolve
-            /// within the sandbox. It carries one connection a companion at a time. Repeatable,
-            /// once for each companion. Refused without --relay.
-            repeated --relayed companion: Companion
-            /// Becomes this user, `uid:gid`, each a number but 0, as sandboxd starts, which must be
-            /// as root, having given the user /pumpkin, made if absent: no command, nor sandboxd,
-            /// then keeps or regains a privilege. Freezing then kills every other process of the
-            /// user, whether or not sandboxd is its sandbox's first process.
-            optional --user user: RoleUser
-            /// Serves ops, which callers in the sandbox make through `sandboxctl`, at
-            /// /pumpkin/sandboxctl/socket. sandboxd makes its directory, which must not exist
-            /// yet, closed to all but its own user. Without it, nothing in the sandbox can make
-            /// an op.
-            optional --ops
-            /// Serves the model endpoint, through which a harness in the sandbox makes model
-            /// requests, at http://127.0.0.1:11235. The gateway must accept the session to take
-            /// them, or the first ends it. Without it, nothing in the sandbox can make one.
-            optional --model
+            /// Serves the session with a gateway at an address.
+            default cmd at {
+                /// The gateway's address, over which the session runs: the absolute path of the
+                /// sandbox's own Unix socket, or a TCP address, such as `192.0.2.1:7433`. Over TCP,
+                /// sandboxd presents the attestation that the environment's SANDBOXD_ATTESTATION
+                /// holds, which it keeps from the commands it starts.
+                required gateway: Address
+                /// Listens at the gateway's address, a TCP address of the sandbox's own, such as
+                /// `0.0.0.0:7434`, rather than dial it, until --by, and serves the first peer that
+                /// presents the grant that SANDBOXD_GRANT holds as it connects, giving each peer 15 s,
+                /// and no time past that deadline, to present it.
+                /// Refused with a Unix socket's path.
+                optional --listen
+                /// With --listen, which needs it, when its start is due by, in whole seconds since the
+                /// Unix epoch, as the host's clock reads it: a sandboxd that no peer has claimed a
+                /// minute after it exits with 1, since the gateway that would claim it gives up then,
+                /// which ends a sandbox that its provider made too late. Refused without --listen.
+                optional --by seconds: u64
+                /// With --listen, serves the session under TLS, as a companion behind its sandbox's
+                /// relay does. SANDBOXD_TLS_CERTIFICATE and SANDBOXD_TLS_KEY hold the certificate
+                /// and its PKCS #8 key, each as the lowercase hexadecimal digits of its DER. No
+                /// command that sandboxd starts gets either. Refused without --listen.
+                optional --tls
+                /// With --listen, relays at this TCP address of the sandbox's own, such as
+                /// `0.0.0.0:7435`, from before it listens for the gateway. A connection there first
+                /// names a companion, in a line. It is then carried to that companion's sandboxd, or
+                /// closed. Needs --relayed. Refused without --listen, and with --tls.
+                optional --relay address: SocketAddr
+                /// A companion that --relay carries connections to, by its name, which must resolve
+                /// within the sandbox. It carries one connection a companion at a time. Repeatable,
+                /// once for each companion. Refused without --relay.
+                repeated --relayed companion: Companion
+                /// Becomes this user, `uid:gid`, each a number but 0, as sandboxd starts, which must be
+                /// as root, having given the user /pumpkin, made if absent: no command, nor sandboxd,
+                /// then keeps or regains a privilege. Freezing then kills every other process of the
+                /// user, whether or not sandboxd is its sandbox's first process.
+                optional --user user: RoleUser
+                /// Serves ops, which callers in the sandbox make through `sandboxctl`, at
+                /// /pumpkin/sandboxctl/socket. sandboxd makes its directory, which must not exist
+                /// yet, closed to all but its own user. Without it, nothing in the sandbox can make
+                /// an op.
+                optional --ops
+                /// Serves the model endpoint, through which a harness in the sandbox makes model
+                /// requests, at http://127.0.0.1:11235. The gateway must accept the session to take
+                /// them, or the first ends it. Without it, nothing in the sandbox can make one.
+                optional --model
+            }
+            /// Serves one session as the first process of a closed container, which ends with it. It
+            /// refuses one that isn't closed.
+            cmd serve {
+                /// When to give up on a session, with a minute's slack.
+                required --by-unix-seconds seconds: u64
+                /// When to end the container, whatever its session does.
+                required --until-unix-seconds seconds: u64
+                /// Allows a network that leads to the sandbox's companions alone.
+                optional --companions
+                /// Serves ops, as `at` does.
+                optional --ops
+                /// Serves the model endpoint, as `at` does.
+                optional --model
+            }
+            /// Carries the session of the container's `sandboxd serve` over the standard input and
+            /// output.
+            cmd stdio {}
         }
     }
     // generated start
@@ -114,6 +136,18 @@ mod flags {
     // Run `env UPDATE_XFLAGS=1 cargo build` to regenerate.
     #[derive(Debug)]
     pub struct Sandboxd {
+        pub subcommand: SandboxdCmd,
+    }
+
+    #[derive(Debug)]
+    pub enum SandboxdCmd {
+        At(At),
+        Serve(Serve),
+        Stdio(Stdio),
+    }
+
+    #[derive(Debug)]
+    pub struct At {
         pub gateway: Address,
 
         pub listen: bool,
@@ -125,6 +159,18 @@ mod flags {
         pub ops: bool,
         pub model: bool,
     }
+
+    #[derive(Debug)]
+    pub struct Serve {
+        pub by_unix_seconds: u64,
+        pub until_unix_seconds: u64,
+        pub companions: bool,
+        pub ops: bool,
+        pub model: bool,
+    }
+
+    #[derive(Debug)]
+    pub struct Stdio;
 
     impl Sandboxd {
         #[allow(dead_code)]
@@ -158,17 +204,7 @@ fn main() -> ExitCode {
         return ctl::main(args);
     }
     let given = Given::take();
-    let flags::Sandboxd {
-        gateway,
-        listen,
-        by,
-        tls,
-        relay,
-        relayed,
-        user,
-        ops,
-        model,
-    } = match flags::Sandboxd::from_vec(args) {
+    let flags = match flags::Sandboxd::from_vec(args) {
         Ok(flags) => flags,
         Err(error) if error.is_help() => {
             print_line(io::stdout(), error);
@@ -181,31 +217,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Some(RoleUser(user)) = user
-        && let Err(error) = become_role(user)
-    {
-        eprintln!("sandboxd: {error}");
-        return ExitCode::FAILURE;
-    }
-    // After the user is become, as becoming one may make the process dumpable again.
-    if let Err(error) = sys::make_non_dumpable() {
-        eprintln!("sandboxd: making the process non-dumpable failed: {error}");
-        return ExitCode::FAILURE;
-    }
-    let relaying = relaying(relay, relayed, listen, tls);
-    let gateway = relaying.and_then(|relaying| {
-        let gateway = gateway_of(gateway, listen, by, tls, given?)?;
-        // Before `sandboxd` listens for the gateway, which so finds the relay once it has met it.
-        if let Some((address, relayed)) = relaying {
-            carrier::relay(address, relayed)?;
-        }
-        Ok(gateway)
-    });
-    let served = gateway.and_then(|gateway| {
-        // Query GPUs before connecting so slow `nvidia-smi` startup doesn't stall the hello.
-        let gpus = session::gpus();
-        session::serve((gateway.meet()?, &gateway), gpus, (ops, model))
-    });
+    let served = match flags.subcommand {
+        SandboxdCmd::At(flags) => serve_at(flags, given),
+        SandboxdCmd::Serve(flags) => serve::serve(&flags),
+        SandboxdCmd::Stdio(_) => serve::stdio(),
+    };
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -213,6 +229,36 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn serve_at(flags: At, given: Result<Given, String>) -> Result<(), String> {
+    let At {
+        gateway,
+        listen,
+        by,
+        tls,
+        relay,
+        relayed,
+        user,
+        ops,
+        model,
+    } = flags;
+    if let Some(RoleUser(user)) = user {
+        become_role(user)?;
+    }
+    // After the user is become, as becoming one may make the process dumpable again.
+    sys::make_non_dumpable().context("making the process non-dumpable failed")?;
+    let relaying = relaying(relay, relayed, listen, tls)?;
+    let gateway = gateway_of(gateway, listen, by, tls, given?)?;
+    // Before `sandboxd` listens for the gateway, which so finds the relay once it has met it.
+    if let Some((address, relayed)) = relaying {
+        carrier::relay(address, relayed)?;
+    }
+    // Query GPUs before connecting so slow `nvidia-smi` startup doesn't stall the hello.
+    let gpus = session::gpus();
+    // Leaked, as its one session lasts as long as the process.
+    let carried: &Carried = Box::leak(Box::new(gateway.meet()?));
+    session::serve((carried, carried), gpus, (ops, model), None)
 }
 
 fn gateway_of(
