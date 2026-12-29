@@ -110,8 +110,8 @@ pub fn allowed(asked: &Asked, request: &Request, port: u16, at: &next::At) -> Re
                 "start it from the page that `pumpkin view` serves, or run a command that reaches \
                  it, which starts it: {}",
                 match at {
-                    next::At::Controller { .. } => next::of_runs("ls", at),
-                    next::At::Runs(_) => "pumpkin ls".to_owned(),
+                    next::At::Controller { .. } => next::of_runs("view", at),
+                    next::At::Runs(_) => "pumpkin view".to_owned(),
                 }
             ),
         ),

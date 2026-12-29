@@ -1195,7 +1195,7 @@ fn cancels_a_run() {
             {"error":"`/api/runs` is read by `GET`: only a run's cancel, `/api/runs/<id>/cancel`, and the controller's start, `/api/controller/start`, take `POST`"}
             POST /api/controller/start [("Origin", "<page>")]
             HTTP/1.1 404 Not Found
-            {"error":"this view serves the runs of a directory, `runs`, not a controller's: start a controller by a command that reaches it, which starts it: pumpkin ls"}
+            {"error":"this view serves the runs of a directory, `runs`, not a controller's: start a controller by a command that reaches it, which starts it: pumpkin view"}
             GET /api/runs/<id>/cancelling []
             HTTP/1.1 404 Not Found
             {"error":"the page started no cancel of run <id>: cancel it from the page, by POST /api/runs/<id>/cancel"}

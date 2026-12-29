@@ -13,23 +13,6 @@ const VALID_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const VALID_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 #[test]
-fn settings_name_the_containerd_daemon_in_its_provider() {
-    let mut settings: toml::Table = toml::from_str(
-        "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n\n\
-         [containerd]\nsocket = \"/run/containerd/containerd.sock\"\n\n\
-         [providers.local.containerd]\n",
-    )
-    .unwrap();
-    let refused = config::remove_unknown(&mut settings).unwrap_err();
-    assert_eq!(
-        refused,
-        "the containerd daemon's `socket` and `namespace` belong in \
-         `[providers.local.containerd]`, not `[containerd]`: move them there, and remove \
-         `[containerd]`"
-    );
-}
-
-#[test]
 fn settings_envelope_and_drain() {
     assert_eq!(aws_host::ENVELOPES.oldest.to_string(), "2.0");
     assert_eq!(aws_host::ENVELOPES.newest.to_string(), "2.0");

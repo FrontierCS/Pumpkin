@@ -172,12 +172,12 @@ variable "pumpkin_release" {
 }
 
 variable "members" {
-  description = "The team's members, by name, each with the `ssh-ed25519` lines of their machines' `~/.config/pumpkin/ssh/key.pub`. The controller admits only these keys."
+  description = "The team's members, by name, each with the `ssh-ed25519` public keys of their machines, such as `~/.ssh/id_ed25519.pub`. The controller admits only these keys."
   type        = map(list(string))
 
   validation {
     condition     = alltrue([for key in flatten(values(var.members)) : !strcontains(key, "\n")])
-    error_message = "A member's key holds a newline, which would list a line of its own: give each key as the one line of its machine's `~/.config/pumpkin/ssh/key.pub`."
+    error_message = "A member's key holds a newline, which would list a line of its own: give each key as one line."
   }
 }
 

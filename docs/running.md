@@ -55,7 +55,7 @@ sh -eu -c '
 
 Keep `pumpkin` and `.pumpkinversion` together, and replace both at once. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Launchers with the same pin share one install in the user's cache directory. `pumpkin help` names the directory of the release's docs.
 
-The launcher creates `.pumpkin/` beside itself. It holds build and provider state, and [the records](record.md) of its runs. The release cache, container images, and any `--runs` directory live elsewhere. The SSH client keys for controllers, and the controllers' pinned host keys, live under `~/.config/pumpkin/`.
+The launcher creates `.pumpkin/` beside itself. It holds build and provider state, and [the records](record.md) of its runs. The release cache, container images, and any `--runs` directory live elsewhere.
 
 ## The machine's configuration
 
@@ -117,4 +117,4 @@ On a controller, `reap` cleans up only the runs that the client's Pumpkin build 
 | 0 | The command did what it was asked. `view` never exits so: it serves until a signal stops it. |
 | 1 | An error, which a `pumpkin:` line on the standard error explains. For `wait` and `run --wait`, also a run that failed, was interrupted or was lost. |
 | 2 | A usage error. |
-| 3 | An outcome short of success: for `wait` and `run --wait`, a run that finished without a result; for `cancel`, and for `reap` when nothing else failed, a provider that they can't reach, which they name, so what a run left there may remain. |
+| 3 | An outcome short of success: for `wait` and `run --wait`, a run that finished without a result; for `cancel`, and for `reap` when nothing else failed, a provider that they can't reach, which they name, so what a run left there may remain; for `ls` and `show`, a controller that doesn't answer, so they read only the runs copied here. |

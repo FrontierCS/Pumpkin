@@ -6,7 +6,7 @@ This guide is for anyone changing Pumpkin's Rust code. The [writing guide](writi
 
 Parse input into types that express what the rest of the program can rely on. See [Parse, don't validate](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/).
 
-A controller's configuration names it under the key of how the client finds it: `aws` with a region, or `ssh` with an address. serde refuses both or neither, and a Modal part beside an address has no key to go under, so no caller handles the impossible cases. [Controller table](../../src/app/config/src/lib.rs)
+A provider's settings go under the key of its kind, such as `[providers.<name>.modal]`. serde refuses two kinds or none, so no caller handles the impossible cases. [Provider kinds](../../src/app/config/src/lib.rs)
 
 Prefer exhaustive matches, so the compiler finds the callers a new variant affects.
 

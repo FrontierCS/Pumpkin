@@ -1,6 +1,7 @@
 //! Tries Pumpkin on a real controller.
 
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 use std::{env, fs};
 
@@ -19,13 +20,25 @@ pub fn controller() -> Result<()> {
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     let home = live.join("home");
     let config = home.join(".config/pumpkin");
-    fs::create_dir_all(config.join("ssh"))?;
-    let client = format!("[controllers.lab.ssh]\naddress = \"127.0.0.1:{port}\"\n");
+    fs::create_dir_all(&config)?;
+    let client = format!("[controllers.lab]\naddress = \"ssh://pumpkin@127.0.0.1:{port}\"\n");
     fs::write(config.join("pumpkin.toml"), client)?;
     let mut keygen = Command::new("ssh-keygen");
     keygen.args(["-q", "-t", "ed25519", "-N", "", "-f"]);
-    run(keygen.arg(config.join("ssh/key")))?;
-    let key = fs::read_to_string(config.join("ssh/key.pub"))?;
+    run(keygen.arg(home.join("key")))?;
+    let key = fs::read_to_string(home.join("key.pub"))?;
+    // `ssh` finds its configuration by the user, not by `HOME`, and the user's own stays as it is.
+    let ssh = format!(
+        "#!/bin/sh\nexec /usr/bin/ssh -F /dev/null -i '{home}/key' -o IdentitiesOnly=yes \
+         -o UserKnownHostsFile='{home}/known_hosts' -o StrictHostKeyChecking=accept-new \"$@\"\n",
+        home = home.display()
+    );
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    fs::write(bin.join("ssh"), ssh)?;
+    fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o755))?;
+    let path = env::var_os("PATH").unwrap_or_default();
+    let path = env::join_paths([bin].into_iter().chain(env::split_paths(&path)))?;
 
     run(Command::new("cp")
         .args(["--recursive", "deploy"])
@@ -61,7 +74,7 @@ pub fn controller() -> Result<()> {
     let mut pumpkin = Command::new(live.join(".pumpkin/bin/pumpkin"));
     pumpkin.args(["run", "--wait", "--controller", "lab"]);
     pumpkin.arg("src/tools/xtask/src/live/smoke/task.star");
-    run(pumpkin.env("HOME", &home))?;
+    run(pumpkin.env("HOME", &home).env("PATH", path))?;
     run(&mut compose(&["down", "--volumes"]))?;
     let image = format!("{project}-controller");
     run(Command::new("nerdctl").args(["image", "rm", &image]))

@@ -19,7 +19,7 @@ use rustix::io::Errno;
 use schema::frame::{self, MAX_BODY_BYTES};
 use serde::de::DeserializeOwned;
 
-use crate::said::{Said, Saying, ssh_failed};
+use crate::said::{Said, Saying};
 
 /// An `ssh` that runs [`command`], and its standard input and output, until the link is dropped,
 /// which ends the `ssh`.
@@ -87,7 +87,7 @@ impl Link {
     pub fn said(&mut self, error: &Unanswered) -> Said {
         let mut said = (self.said).taken(matches!(error, Unanswered::Unreached(_)));
         self.end();
-        said.ssh_failed = matches!(self.child.wait(), Ok(status) if ssh_failed(status));
+        said.status = self.child.wait().ok().and_then(|status| status.code());
         said
     }
 

@@ -14,7 +14,7 @@ pub fn job(reached: &mut Reached, build: &Build, id: &RunTag) -> Result<Finished
     let mut relay = Relay::new(io::stderr());
     let what = format!("following job {id}");
     reached
-        .carrying_on(build, &what, |reached, linked, _, progress| {
+        .carrying_on(build, &what, |reached, linked, progress| {
             // Showing the log is best effort, as `say` is.
             let show = |output: Output<'_>| match output {
                 Output::Logged(bytes) => {

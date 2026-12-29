@@ -69,7 +69,7 @@ impl Members {
                 return Err(format!(
                     "{at}: member `{member}`'s key is not an ed25519 public key: expected \
                      `ssh-ed25519 <{BLOB_CHARS} characters of base64>` and an optional comment \
-                     of printable ASCII, as `~/.config/pumpkin/ssh/key.pub` holds"
+                     of printable ASCII, as `ssh-keygen -t ed25519` makes"
                 ));
             };
             if !blobs.insert(blob) {

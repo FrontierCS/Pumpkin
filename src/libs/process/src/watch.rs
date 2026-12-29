@@ -1,7 +1,3 @@
-//! Following a run's child on this thread alone: feeding it its input and reading its outputs as
-//! each pipe is ready, until its pipes closed and it exited, or it reached its bound; then killing
-//! what is left of its group, and reaping it.
-//!
 //! No pipe is left to a thread of its own, so a pipe that a process the command started holds open
 //! keeps nothing waiting past the bound.
 
@@ -18,7 +14,6 @@ use std::time::Duration;
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::process::Pid;
-use stdx::Deadline;
 
 use super::{FIRST_PAUSE, MAX_PAUSE, kill_group, waitid_exited_nowait};
 
@@ -29,15 +24,18 @@ const MAX_CAPTURED_BYTES: usize = 128 * 1024 * 1024;
 // Each wait is given to `poll` in nanoseconds alone.
 const _: () = assert!(MAX_PAUSE.as_secs() == 0);
 
-/// The output of `child`, which leads a process group, or `None` if it reached its bound, `by`.
-pub fn to_end(mut child: Child, by: Deadline, input: &[u8]) -> io::Result<Option<Output>> {
+pub fn to_end(
+    mut child: Child,
+    given_up: impl Fn() -> bool,
+    input: &[u8],
+) -> io::Result<Option<Output>> {
     let mut stdin = Feeding {
         pipe: child.stdin.take().map(file),
         input,
     };
     let mut stdout = Reading::new(child.stdout.take().map(file), "output");
     let mut stderr = Reading::new(child.stderr.take().map(file), "error");
-    let ended = ended(&child, by, &mut stdin, &mut stdout, &mut stderr);
+    let ended = ended(&child, given_up, &mut stdin, &mut stdout, &mut stderr);
     // Until the leader is reaped, its ID cannot name another group.
     kill_group(child.id().cast_signed())?;
     let status = child.wait()?;
@@ -48,10 +46,9 @@ pub fn to_end(mut child: Child, by: Deadline, input: &[u8]) -> io::Result<Option
     }))
 }
 
-/// Whether `child` exited and each of its pipes closed before `by`.
 fn ended(
     child: &Child,
-    by: Deadline,
+    given_up: impl Fn() -> bool,
     stdin: &mut Feeding<'_>,
     stdout: &mut Reading,
     stderr: &mut Reading,
@@ -78,10 +75,10 @@ fn ended(
         if pipes.is_empty() && waitid_exited_nowait(Pid::from_child(child))? {
             return Ok(true);
         }
-        let Some(left) = by.remaining() else {
+        if given_up() {
             return Ok(false);
-        };
-        wait(&mut pipes, pause.min(left))?;
+        }
+        wait(&mut pipes, pause)?;
         pause = (pause * 2).min(MAX_PAUSE);
     }
 }

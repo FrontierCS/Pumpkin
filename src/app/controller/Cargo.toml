@@ -8,8 +8,6 @@ test = false
 doctest = false
 
 [dependencies]
-aws.workspace = true
-aws-host.workspace = true
 config.workspace = true
 controller-link.workspace = true
 controller-protocol.workspace = true
@@ -22,7 +20,7 @@ provider.workspace = true
 reap.workspace = true
 retention.workspace = true
 runtime.workspace = true
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "process"] }
 schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true

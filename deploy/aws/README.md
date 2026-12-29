@@ -9,7 +9,7 @@ Admit only members who trust one another. Every member's jobs run as the control
 ## Cost
 
 - The controller, an `m7i.4xlarge` by default, is billed while it runs. The [idle timer](../../docs/controller.md#ec2-timers) stops it after a period without jobs or SSH sessions.
-- Its volumes are billed whether or not it runs.
+- Its volumes and its Elastic IP address are billed whether or not it runs.
 - A class without `usd_per_hour` is left out of the costs in `ls` and run summaries. To count a class's sandboxes, give it its price.
 - Not included: sandbox instances (shutdown scheduled for the run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last)), ECR storage, AMI snapshots, and Modal.
 
@@ -52,8 +52,8 @@ The administrator needs Terraform 1.15.9 or later. Keep the team's root in its o
 
 1. Copy the [minimal team root](examples/team/main.tf). Use the release URL shown beside `source` and substitute your tag. Set the provider region, team name, VPC, public subnet, and `modal_workspaces` (workspace IDs or `[]`). Replace the example `classes` with the classes of EC2 sandbox your tasks need, under names of your choosing. See [module inputs](variables.tf).
 2. In `terraform.tfvars`, set `pumpkin_release` to the complete line of that release's `pumpkinversion` asset, as a string: `pumpkin_release = "<url> <sha256>"`. This pins the controller installation.
-3. Replace the example `members` with each member's public keys, including yours. `members = {}` admits nobody. A machine makes its key, `~/.config/pumpkin/ssh/key.pub`, on its first command that names a controller, before it looks the controller up. So members can send their keys before the first apply.
-4. Clients in the VPC reach port 22 at the controller's private address. Set `ssh_from` to external clients' address blocks, or `[]` for VPC-only access. External clients set `ssh_interface = "public_ip"` in `[controllers.<name>.aws]`.
+3. Replace the example `members` with each member's public keys, including yours. `members = {}` admits nobody.
+4. Clients in the VPC reach port 22 at the controller's private address. Set `ssh_from` to external clients' address blocks, or `[]` for VPC-only access. External clients take the public address, which a comment in `client_config` gives.
 5. Expose the [outputs](#what-the-outputs-feed) you need, following the root's `client_config` example.
 
 In the team's root, set `team` to its configured name. For an existing deployment, follow the [cutover](#cutover) before applying. The commands use `bucket` and `state_region` from [Once per account](#once-per-account), so set those again in a new shell:
@@ -69,18 +69,30 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 ### What the outputs feed
 
-- `terraform output -raw client_config` prints the `[controllers.<name>.aws]` table for each member's configuration. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.aws.modal]`, as [Configuration](../../docs/configuration.md) explains.
+- `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's configuration. Its `start` needs AWS CLI v2 on the member's machine. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.modal]`, as [Configuration](../../docs/configuration.md) explains.
 - `terraform output -raw client_policy_arn` names the IAM policy a member's machine needs. Attach it through the team's root, or set `role` to the machine's IAM role name and run `aws iam attach-role-policy --role-name "$role" --policy-arn "$(terraform output -raw client_policy_arn)"`. For an IAM user, use `attach-user-policy` with `--user-name`. See [the client policy](policies/client.json.tftpl).
 - `terraform output -raw modal_secret_command` prints the `modal secret create` command each Modal workspace runs once so Modal can pull role images from ECR.
+
+## Logging in to the controller
+
+For a step that runs a command on the controller, log in as `ubuntu` by EC2 Instance Connect, from a machine that may reach port 22. Set `team` and `region` to the deployment's, and `address` to the IP address in `client_config` that the machine reaches:
+
+```sh
+id=$(aws ec2 describe-instances --region "$region" \
+    --filters "Name=tag:Name,Values=pumpkin-$team-controller" Name=instance-state-name,Values=running \
+    --query 'Reservations[].Instances[].InstanceId' --output text)
+aws ec2-instance-connect ssh --region "$region" --instance-id "$id" --os-user ubuntu \
+    --connection-type direct --instance-ip "$address"
+```
 
 ## Members
 
 **Enroll a machine.**
 
-1. The member configures the client with the [team outputs](#what-the-outputs-feed). They run `./pumpkin ls` from a task repository pinned to the release. The first connection generates a key, is refused as expected, and prints `~/.config/pumpkin/ssh/key.pub`. They send that line to the administrator.
-2. The administrator adds it under the member's name in `members` and applies. Names start with a lowercase letter and contain 1–32 lowercase letters, digits, or hyphens. Each machine needs its own `ssh-ed25519` key.
+1. The member sends the administrator the machine's ed25519 public key, such as `~/.ssh/id_ed25519.pub`. `ssh-keygen -t ed25519` makes one.
+2. The administrator adds it under the member's name in `members` and applies. Names start with a lowercase letter and contain 1–32 lowercase letters, digits, or hyphens. On the controller, `ssh-keygen -l -f /etc/ssh/keys/ssh_host_ed25519_key.pub` prints the fingerprint of its host key, for the member.
 3. Within a minute the controller loads the list. If it is invalid, the controller keeps its last valid list. On the controller, `sudo journalctl --unit=pumpkin-members.service` gives the reason.
-4. The member retries `./pumpkin ls`.
+4. The member configures the client with the [team outputs](#what-the-outputs-feed). They run `ssh <address> true` once, with the `address` there, and accept the host key if its fingerprint is that one. Then they run `./pumpkin view` from a task repository pinned to the release.
 
 **Revoke a key.** The administrator removes its line and applies. Within a minute the controller refuses new logins with that key. Open connections stay open, but an idle `serve` connection closes after a minute.
 
@@ -91,6 +103,7 @@ If a former member may be hostile, replace the controller and its data volumes, 
 ## Checking a deployment
 
 - **What somebody changed by hand:** `terraform plan` shows it in what the module made, such as [each role's policy](policies). It doesn't show a policy that somebody attached beside that.
+- **Whether a member gets in:** the member's `./pumpkin view` connects to the controller, and starts it first if it is stopped. If the connection times out though the controller runs, the member's machine is neither in the VPC nor in a block that `ssh_from` lists.
 - **Whether the rights suffice:** run the [hello example](../../docs/examples/hello/task.star) on an EC2 class. If IAM refuses a call, for example by a policy of your organization, the run fails with AWS's message, which names the role, the action and the resource. Of ECR, it says only that the registry refused access.
 - **What shows only when it is needed:** whether Modal may pull the images, whether the controller may read the console of an instance that doesn't start, and whether the timer may end an instance. The timer does so only when neither the run's driver nor the instance itself has, and no message says that it was refused.
 
@@ -104,13 +117,13 @@ For a routine release update within the same envelope major version, update the 
 
 Use a [cutover](#cutover) for a major envelope change, a host software change, a new `controller_build_parallelism` or `controller_buildkit_*` value, an instance-type change, or an instance or volume replacement. To pick up a newer Ubuntu image at the same release, add `-replace=module.pumpkin.aws_instance.controller` to the cutover plan. Its records volume keeps run records and the host key, and its engine volume keeps BuildKit's cache and build staging.
 
-If the first boot fails, the controller powers off 30 minutes later. Read `/var/log/cloud-init-output.log` on the controller, fix the cause, then replace the instance as above.
+`terraform apply` doesn't say when the first boot fails: the controller refuses every key, and powers off 30 minutes later. Read `/var/log/cloud-init-output.log` on the controller, fix the cause, then replace the instance as above.
 
 The settings carry an `envelope` version, `M.m`. This module writes `2.0`. A job accepts settings of its own major version. Otherwise it explains how to proceed. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^2.0` for 2.0 or any later 2.x.
 
 ### Changes
 
-Changing an EC2 class or its AMI creates a launch template version for later jobs. A replaced AMI and its snapshots stay billable until you deregister it as in [Teardown](#teardown). The controller's IAM policy allows only the current instance types, so [drain](#cutover) before changing a class's instance type. To change a Modal class or profile, edit `[controllers.<name>.aws.modal]` on the client. The next job uses it.
+Changing an EC2 class or its AMI creates a launch template version for later jobs. A replaced AMI and its snapshots stay billable until you deregister it as in [Teardown](#teardown). The controller's IAM policy allows only the current instance types, so [drain](#cutover) before changing a class's instance type. To change a Modal class or profile, edit `[controllers.<name>.modal]` on the client. The next job uses it.
 
 ### Cutover
 
@@ -119,9 +132,27 @@ A cutover drains the controller first, so that no active job meets the change. [
 1. **Drain.** Set `drain = {}` (or `drain = { reason = "upgrading host" }`) in the team's module call and apply. The controller refuses new jobs and lets active jobs finish, showing the drain status and reason in `pumpkin ls` and job refusals.
 2. **Wait for active jobs.** Run `sudo pumpkin-admin active --wait` on the controller to list active jobs (their ID, member, state, release, and envelope) and wait until none remain. Ctrl-C detaches without stopping running jobs. A job whose run has started ends by the run's hard end. A job still building goes on to its build and its run.
 3. **Copy records.** Before the records volume is replaced, each member copies the records they keep. In a task repository, they set `run_id` to each run's ID and run `./pumpkin wait "$run_id"`. Check each copy in `.pumpkin/runs/<name>/<id>/`.
-4. **Plan the change.** For a release, update the module's `ref` and `pumpkin_release` together, run `terraform init -upgrade`, then `terraform plan -out=pumpkin.tfplan`. Terraform ignores changes to the instance's first-boot script, so add `-replace=module.pumpkin.aws_instance.controller` for a major envelope change, a host software change, a new `controller_build_parallelism` or `controller_buildkit_*` value, or a replaced volume. Check the plan.
-5. **Apply and verify.** While drained, run `terraform apply pumpkin.tfplan`. A new records volume brings a new SSH host key. Members confirm it with the administrator before running the `ssh-keygen -R` command in the client's refusal. Once a member's `./pumpkin ls` reaches the controller, set `drain = null` (or remove `drain`) and apply.
-6. **Update members.** For a release, members [update the launcher and pin](../../docs/running.md#installing) in each task repository.
+4. **Plan the change.** For a release, update the module's `ref` and `pumpkin_release` together, then run `terraform init -upgrade`. Run `terraform plan -out=pumpkin.tfplan`. Terraform ignores changes to the instance's first-boot script, so add `-replace=module.pumpkin.aws_instance.controller` for a major envelope change, a host software change, a new `controller_build_parallelism` or `controller_buildkit_*` value, or a replaced volume. Check the plan.
+5. **Apply.** While drained, run `terraform apply pumpkin.tfplan`. A new records volume brings a new SSH host key. Members confirm it with the administrator before running the `ssh-keygen -R` command that `ssh` prints.
+6. **Update members.** For a release, members [update the launcher and pin](../../docs/running.md#installing) in each task repository. If `client_config` changed, they replace their `[controllers.<name>]` table.
+7. **End the drain.** Once a member's `./pumpkin ls` reaches the controller, set `drain = null` (or remove `drain`) and apply.
+
+### From a deployment before December 29, 2026
+
+Follow the [cutover](#cutover). Before you apply:
+
+- See that the region has room for one more Elastic IP address. If AWS refuses it, the old controller is already gone. These print how many the account has there, and how many it may have:
+
+  ```sh
+  aws ec2 describe-addresses --region "$region" --query 'length(Addresses)'
+  aws service-quotas get-service-quota --region "$region" --service-code ec2 \
+      --quota-code L-0263D0A3 --query Quota.Value
+  ```
+
+- Once no job is active, have each member who runs roles on Modal run `./pumpkin reap`, which deletes the sandboxes that a lost run left there. After the apply, the older build can send the controller no Modal credentials, so such sandboxes stay, and are billed, until the run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last).
+- Have members leave the controller alone until they have the new release and table. Each command of the older one, even `ls`, starts the controller while the apply takes it down, which then takes minutes longer.
+
+Members rename `[controllers.<name>.aws.modal]` to `[controllers.<name>.modal]`. To reap a run that the drain left behind, use the build that ran it, with the new `address` in a table named `[controllers.<name>.ssh]`.
 
 ## Teardown
 

@@ -8,14 +8,11 @@ doctest = false
 
 [dependencies]
 aws.workspace = true
-config.workspace = true
 controller-protocol.workspace = true
 host.workspace = true
 install.workspace = true
-jiff.workspace = true
 jobs.workspace = true
 process.workspace = true
-serde.workspace = true
 stdx.workspace = true
 tempfile.workspace = true
 voice.workspace = true

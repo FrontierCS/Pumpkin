@@ -117,15 +117,10 @@ pub fn send(
     };
     let request = StartRequest::encode(&start, &mut body)?;
     let mut left = None;
-    match reached.carrying_on(
-        &build,
-        "starting the job",
-        |reached, linked, at, advanced| {
-            let peer = (&build, at);
-            upload::send(linked, reached, &tree.hashed, peer, &mut left, advanced)?;
-            linked.ask_with_body(reached, request, &body)
-        },
-    )?? {
+    match reached.carrying_on(&build, "starting the job", |reached, linked, advanced| {
+        upload::send(linked, reached, &tree.hashed, &build, &mut left, advanced)?;
+        linked.ask_with_body(reached, request, &body)
+    })?? {
         StartAnswer::Started { unrecorded } => {
             if let Some(unrecorded) = unrecorded {
                 say(unrecorded);

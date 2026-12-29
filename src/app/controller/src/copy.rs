@@ -84,7 +84,7 @@ impl Reached {
             root: copy,
             scratch: scratch.path(),
         };
-        let answer = self.carrying_on(build, &what, |reached, linked, _, progress| {
+        let answer = self.carrying_on(build, &what, |reached, linked, progress| {
             linked.stream(reached, |link| link.receive_copy(id, &mut disk, progress))
         })?;
         answer.map_err(|message| format!("controller `{}` copying run {id}: {message}", self.name))

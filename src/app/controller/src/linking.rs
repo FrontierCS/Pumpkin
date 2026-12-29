@@ -1,6 +1,6 @@
 use std::path::PathBuf;
-use std::time::Duration;
-use std::{fs, thread};
+use std::time::{Duration, Instant};
+use std::{fs, mem, thread};
 
 use controller_link::retry::{self, AGAIN, Attempt};
 use controller_link::stream::Unanswered;
@@ -8,13 +8,18 @@ use controller_protocol::link::{self, Request};
 use controller_protocol::manifest;
 use process::{Bound, Failure, Run};
 use schema::ir::Sha256Digest;
-use stdx::Context as _;
 use stdx::terminal::Text;
-use voice::say;
+use stdx::{Context as _, Deadline};
+use voice::{advise, say};
 
-use super::{Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
+use super::{CONNECT_TIMEOUT, Reached, SHORT_TIMEOUT, when};
 use crate::link::Link;
-use crate::said::{Said, ssh_failed};
+use crate::said::{SSH_FAILED, Said};
+
+// Its machine may have to stop before it can start again, or be one that an update replaces.
+const COMING: Duration = Duration::from_mins(5);
+
+const ANSWERING: Duration = Duration::from_mins(3);
 
 pub struct Build {
     pumpkin: PathBuf,
@@ -31,7 +36,6 @@ impl Build {
 
 pub enum Unlinked {
     Cut(String),
-    HostKey(String),
     Failed(String),
 }
 
@@ -45,14 +49,20 @@ pub struct Linked {
     link: Link,
 }
 
+pub enum Held {
+    Unopened,
+    Open(Linked),
+    Lost,
+}
+
 impl Linked {
-    pub fn open(reached: &Reached, build: &Build, at: &Located) -> Result<Self, Unlinked> {
+    pub fn open(reached: &Reached, build: &Build) -> Result<Self, Unlinked> {
         let key = &build.digest;
-        if let Some(linked) = Self::connect(reached, key, at)? {
+        if let Some(linked) = Self::connect(reached, key)? {
             return Ok(linked);
         }
-        install(reached, build, at)?;
-        Self::connect(reached, key, at)?.ok_or_else(|| {
+        install(reached, build)?;
+        Self::connect(reached, key)?.ok_or_else(|| {
             Unlinked::Failed(format!(
                 "controller `{}` has no serve of this pumpkin though it was just installed \
                  there, in `~/{}/bin`: see that its user may run it, and run the command again",
@@ -89,89 +99,167 @@ impl Linked {
         read(&mut self.link).map_err(|error| unlinked(reached, &mut self.link, error))
     }
 
-    fn connect(
-        reached: &Reached,
-        key: &Sha256Digest,
-        at: &Located,
-    ) -> Result<Option<Self>, Unlinked> {
-        let mut ssh = Reached::ssh_command();
-        reached.remote(&mut ssh, at, &link::command(key));
+    fn connect(reached: &Reached, key: &Sha256Digest) -> Result<Option<Self>, Unlinked> {
+        let ssh = reached.ssh(&[], &link::command(key));
         let mut link = Link::start(ssh).map_err(|error| failed(reached, &error))?;
         match link.hello() {
             Ok(true) => Ok(Some(Self { link })),
             Ok(false) => Ok(None),
-            Err(error) => Err(unlinked(reached, &mut link, error)),
+            Err(error) => {
+                let said = link.said(&error);
+                Err(match unanswered(reached, &said, error) {
+                    Unlinked::Cut(why) => reached.unheard(why, said.status),
+                    failed @ Unlinked::Failed(_) => failed,
+                })
+            }
         }
     }
 }
 
 impl Reached {
-    fn connected(&self, build: &Build, mut found: Found) -> Result<(Linked, Found), String> {
-        let mut repaired = false;
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let said = match Linked::open(self, build, &found.at) {
-                Ok(link) => return Ok((link, found)),
-                Err(Unlinked::Failed(error)) => return Err(error),
-                Err(Unlinked::HostKey(error)) => {
-                    if !repaired && attempt < OPENINGS {
-                        found = self.repair(&found, &error)?;
-                        repaired = true;
-                        continue;
-                    }
-                    self.location.failed(&self.name, &found, &error)?;
-                    return Err(error);
-                }
-                Err(Unlinked::Cut(said)) => said,
-            };
-            if attempt == OPENINGS {
-                let hosts = self.kept.join("known_hosts");
-                let error = format!(
-                    "{said}: check SSH access to the controller and the host key pinned for `{}` in {}, then run the command again",
-                    self.alias,
-                    hosts.display()
-                );
-                self.location.failed(&self.name, &found, &error)?;
-                return Err(error);
-            }
-            if !repaired && attempt > 1 {
-                found = self.repair(&found, &said)?;
-                repaired = true;
-            }
-            let pause = Duration::from_secs(((1_u64 << (attempt - 1)) - 1).min(30));
+    /// A command that failed there says that the machine is on, so there is nothing to wait for.
+    fn unheard(&self, why: String, status: Option<i32>) -> Unlinked {
+        if status.is_none_or(|status| [0, SSH_FAILED].contains(&status)) {
+            return Unlinked::Cut(why);
+        }
+        Unlinked::Failed(format!(
+            "{why}, though `ssh` logged in there: see that `{}` names the controller's user, as its \
+             admin gives it",
+            self.address
+        ))
+    }
+
+    /// Whether `ssh` can read its configuration. It connects to nothing.
+    fn configured(&self) -> bool {
+        let how = Run::new(Bound::Within(CONNECT_TIMEOUT));
+        let asked = process::run(&mut self.ssh(&["-G"], "true"), how);
+        !matches!(asked, Err(Failure::Exited { .. }))
+    }
+
+    /// A `start` that fails twice ends it, as only a person can mend an expired login.
+    pub fn opening(&self, build: &Build) -> Result<Linked, String> {
+        let within = if self.start.is_some() {
+            COMING
+        } else {
+            ANSWERING
+        };
+        let mut failed = false;
+        let configured = || self.configured();
+        let opened = self.opened(build, within, configured, |failure| match failure {
+            Failure::Exited { output, .. } if output.status.code() == Some(127) => true,
+            Failure::Exited { .. } => mem::replace(&mut failed, true),
+            Failure::Unstarted { .. } | Failure::Unwatched { .. } | Failure::Unended { .. } => true,
+        });
+        opened.map_err(|unopened| match unopened {
+            Unlinked::Cut(said) => format!(
+                "{said}: ask the controller's admin whether it runs and admits this machine's \
+                 address, and whether the configuration should name another `address` than {}",
+                self.address
+            ),
+            Unlinked::Failed(error) => error,
+        })
+    }
+
+    /// A `start` that fails doesn't end it, as what cut the link may hold up `start` too.
+    fn reopening(&self, build: &Build) -> Result<Linked, String> {
+        let opened = self.opened(build, COMING, || true, |_| false);
+        opened.map_err(|unopened| match unopened {
+            Unlinked::Cut(said) => run_again(&said),
+            Unlinked::Failed(error) => error,
+        })
+    }
+
+    fn opened(
+        &self,
+        build: &Build,
+        within: Duration,
+        configured: impl FnOnce() -> bool,
+        mut ends: impl FnMut(&Failure) -> bool,
+    ) -> Result<Linked, Unlinked> {
+        let mut said = match Linked::open(self, build) {
+            Err(Unlinked::Cut(said)) if configured() => said,
+            Err(Unlinked::Cut(said)) => return Err(Unlinked::Failed(said)),
+            opened => return opened,
+        };
+        let (since, by) = (Instant::now(), Deadline::after(within));
+        let name = &self.name;
+        let within = progress::span(within);
+        if self.start.is_some() {
             say(format_args!(
-                "{said}: opening it again {}, attempt {} of {OPENINGS}",
-                when(pause),
-                attempt + 1
+                "{said}, as when it is off or shutting down: running its `start`, and waiting for it \
+                 for {within} at most"
             ));
-            thread::sleep(pause);
+        } else {
+            say(format_args!("{said}: waiting for it for {within} at most"));
+        }
+        let mut last = String::new();
+        let mut pause_seconds = 0;
+        loop {
+            if let Some(start) = &self.start {
+                // Each time, as a machine that is shutting down may count as one that runs.
+                let found = match super::start(start) {
+                    Ok(found) if found.is_empty() => found,
+                    Ok(found) => format!("its `start` says: {found}"),
+                    Err(failure) if ends(&failure) => {
+                        let why = match failure {
+                            Failure::Unended { .. } => {
+                                ": run it in a terminal, to see what it waits for"
+                            }
+                            Failure::Unstarted { .. }
+                            | Failure::Unwatched { .. }
+                            | Failure::Exited { .. } => "",
+                        };
+                        return Err(Unlinked::Failed(format!("{said}, and its {failure}{why}")));
+                    }
+                    Err(failure) => format!("its {failure}"),
+                };
+                if !found.is_empty() && found != last {
+                    say(&found);
+                    last = found;
+                }
+            }
+            thread::sleep(Duration::from_secs(pause_seconds));
+            pause_seconds = (2 * pause_seconds + 1).min(30);
+            match Linked::open(self, build) {
+                Ok(linked) => {
+                    let after = progress::span(since.elapsed());
+                    say(format_args!("controller `{name}` answers, after {after}"));
+                    return Ok(linked);
+                }
+                Err(Unlinked::Cut(cut)) if by.remaining().is_some() => said = cut,
+                unopened => return unopened,
+            }
         }
     }
 
-    pub fn opening(&self, build: &Build) -> Result<(Linked, Found), String> {
-        self.connected(build, self.found()?)
+    pub fn left_off(&self, said: &str, to: &str, starting: &str) {
+        say(format_args!(
+            "{said}: it may be off, as when no run is live, or out of this machine's reach: only \
+             the runs copied here are read"
+        ));
+        match &self.start {
+            Some(_) => advise(&format!("start it and {to}"), starting),
+            None => say(format_args!("to {to}, ask its admin to start it")),
+        }
     }
 
     fn attempt<T>(
         &mut self,
         build: &Build,
-        ask: impl FnOnce(&Self, &mut Linked, &Located) -> Result<T, Unlinked>,
-    ) -> Result<Attempt<T, Found>, String> {
-        let (mut linked, found) = match self.linked.take() {
-            Some(link) => link,
-            None => self.opening(build)?,
+        ask: impl FnOnce(&Self, &mut Linked) -> Result<T, Unlinked>,
+    ) -> Result<Attempt<T>, String> {
+        let mut linked = match mem::replace(&mut self.held, Held::Lost) {
+            Held::Unopened => self.opening(build)?,
+            Held::Open(linked) => linked,
+            Held::Lost => self.reopening(build)?,
         };
-        match ask(self, &mut linked, &found.at) {
+        match ask(self, &mut linked) {
             Ok(answer) => {
-                self.linked = Some((linked, found));
+                self.held = Held::Open(linked);
                 Ok(Attempt::Done(answer))
             }
-            Err(Unlinked::Cut(said)) => Ok(Attempt::Cut {
-                reason: said,
-                at: found,
-            }),
-            Err(Unlinked::HostKey(error) | Unlinked::Failed(error)) => Err(error),
+            Err(Unlinked::Cut(said)) => Ok(Attempt::Cut(said)),
+            Err(Unlinked::Failed(error)) => Err(error),
         }
     }
 
@@ -181,24 +269,17 @@ impl Reached {
         what: &str,
         mut ask: impl FnMut(&Self, &mut Linked) -> Result<T, Unlinked>,
     ) -> Result<T, String> {
-        self.carrying_on(build, what, |reached, linked, _, _| ask(reached, linked))
+        self.carrying_on(build, what, |reached, linked, _| ask(reached, linked))
     }
 
     pub fn carrying_on<T>(
         &mut self,
         build: &Build,
         what: &str,
-        mut ask: impl FnMut(
-            &Self,
-            &mut Linked,
-            &Located,
-            &mut (dyn FnMut() + Send),
-        ) -> Result<T, Unlinked>,
+        mut ask: impl FnMut(&Self, &mut Linked, &mut (dyn FnMut() + Send)) -> Result<T, Unlinked>,
     ) -> Result<T, String> {
         let request = |progress: &mut (dyn FnMut() + Send)| {
-            self.attempt(build, |reached, linked, at| {
-                ask(reached, linked, at, progress)
-            })
+            self.attempt(build, |reached, linked| ask(reached, linked, progress))
         };
         let result = retry::run(request, |error, pause, attempt| {
             say(format_args!(
@@ -210,14 +291,26 @@ impl Reached {
         })?;
         match result {
             Attempt::Done(answer) => Ok(answer),
-            Attempt::Cut { reason, at } => {
-                let error =
-                    format!("{reason}: run the command again when the controller is reachable");
-                self.location.failed(&self.name, &at, &error)?;
-                Err(error)
-            }
+            Attempt::Cut(reason) => Err(run_again(&reason)),
         }
     }
+}
+
+/// It doesn't start a controller that is off, as a script that asks all day would keep it on.
+pub fn if_on<T>(ask: impl Fn() -> Result<T, Unlinked>) -> Result<T, Unlinked> {
+    let asked = Instant::now();
+    match ask() {
+        // What ends a connection sooner may pass, as one to a machine that is off times out.
+        Err(Unlinked::Cut(_)) if asked.elapsed() < CONNECT_TIMEOUT => {
+            thread::sleep(Duration::from_secs(1));
+            ask()
+        }
+        answered => answered,
+    }
+}
+
+fn run_again(said: &str) -> String {
+    format!("{said}: run the command again when the controller is reachable")
 }
 
 fn unlinked(reached: &Reached, link: &mut Link, error: Unanswered) -> Unlinked {
@@ -232,12 +325,15 @@ fn unanswered(reached: &Reached, said: &Said, error: Unanswered) -> Unlinked {
     if said.cut && lines.len() > 1 {
         lines.remove(0);
     }
-    let last = if said.ssh_failed { lines.pop() } else { None };
-    // OpenSSH's fatal when the server's host key cannot be verified. Before it, a changed key
-    // gets a warning of many lines, which a repair may settle, and `host_refused` tells of.
+    let last = if said.status == Some(SSH_FAILED) {
+        lines.pop()
+    } else {
+        None
+    };
+    // OpenSSH's fatal when the server's host key cannot be verified:
     // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/sshconnect2.c#L104
     let host_refused = last == Some("Host key verification failed.");
-    if !lines.is_empty() && !host_refused {
+    if !lines.is_empty() {
         let lines = lines.iter().map(|line| format!("  {}", Text::line(line)));
         let lines = (said.cut.then(|| "  …".to_owned()).into_iter()).chain(lines);
         say(format_args!(
@@ -250,15 +346,20 @@ fn unanswered(reached: &Reached, said: &Said, error: Unanswered) -> Unlinked {
             // OpenSSH's fatal when the server refuses every key, in its own form, which an error of
             // another program that `ssh` runs, such as `Permission denied (os error 13)`, isn't.
             // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/sshconnect2.c#L543
-            if last
-                .is_some_and(|line| line.contains(": Permission denied (") && line.ends_with(")."))
-            {
-                return Unlinked::Failed(reached.key_refused());
+            let key_refused = last
+                .is_some_and(|line| line.contains(": Permission denied (") && line.ends_with(")."));
+            let said = last.map_or(ended, |line| {
+                format!("ssh says: {}", line.trim_end_matches('.'))
+            });
+            if key_refused {
+                return Unlinked::Failed(reached.key_refused(&said));
             }
-            let said = last.map_or(ended, |line| format!("ssh says: {line}"));
+            if said.ends_with(": Too many authentication failures") {
+                return Unlinked::Failed(reached.keys_refused(&said));
+            }
             let said = format!("controller `{name}` didn't answer: {said}");
             if host_refused {
-                Unlinked::HostKey(reached.host_refused(&said))
+                Unlinked::Failed(reached.host_refused(&said))
             } else {
                 Unlinked::Cut(said)
             }
@@ -274,20 +375,20 @@ fn failed(reached: &Reached, error: &str) -> Unlinked {
     ))
 }
 
-fn install(reached: &Reached, build: &Build, at: &Located) -> Result<(), Unlinked> {
+fn install(reached: &Reached, build: &Build) -> Result<(), Unlinked> {
     let name = &reached.name;
     say(format_args!(
         "controller `{name}` has no serve of this pumpkin: installing it there"
     ));
     let pumpkin = &build.pumpkin;
     let bytes = fs::read(pumpkin).context(pumpkin.display())?;
-    let mut ssh = Reached::ssh_command();
-    reached.remote(&mut ssh, at, &installing(&build.digest));
+    let mut ssh = reached.ssh(&[], &installing(&build.digest));
     let how = Run::new(Bound::Within(SHORT_TIMEOUT)).input(&bytes);
     match process::run(&mut ssh, how) {
         Ok(_) => Ok(()),
         Err(Failure::Exited { output, .. })
-            if ssh_failed(output.status) || output.stderr.trim_ascii().is_empty() =>
+            if output.status.code() == Some(SSH_FAILED)
+                || output.stderr.trim_ascii().is_empty() =>
         {
             let said = Said::whole(output.stderr, output.status);
             let ended = Unanswered::Unreached("ended during the install".to_owned());

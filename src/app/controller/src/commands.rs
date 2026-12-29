@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::SystemTime;
 
 use controller_link::stream::Unanswered;
@@ -14,9 +15,11 @@ use stdx::Context as _;
 use voice::{Exit, next, say};
 
 use super::follow::{self, Finished};
-use super::linking::Build;
+use super::linking::{Build, Held, Linked, Unlinked, if_on};
 use super::send::{send, tree};
 use super::{Reached, viewing};
+
+const TO_FIND: &str = "expected to send it to the controller, to find the run there";
 
 pub fn run(
     client: &config::Client,
@@ -29,7 +32,7 @@ pub fn run(
     let tree = tree(entry, args)?;
     (client.upstreams.models(&tree.workflow)).context(client.path.display())?;
     say(format_args!("run {id} goes to controller `{name}`"));
-    let mut reached = Reached::reach(client)?;
+    let mut reached = Reached::reach(client);
     let build = send(&mut reached, client, &id, &tree, args)?;
     say(format_args!(
         "run {id} is a job on controller `{name}`, which builds it, then runs it"
@@ -49,68 +52,102 @@ pub fn run(
 
 enum Kept {
     Copy(Record),
-    There(Box<Reached>, Build, RunTag),
+    There(RunTag),
+}
+
+fn copies(runs: &Path) -> Result<Vec<RunTag>, String> {
+    if !runs.try_exists().context(runs.display())? {
+        return Ok(Vec::new());
+    }
+    let names = Record::names(runs)?.into_iter();
+    Ok(names
+        .filter_map(|name| RunTag::try_from(name).ok())
+        .collect())
+}
+
+fn whole_copy(runs: &Path, id: &str) -> Option<Record> {
+    let record = Record::open(&runs.join(id)).ok()?;
+    // Otherwise a reap may since have ended the run, or deleted what it left.
+    runtime::left_nothing(record.dir()).then_some(record)
 }
 
 /// A prefix must be unique among the controller's runs and this workspace's copies of them, as a
 /// copy outlasts a run that the controller prunes.
-fn kept(client: &config::Client, run: &str) -> Result<Kept, String> {
-    let runs = super::copies(&client.controller.name)?;
-    let copied = |id: &str| -> Option<Kept> {
-        let record = Record::open(&runs.join(id)).ok()?;
-        // Otherwise a reap may since have ended the run, or deleted what it left.
-        runtime::left_nothing(record.dir()).then_some(Kept::Copy(record))
-    };
-    // A full id names one run, so its copy answers without the controller.
-    if let Some(copy) = copied(run) {
-        return Ok(copy);
-    }
-    let mut reached = Reached::reach(client)?;
-    let (build, Jobs { jobs, .. }) = jobs(&mut reached)?;
+fn kept(reached: &mut Reached, build: &Build, runs: &Path, run: &str) -> Result<Kept, String> {
+    let Jobs { jobs, .. } = jobs(reached, build)?;
     let there: BTreeSet<RunTag> = jobs.into_iter().map(|job| job.id).collect();
     let mut ids = there.clone();
-    if runs.try_exists().context(runs.display())? {
-        let copied = Record::names(&runs)?.into_iter();
-        ids.extend(copied.filter_map(|name| RunTag::try_from(name).ok()));
-    }
+    ids.extend(copies(runs)?);
     let ids: Vec<RunTag> = ids.into_iter().collect();
-    let id = named(&ids, run, &reached)?;
+    let id = named(&ids, run, reached)?;
     if !there.contains(id) {
         return Ok(Kept::Copy(Record::open(&runs.join(id.as_str()))?));
     }
-    if let Some(copy) = copied(id.as_str()) {
-        return Ok(copy);
-    }
-    let id = id.clone();
-    Ok(Kept::There(Box::new(reached), build, id))
-}
-
-pub fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit, String> {
-    match kept(client, run)? {
-        Kept::Copy(copy) => ending::follow(&copy, "wait", &super::at(client), printed),
-        Kept::There(mut reached, build, id) => follow(&mut reached, &build, &id, printed),
-    }
-}
-
-pub fn found(client: &config::Client, run: &str) -> Result<(view::Runs, String), String> {
-    Ok(match kept(client, run)? {
-        Kept::Copy(copy) => {
-            let runs = super::copies(&client.controller.name)?;
-            let runs = view::Runs::here(runs.display().to_string(), true, super::at(client));
-            (runs, copy.id().to_owned())
-        }
-        Kept::There(reached, build, id) => (viewing::over(*reached, build)?, id.to_string()),
+    Ok(match whole_copy(runs, id.as_str()) {
+        Some(copy) => Kept::Copy(copy),
+        None => Kept::There(id.clone()),
     })
 }
 
-fn jobs(reached: &mut Reached) -> Result<(Build, Jobs), String> {
-    let build = Build::of_this("expected to send it to the controller, to find the run there")?;
-    let jobs = reached.asked(&build, "finding the run", |reached, linked| {
+pub fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit, String> {
+    let runs = super::copies(&client.controller.name)?;
+    let said = |copy: &Record| ending::follow(copy, "wait", &super::at(client), printed);
+    // A full id names one run, so its copy answers without the controller.
+    if let Some(copy) = whole_copy(&runs, run) {
+        return said(&copy);
+    }
+    let mut reached = Reached::reach(client);
+    let build = Build::of_this(TO_FIND)?;
+    match kept(&mut reached, &build, &runs, run)? {
+        Kept::Copy(copy) => said(&copy),
+        Kept::There(id) => follow(&mut reached, &build, &id, printed),
+    }
+}
+
+pub struct Found {
+    pub runs: view::Runs,
+    pub id: String,
+    pub exit: Exit,
+}
+
+pub fn found(client: &config::Client, run: &str) -> Result<Found, String> {
+    let runs = super::copies(&client.controller.name)?;
+    let here = |id: &str, exit| Found {
+        runs: view::Runs::here(runs.display().to_string(), true, super::at(client)),
+        id: id.to_owned(),
+        exit,
+    };
+    if whole_copy(&runs, run).is_some() {
+        return Ok(here(run, Exit::Success));
+    }
+    let mut reached = Reached::reach(client);
+    let build = Build::of_this(TO_FIND)?;
+    match if_on(|| Linked::open(&reached, &build)) {
+        Ok(linked) => reached.held = Held::Open(linked),
+        Err(Unlinked::Failed(error)) => return Err(error),
+        Err(Unlinked::Cut(said)) => {
+            let wait = next::of_run("wait", &reached.at(), run);
+            reached.left_off(&said, "read the run there", &wait);
+            let ids = copies(&runs)?;
+            let id = runtime::named(&ids, run, "copied here")?;
+            return Ok(here(id.as_str(), Exit::Partial));
+        }
+    }
+    Ok(match kept(&mut reached, &build, &runs, run)? {
+        Kept::Copy(copy) => here(copy.id(), Exit::Success),
+        Kept::There(id) => Found {
+            runs: viewing::over(reached, build),
+            id: id.to_string(),
+            exit: Exit::Success,
+        },
+    })
+}
+
+fn jobs(reached: &mut Reached, build: &Build) -> Result<Jobs, String> {
+    let jobs = reached.asked(build, "finding the run", |reached, linked| {
         linked.ask(reached, JobsRequest {})
     })?;
-    let jobs =
-        jobs.map_err(|message| format!("controller `{}` refused: {message}", reached.name))?;
-    Ok((build, jobs))
+    jobs.map_err(|message| format!("controller `{}` refused: {message}", reached.name))
 }
 
 /// The id of the job that `cancel` stops, which `run` names. Without `any_member` it is one of this
@@ -214,8 +251,9 @@ fn said_here(
 }
 
 pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Exit, String> {
-    let mut reached = Reached::reach(client)?;
-    let (build, jobs) = jobs(&mut reached)?;
+    let mut reached = Reached::reach(client);
+    let build = Build::of_this(TO_FIND)?;
+    let jobs = jobs(&mut reached, &build)?;
     let id = to_cancel(&reached, &jobs, run, any_member)?;
     let mut body = Vec::new();
     let request = CancelRequest {
@@ -278,7 +316,7 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
 }
 
 pub fn reap(client: &config::Client) -> Result<Exit, String> {
-    let mut reached = Reached::reach(client)?;
+    let mut reached = Reached::reach(client);
     let at = reached.at();
     let build = Build::of_this("expected to send it to the controller, to reap the runs there")?;
     let mut body = Vec::new();

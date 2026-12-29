@@ -4,8 +4,23 @@ output "settings_parameter_arn" {
 }
 
 output "client_config" {
-  description = "The `[controllers.<name>.aws]` table of each member's machine's `pumpkin.toml`, beside its `[upstreams]`."
-  value       = "[controllers.${var.name}.aws]\nregion = ${jsonencode(local.region)}\n"
+  description = "The `[controllers.<name>]` table of the `pumpkin.toml` of a member's machine in the VPC, beside its `[upstreams]`. A machine that `ssh_from` lists takes the public address instead."
+  value       = <<-EOT
+    [controllers.${var.name}]
+    address = "ssh://pumpkin@${aws_network_interface.controller.private_ip}" # from an address in `ssh_from`: "ssh://pumpkin@${aws_eip.controller.public_ip}"
+    start = ["sh", "-c", '''
+    found=$(aws ec2 describe-instances --region ${local.region} \
+        --filters Name=network-interface.network-interface-id,Values=${aws_network_interface.controller.id} \
+        --query 'Reservations[].Instances[].[InstanceId, State.Name]' --output text) || exit
+    set -- $found
+    case $2 in
+    "") echo "AWS shows these credentials no such machine: use those of its account, or if an update replaces it, try again in some minutes" >&2; exit 1 ;;
+    stopped) aws ec2 start-instances --region ${local.region} --instance-ids "$1" && echo "$1 was stopped, and is starting" >&2 ;;
+    stopping | shutting-down) echo "$1 is $2, so nothing can start it yet" >&2 ;; # No failure, as a command runs this again.
+    *) echo "$1 is on, though it may still be booting" >&2 ;;
+    esac
+    ''']
+  EOT
 }
 
 resource "aws_iam_policy" "client" {

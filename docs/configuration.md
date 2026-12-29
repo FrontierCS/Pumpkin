@@ -6,7 +6,7 @@ A configuration takes one of three forms, and each may add `[upstreams.<name>]`:
 
 - For local runs, `[buildkit]` with one provider, of kind `containerd`, alone, and no `[registries]`. To use local and remote providers on one machine, keep a file for each and choose with `--config`.
 - For remote providers, `[buildkit]` with `[registries.<name>]`, providers of kinds `ec2` and `modal`, and `[gateway]` for `ec2`.
-- For a controller's runs, `[controllers.<name>.<kind>]`.
+- For a controller's runs, `[controllers.<name>]`.
 
 ## Examples
 
@@ -69,24 +69,27 @@ upstream_name = "provider/model-a"
 usd_per_mtok = { input = 1.25, cached = 0.125, cache_write = 1.5625, output = 10 }
 ```
 
-A machine whose runs go to the person's controllers, one with Modal:
+A machine whose runs go to the person's controllers, one of which stops itself when idle and runs roles on Modal:
 
 ```toml
-[controllers.alice.aws]
-region = "us-west-1"
+[controllers.alice]
+address = "ssh://pumpkin@192.168.1.10"
+start = ["wakeonlan", "01:23:45:67:89:ab"]
 
-[controllers.alice.aws.modal]
+[controllers.alice.modal]
 profile = "pumpkin"
 
-[controllers.alice.aws.modal.classes.a100]
+[controllers.alice.modal.classes.a100]
 gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }
 cpu_millis = 8000
 memory_bytes = 68719476736
 startup_seconds = 1800
 
-[controllers.lab.ssh]
-address = "lab.example.org:2222"
+[controllers.lab]
+address = "ssh://pumpkin@lab.example.org:2222"
 ```
+
+The controller's administrator gives you its `address`, and its `start` if it has one. `ssh <address> true` must connect without a question, as `pumpkin` never asks one: accept the controller's host key once, and keep a key that has a passphrase in `ssh-agent`. Pumpkin runs the programs that a configuration names, so take none from a stranger.
 
 ## Keys
 
@@ -97,24 +100,19 @@ A key's path joins the names of the tables that hold it with `.`, and `[]` stand
 | --- | --- | --- |
 | `buildkit` |  | A standalone BuildKit daemon, reached through `buildctl`, that builds every provider's images. |
 | `buildkit.host` | yes | The daemon's address: `unix://<absolute-path>`, such as `unix:///run/buildkit/buildkitd.sock`, or `tcp://<host>:<port>`. |
-| `controllers` |  | The person's controllers, by name, each under the key of how the client finds it. The name is the `name` of its settings' `[deployment]`. |
-| `controllers.<name>.aws` |  | Either: One that deploy/aws made: the client finds it by its tag, starts it if it's stopped, and reaches it at the address `ssh_interface` names. |
-| `controllers.<name>.aws.region` | yes | The AWS region that deploy/aws was applied in. An AWS region, such as `us-west-1`. |
-| `controllers.<name>.aws.modal` |  | The Modal provider that the controller's runs may place roles on, whose other settings the controller gives. |
-| `controllers.<name>.aws.modal.profile` | yes | The profile in Modal's configuration file, ~/.modal.toml, whose section each run is sent if the file has it. Its workspace is one that deploy/aws's `modal_workspaces` lists. |
-| `controllers.<name>.aws.modal.classes` | yes | As a Modal provider's `classes`. |
-| `controllers.<name>.aws.modal.classes.<name>.cpu_millis` | yes | The most CPU that a role placed in the class may need, in thousandths of a CPU. |
-| `controllers.<name>.aws.modal.classes.<name>.memory_bytes` | yes | The most memory that a role placed in the class may need, in bytes. |
-| `controllers.<name>.aws.modal.classes.<name>.startup_seconds` | yes | How long a sandbox's start may take. A leased runner has as long again to be frozen and collected once its lease ends. In whole seconds. |
-| `controllers.<name>.aws.modal.classes.<name>.gpu` |  | The GPUs of each sandbox. A class with GPUs is offered only to roles that need them. |
-| `controllers.<name>.aws.modal.classes.<name>.gpu.name` | yes | The GPU as Modal names it, such as `A100-80GB:2` for two. |
-| `controllers.<name>.aws.modal.classes.<name>.gpu.model` | yes | The GPU's model. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
-| `controllers.<name>.aws.modal.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
-| `controllers.<name>.aws.ssh_interface` |  | Which of the instance's addresses the client reaches sshd at. Defaults to `private_ip`. |
-| `controllers.<name>.aws.ssh_interface = "private_ip"` |  | Either: Its private address, which a machine in the controller's VPC reaches, or one behind a VPN that translates its addresses into the VPC's. |
-| `controllers.<name>.aws.ssh_interface = "public_ip"` |  | Or: The public IPv4 address that EC2 gives it at each start, which a machine reaches from an address that deploy/aws's `ssh_from` lists. |
-| `controllers.<name>.ssh` |  | Or: One elsewhere, which the client never starts. |
-| `controllers.<name>.ssh.address` | yes | The address of its sshd. A host, by its name or its IP address, and a port: `host:port`. |
+| `controllers` |  | The person's controllers, by a name that the person chooses. |
+| `controllers.<name>.address` | yes | The address of its sshd. `ssh://[user@]host[:port]`, as `ssh` takes it. Your `ssh` configuration applies, so the host may be one that it names. |
+| `controllers.<name>.modal` |  | The Modal provider that the controller's runs may place roles on, whose other settings the controller gives. |
+| `controllers.<name>.modal.profile` | yes | The profile in Modal's configuration file, ~/.modal.toml, whose section each run is sent if the file has it. Its workspace is one that the controller's deployment admits. |
+| `controllers.<name>.modal.classes` | yes | As a Modal provider's `classes`. |
+| `controllers.<name>.modal.classes.<name>.cpu_millis` | yes | The most CPU that a role placed in the class may need, in thousandths of a CPU. |
+| `controllers.<name>.modal.classes.<name>.memory_bytes` | yes | The most memory that a role placed in the class may need, in bytes. |
+| `controllers.<name>.modal.classes.<name>.startup_seconds` | yes | How long a sandbox's start may take. A leased runner has as long again to be frozen and collected once its lease ends. In whole seconds. |
+| `controllers.<name>.modal.classes.<name>.gpu` |  | The GPUs of each sandbox. A class with GPUs is offered only to roles that need them. |
+| `controllers.<name>.modal.classes.<name>.gpu.name` | yes | The GPU as Modal names it, such as `A100-80GB:2` for two. |
+| `controllers.<name>.modal.classes.<name>.gpu.model` | yes | The GPU's model. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
+| `controllers.<name>.modal.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
+| `controllers.<name>.start` |  | The command that starts its machine, if that is off at times. While the address doesn't answer, every command but `ls` and `show` runs it again and again, so it has to succeed, and change nothing, while the machine runs or still stops. It gets no terminal, and is killed after a minute. A command's program and arguments. The program is not empty, and nothing holds a NUL byte. |
 | `gateway` |  | Where the gateway meets the sandboxes that dial it over a network. |
 | `gateway.private` |  | This machine's address on the envelope's network, with a port that the envelope's security group allows, which EC2 sandboxes dial. A run that places a role on EC2 needs it. An IP address and a port, `ip:port`, which a run's gateway binds and its sandboxes dial. It is any address but an unspecified one, such as `0.0.0.0`, or its IPv4-mapped form, which a listener binds but no sandbox can dial. Port 0 has the kernel pick one as the gateway binds, which suits the loopback, or a network that admits the kernel's ephemeral range. |
 | `providers` |  | The providers that the machine's runs may place roles on, by name, each under the key of its kind. |

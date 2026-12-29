@@ -209,10 +209,6 @@ impl Workspace {
         made.context(tmp.display())
     }
 
-    pub fn controller(&self) -> PathBuf {
-        self.0.join("controller")
-    }
-
     pub fn buildkit(&self) -> PathBuf {
         self.0.join("buildkit")
     }

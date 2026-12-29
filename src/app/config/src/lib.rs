@@ -13,7 +13,7 @@ pub use client_part::ClientPartKind;
 use engine::{BuildKitConfig, RegistryConfig};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
-use schema::ir::{Api, ApiRoute, ModelName, ModelRoute, Name};
+use schema::ir::{Api, ApiRoute, Argv, ModelName, ModelRoute, Name};
 use schema::workflow::{ByRole, Workflow};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use stdx::Context;
@@ -79,8 +79,7 @@ struct Tables {
     /// reaches the one upstream that serves every model it allows.
     #[serde(default)]
     upstreams: Upstreams,
-    /// The person's controllers, by name, each under the key of how the client finds it. The name
-    /// is the `name` of its settings' `[deployment]`.
+    /// The person's controllers, by a name that the person chooses.
     controllers: Option<BTreeMap<controller::Name, ControllerTable>>,
 }
 
@@ -92,97 +91,40 @@ pub fn schema() -> schemars::Schema {
 
 pub struct Controller {
     pub name: controller::Name,
-    pub find: Find,
-}
-
-#[derive(Clone)]
-pub enum Find {
-    Ec2 {
-        region: aws::Region,
-        interface: Interface,
-        parts: ClientParts,
-    },
-    Address(controller::Address),
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema, Serialize))]
-pub enum Interface {
-    /// Its private address, which a machine in the controller's VPC reaches, or one behind a VPN
-    /// that translates its addresses into the VPC's.
-    #[default]
-    PrivateIp,
-    /// The public IPv4 address that EC2 gives it at each start, which a machine reaches from an
-    /// address that deploy/aws's `ssh_from` lists.
-    PublicIp,
-}
-
-impl Interface {
-    pub fn address(self) -> &'static str {
-        match self {
-            Self::PrivateIp => "private address",
-            Self::PublicIp => "public address",
-        }
-    }
+    pub address: controller::Address,
+    pub start: Option<Argv>,
+    parts: ClientParts,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(expecting = "a table of the controller's `address`, and its `start` and `modal`")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-enum ControllerTable {
-    /// One that deploy/aws made: the client finds it by its tag, starts it if it's stopped, and
-    /// reaches it at the address `ssh_interface` names.
-    Aws(AwsController),
-    /// One elsewhere, which the client never starts.
-    Ssh(SshController),
-}
-
-#[derive(Deserialize)]
-#[serde(expecting = "a table of the controller's `region`, and its `ssh_interface` and `modal`")]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-struct AwsController {
-    /// The AWS region that deploy/aws was applied in.
-    region: aws::Region,
-    /// Which of the instance's addresses the client reaches sshd at.
-    #[serde(default)]
-    ssh_interface: Interface,
+struct ControllerTable {
+    /// The address of its sshd.
+    address: controller::Address,
+    /// The command that starts its machine, if that is off at times. While the address doesn't
+    /// answer, every command but `ls` and `show` runs it again and again, so it has to succeed, and
+    /// change nothing, while the machine runs or still stops. It gets no terminal, and is killed
+    /// after a minute.
+    start: Option<Argv>,
     /// The Modal provider that the controller's runs may place roles on, whose other settings the
     /// controller gives.
     modal: Option<modal::ClientPart>,
 }
 
-#[derive(Deserialize)]
-#[serde(expecting = "a table of the controller's `address`")]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-struct SshController {
-    /// The address of its sshd.
-    address: controller::Address,
-}
-
 impl Controller {
-    fn parts(&self) -> &ClientParts {
-        static NONE: ClientParts = ClientParts { modal: None };
-        match &self.find {
-            Find::Ec2 { parts, .. } => parts,
-            Find::Address(_) => &NONE,
-        }
-    }
-
     fn of(name: controller::Name, table: ControllerTable) -> Self {
-        let find = match table {
-            ControllerTable::Aws(AwsController {
-                region,
-                ssh_interface,
-                modal,
-            }) => Find::Ec2 {
-                region,
-                interface: ssh_interface,
-                parts: ClientParts { modal },
-            },
-            ControllerTable::Ssh(SshController { address }) => Find::Address(address),
-        };
-        Self { name, find }
+        let ControllerTable {
+            address,
+            start,
+            modal,
+        } = table;
+        Self {
+            name,
+            address,
+            start,
+            parts: ClientParts { modal },
+        }
     }
 }
 
@@ -828,14 +770,14 @@ fn execution_of(
 ) -> Result<Execution, String> {
     let Some(buildkit) = buildkit else {
         return Err(format!(
-            "{}: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>.<kind>]`, as {} says",
+            "{}: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as {} says",
             path.display(),
             reference()
         ));
     };
     let Some(providers) = providers else {
         return Err(format!(
-            "{}: `[providers.<name>.<kind>]` is missing: name it, or `[controllers.<name>.<kind>]`, as \
+            "{}: `[providers.<name>.<kind>]` is missing: name it, or `[controllers.<name>]`, as \
              {} says",
             path.display(),
             reference()
@@ -865,7 +807,7 @@ fn controllers_target(
     }
     if controllers.is_empty() {
         return Err(format!(
-            "{}: `[controllers]` names no controller: name each in `[controllers.<name>.<kind>]`, as {} \
+            "{}: `[controllers]` names no controller: name each in `[controllers.<name>]`, as {} \
              says",
             path.display(),
             reference()
@@ -908,13 +850,13 @@ impl Client {
         let sent = Sent {
             controller,
             upstreams,
-            parts: self.controller.parts().clone(),
+            parts: self.controller.parts.clone(),
         };
         (sent, keys)
     }
 
     pub fn credentials(&self) -> Result<BTreeMap<ClientPartKind, Vec<u8>>, String> {
-        client_part::credentials(self.controller.parts(), &self.controller.name)
+        client_part::credentials(&self.controller.parts, &self.controller.name)
     }
 }
 
