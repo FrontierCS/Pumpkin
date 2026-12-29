@@ -19,10 +19,8 @@ tls.workspace = true
 xflags.workspace = true
 
 [dev-dependencies]
-containerd.workspace = true
 expect-test.workspace = true
 gateway.workspace = true
-rustix = { workspace = true, features = ["fs"] }
 test-support.workspace = true
 
 [lints]

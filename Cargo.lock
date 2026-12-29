@@ -1217,7 +1217,6 @@ name = "sandboxd"
 version = "0.0.0"
 dependencies = [
  "carrier",
- "containerd",
  "expect-test",
  "gateway",
  "libc",
