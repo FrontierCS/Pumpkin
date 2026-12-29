@@ -1,4 +1,5 @@
 mod envelope;
+mod pin;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -6,10 +7,9 @@ use std::path::PathBuf;
 use config::{ClientPartKind, ClientParts, Upstreams};
 pub use envelope::{Drain, OLDEST, drained};
 use envelope::{Envelope, NAMED, NEWEST};
+pub use pin::ReleasePin;
 use stdx::Context as _;
 use voice::say;
-
-use crate::ReleasePin;
 
 pub struct Settings {
     envelope: Envelope,
@@ -91,3 +91,6 @@ fn remove_unknown(tables: &mut toml::Table, envelope: Envelope) -> Result<(), St
     ));
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

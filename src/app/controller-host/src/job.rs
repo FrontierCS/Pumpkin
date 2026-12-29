@@ -11,7 +11,6 @@ use config::ClientPartKind;
 use controller_protocol::link;
 use controller_protocol::manifest::{Kind, Manifest};
 use engine::prune::{HIGH_PERCENT, Held};
-use host::settings::{self, Drain, Sent, drained};
 use jobs::{OWN, UNIT_PREFIX};
 use provider::RunTag;
 use schema::ir::{Image, Sha256Digest};
@@ -22,6 +21,7 @@ use workspace::Workspace;
 
 use self::store::{INCOMING, MANIFESTS};
 use crate::host::Deployment;
+use crate::settings::{self, Drain, Sent, drained};
 
 mod installs;
 mod records;

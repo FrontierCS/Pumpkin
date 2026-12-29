@@ -4,6 +4,7 @@ use members::Members;
 use voice::Exit;
 
 use super::deployment::Deployment;
+use crate::machine;
 
 const DIR: &str = "/etc/ssh/pumpkin";
 
@@ -26,7 +27,7 @@ pub fn copy(deployment: &Deployment) -> Result<(), String> {
             "the list of the controller's members is refused: {why}; none of its keys is copied"
         )
     })?;
-    host::searchable(Path::new(DIR))?;
+    machine::searchable(Path::new(DIR))?;
     super::wrote(Path::new(MEMBERS), keys.authorized_keys().as_bytes(), 0o644)?;
     Ok(())
 }

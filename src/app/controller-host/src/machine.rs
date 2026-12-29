@@ -1,6 +1,3 @@
-mod pin;
-pub mod settings;
-
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
@@ -10,12 +7,9 @@ use std::time::{Duration, SystemTime};
 
 use controller_protocol::link::USER;
 use jobs::UNIT_PREFIX;
-pub use pin::ReleasePin;
 use process::{Bound, Environment, Failure, Run};
 use stdx::Context as _;
 use voice::say;
-
-pub const ADMIN: &str = "/usr/local/sbin/pumpkin-admin";
 
 const SYSTEM_TIMEOUT: Duration = Duration::from_mins(2);
 
