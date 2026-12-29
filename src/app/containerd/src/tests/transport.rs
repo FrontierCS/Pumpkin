@@ -1363,6 +1363,10 @@ fn a_transfer_message_without_trailers_is_not_a_successful_pull() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it puts a stand-in on the PATH of its own process, started again"
+)]
 fn pull_image_two_socket_poll_with_auth_and_errors() {
     if let Some(dir) = std::env::var_os("PUMPKIN_TEST_PULL_DIR") {
         run_pull_test_in_dir(&PathBuf::from(dir));

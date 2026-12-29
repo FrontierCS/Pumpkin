@@ -159,27 +159,34 @@ pub const BUSYBOX: &str =
 
 pub const BUSYBOX_IMAGE: &str = "docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4";
 
-pub fn containerd_socket() -> PathBuf {
-    std::env::var_os("PUMPKIN_CONTAINERD_SOCKET")
+#[expect(
+    clippy::disallowed_methods,
+    reason = "nextest gives a test no arguments of whoever runs it"
+)]
+fn given(variable: &str, default: &str) -> String {
+    let given = std::env::var(variable).ok();
+    given
         .filter(|value| !value.is_empty())
-        .map_or_else(
-            || PathBuf::from("/run/containerd/containerd.sock"),
-            PathBuf::from,
-        )
+        .unwrap_or_else(|| default.to_owned())
+}
+
+pub fn containerd_socket() -> PathBuf {
+    given(
+        "PUMPKIN_CONTAINERD_SOCKET",
+        "/run/containerd/containerd.sock",
+    )
+    .into()
 }
 
 pub fn containerd_namespace() -> String {
-    std::env::var("PUMPKIN_CONTAINERD_NAMESPACE")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "pumpkin".to_owned())
+    given("PUMPKIN_CONTAINERD_NAMESPACE", "pumpkin")
 }
 
 pub fn buildkit_host() -> String {
-    std::env::var("PUMPKIN_BUILDKIT_HOST")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "unix:///run/buildkit/buildkitd.sock".to_owned())
+    given(
+        "PUMPKIN_BUILDKIT_HOST",
+        "unix:///run/buildkit/buildkitd.sock",
+    )
 }
 
 pub fn ctr() -> Command {

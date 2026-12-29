@@ -2,7 +2,6 @@
 //! in case another builder published the image while we waited.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
@@ -259,12 +258,10 @@ impl BuildKit {
     }
 
     fn inflight_dir(&self) -> PathBuf {
-        env::var_os("XDG_RUNTIME_DIR")
-            .filter(|dir| !dir.is_empty())
-            .map_or_else(
-                || self.dir.join("inflight"),
-                |dir| PathBuf::from(dir).join("pumpkin").join("inflight"),
-            )
+        workspace::runtime_dir().map_or_else(
+            || self.dir.join("inflight"),
+            |dir| dir.join("pumpkin").join("inflight"),
+        )
     }
 
     // Never unlink a lock file. A waiter may still hold the old inode while

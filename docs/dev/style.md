@@ -22,7 +22,9 @@ Decode only as much of a stored record as the caller's decision needs. `pumpkin 
 
 Name numbers by what they measure, with the unit last, as in `cpu_millis`. A caller then reads a value without looking up its scale. [Sandbox resource request](../../src/app/schema/src/ir.rs)
 
-Give each setting one home. Use a flag for a per-run choice and `pumpkin.toml` for machine configuration. Use environment variables for system locations such as `HOME`.
+Give each setting one home. Use a flag for a per-run choice and `pumpkin.toml` for machine configuration. Read an environment variable only if the world outside Pumpkin defines it, such as `HOME`.
+
+Pass nothing between Pumpkin's own processes by an environment variable, which each of their children would inherit. Name the few variables that a child needs, and set one only for another's program that takes the value no other way. [Commands and their environments](../../src/libs/process/src/command.rs)
 
 Keep secrets out of a child's arguments, which any process on the machine can read. Pass them in a file or on standard input. Use the environment only when the program takes the secret no other way. Only processes that may trace the child can read its environment. For example, an upstream's `key_file` names the file the driver reads its API key from. [Upstream configuration](../models.md#upstreams-and-prices)
 

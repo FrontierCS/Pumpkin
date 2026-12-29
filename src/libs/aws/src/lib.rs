@@ -407,6 +407,10 @@ impl Cli {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the AWS CLI takes how often to try again in no other way"
+)]
 fn aws() -> Command {
     let mut command = process::command("aws", CALL_ENVIRONMENT);
     command.envs(RETRIES);

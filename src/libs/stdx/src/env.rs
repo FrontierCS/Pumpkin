@@ -11,6 +11,7 @@ use std::{env, fs, io};
 /// Panics if the process runs another thread: take the variables before it starts any.
 #[expect(
     unsafe_code,
+    clippy::disallowed_methods,
     reason = "`std` makes removing a variable `unsafe`, as another thread may read the environment \
               meanwhile"
 )]

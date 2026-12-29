@@ -865,7 +865,12 @@ fn parse_pem_bundle(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn system_roots() -> Result<Client, String> {
-    if let Some(explicit) = env::var_os("SSL_CERT_FILE").filter(|v| !v.is_empty()) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "OpenSSL defines SSL_CERT_FILE, by which a person names their certificates"
+    )]
+    let explicit = env::var_os("SSL_CERT_FILE");
+    if let Some(explicit) = explicit.filter(|v| !v.is_empty()) {
         let path = PathBuf::from(explicit);
         let bytes = fs::read(&path).map_err(|error| {
             format!("SSL_CERT_FILE ({}) cannot be read: {error}", path.display())

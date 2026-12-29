@@ -36,15 +36,11 @@ pub fn runtime_jobs_for(uid: u32) -> PathBuf {
 }
 
 pub fn runtime_dir() -> Result<PathBuf, String> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty());
-    let Some(runtime) = runtime else {
-        return Err(
-            "XDG_RUNTIME_DIR is unset or empty: run the job in a unit of the user's systemd, as \
-             the controller target starts it"
-                .to_owned(),
-        );
-    };
-    Ok(runtime.into())
+    workspace::runtime_dir().ok_or_else(|| {
+        "XDG_RUNTIME_DIR is unset or empty: run the job in a unit of the user's systemd, as the \
+         controller target starts it"
+            .to_owned()
+    })
 }
 
 /// The ids of the jobs in `dir`, sorted, or none if `dir` is missing.

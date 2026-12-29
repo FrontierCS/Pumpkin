@@ -95,6 +95,7 @@ if [ -e "$n.json" ]; then cat "$n.json"; else echo '{{}}'; fi
 
 #[expect(
     unsafe_code,
+    clippy::disallowed_methods,
     reason = "one test runs at a time, and libtest's main thread doesn't read the environment"
 )]
 fn on_path(dir: &Path) {

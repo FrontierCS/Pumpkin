@@ -10,6 +10,7 @@ doctest = false
 [dependencies]
 members.workspace = true
 stdx.workspace = true
+workspace.workspace = true
 
 [lints]
 workspace = true

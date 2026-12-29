@@ -124,6 +124,13 @@ pub enum Request<'a> {
     },
 }
 
+#[derive(Serialize)]
+struct Asked<'a> {
+    #[serde(flatten)]
+    request: &'a Request<'a>,
+    environment: Option<&'a Environment>,
+}
+
 impl Request<'_> {
     fn name(&self) -> &'static str {
         match self {
@@ -206,30 +213,38 @@ impl Script {
         call.run(Deadline::after(ASK_TIMEOUT), EXPECTED)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`uv run` has no flag for where it keeps an interpreter or temporary files, nor \
+                  has Modal's client a parameter for its profile, its file or the environment of \
+                  all its calls"
+    )]
     fn prepare(
         &self,
         request: &Request<'_>,
         environment: Option<&Environment>,
     ) -> Result<Call, String> {
-        let Ok(input) = serde_json::to_value(request) else {
+        let asked = Asked {
+            request,
+            environment,
+        };
+        let Ok(input) = serde_json::to_value(asked) else {
             unreachable!("a request holds nothing that serde_json fails to write")
         };
         let temp = self.dir.join("tmp");
         fs::create_dir_all(&temp).context(temp.display())?;
         let mut uv = process::command("uv", CALL_ENVIRONMENT);
-        uv.env("UV_CACHE_DIR", self.dir.join("uv"))
-            .env("UV_PYTHON_INSTALL_DIR", self.dir.join("python"))
+        uv.env("UV_PYTHON_INSTALL_DIR", self.dir.join("python"))
             .env("TMPDIR", temp);
         uv.env("MODAL_PROFILE", &self.profile.0);
         if let Some(ConfigFile(config)) = &self.config {
             uv.env("MODAL_CONFIG_PATH", config);
         }
         if let Some(environment) = environment {
-            uv.env("MODAL_ENVIRONMENT", &environment.name)
-                .env("PUMPKIN_MODAL_ENVIRONMENT_ID", &environment.id);
+            uv.env("MODAL_ENVIRONMENT", &environment.name);
         }
-        uv.args(["run", "--frozen", "--quiet", "--no-config", "--script"]);
-        uv.arg(&self.path);
+        uv.args(["run", "--frozen", "--quiet", "--no-config", "--cache-dir"]);
+        uv.arg(self.dir.join("uv")).arg("--script").arg(&self.path);
         Ok(Call {
             name: request.name(),
             uv,
