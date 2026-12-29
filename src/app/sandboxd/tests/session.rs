@@ -10,7 +10,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -501,6 +501,27 @@ fn ends_by_itself_at_the_hard_end() {
     sandboxd.args(["serve", "--by-unix-seconds", &unix_seconds(3600)]);
     sandboxd.args(["--until-unix-seconds", &unix_seconds(2)]);
     assert_eq!(exited(&mut sandboxd.spawn().unwrap()).code(), Some(1));
+}
+
+#[test]
+fn clears_no_place_that_the_role_could_fill() {
+    let dir = TestDir::new();
+    let held = dir.path().join("weights");
+    fs::create_dir(&held).unwrap();
+    let own = fs::metadata(&held).unwrap().uid();
+    let clear = |uid: u32| {
+        let user = format!("{uid}:{uid}");
+        let args = ["clear", &user].map(OsStr::new);
+        ended(sandboxd(
+            OsStr::new(""),
+            &[&args[..], &[held.as_os_str()]].concat(),
+            &[],
+        ))
+    };
+    assert!(clear(own).contains("write to it"));
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o1777)).unwrap();
+    assert!(clear(own + 1).contains("write to it"));
+    assert!(held.exists());
 }
 
 #[test]

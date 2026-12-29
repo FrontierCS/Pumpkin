@@ -19,7 +19,7 @@ use test_support::{
 };
 
 use super::{
-    BUILDKIT, EC2, LOCAL, PUMPKIN, RUNNER, Scratch, Step, assert_svg, check, containers,
+    BUILDKIT, CLOUD, LOCAL, PUMPKIN, RUNNER, Scratch, Step, assert_svg, check, containers,
     final_running, invocation, local_machine, machine, ran, record, report, through_shell,
     with_room, workflow,
 };
@@ -558,15 +558,9 @@ fn configurations() {
         "second",
         "mixed",
         "bundled",
-        "regional",
-        "template-named",
-        "group-slashed",
         "repository-cased",
         "unused-registry",
         "unimaged",
-        "unspecified",
-        "portless",
-        "public",
         "docked",
         "conf/unkeyed",
     ]);
@@ -689,7 +683,7 @@ fn configurations() {
                 |
               9 | [providers.local.podman]
                 |                  ^^^^^^
-              unknown variant `podman`, expected one of `containerd`, `ec2`, `modal`
+              unknown variant `podman`, expected `containerd` or `program`
             $ pumpkin run workflow/task.star --runs runs --config context.toml
             exit status: Some(1)
             pumpkin: context.toml: no table of a configuration takes `providers.local.containerd.context`: remove it, as docs/configuration.md says what each table takes
@@ -705,69 +699,27 @@ fn configurations() {
             pumpkin: second.toml: providers `local` and `remote` are each of kind `containerd`, so each would offer this machine's CPUs and memory: keep one of them
             $ pumpkin run workflow/task.star --runs runs --config mixed.toml
             exit status: Some(1)
-            pumpkin: mixed.toml: provider `local` is of kind `containerd`, beside `aws`: a machine runs its roles either locally on one `containerd` provider or on remote providers (`ec2` and `modal`), so keep `local` alone, or remove it
+            pumpkin: mixed.toml: provider `local` is of kind `containerd`, beside `cloud`: a machine runs its roles either locally on one `containerd` provider or on remote providers, of kind `program`, so keep `local` alone, or remove it
             $ pumpkin run workflow/task.star --runs runs --config bundled.toml
             exit status: Some(1)
-            pumpkin: bundled.toml: no table of a configuration takes `providers.aws.ec2.images.bundles`: remove it, as docs/configuration.md says what each table takes
-            $ pumpkin run workflow/task.star --runs runs --config regional.toml
-            exit status: Some(1)
-            pumpkin: regional.toml: TOML parse error at line 9, column 10
-                |
-              9 | region = "us_west_1"
-                |          ^^^^^^^^^^^
-              `us_west_1` is not an AWS region: use one such as `us-west-1`
-            $ pumpkin run workflow/task.star --runs runs --config template-named.toml
-            exit status: Some(1)
-            pumpkin: template-named.toml: TOML parse error at line 10, column 34
-                 |
-              10 | classes = { agent = { template = "pumpkin-agent", version = 7, vcpus = 32, memory_mib = 262144 }, judge = { template = "lt-0bbbbbbbbbbbbbbbb", version = 2, vcpus = 8, memory_mib = 16384 } }
-                 |                                  ^^^^^^^^^^^^^^^
-              `pumpkin-agent` is not a launch template's ID: use one such as `lt-0123456789abcdef0`, as `aws ec2 describe-launch-templates` lists it
-            $ pumpkin run workflow/task.star --runs runs --config group-slashed.toml
-            exit status: Some(1)
-            pumpkin: group-slashed.toml: TOML parse error at line 12, column 19
-                 |
-              12 | timer = { group = "pumpkin/timer", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
-                 |                   ^^^^^^^^^^^^^^^
-              `pumpkin/timer` is not a schedule group's name: use one such as `pumpkin`, of 1 to 64 ASCII letters, digits, `-`, `_` and `.`
+            pumpkin: bundled.toml: no table of a configuration takes `providers.cloud.program.images.bundles`: remove it, as docs/configuration.md says what each table takes
             $ pumpkin run workflow/task.star --runs runs --config repository-cased.toml
             exit status: Some(1)
-            pumpkin: repository-cased.toml: TOML parse error at line 11, column 38
-                 |
-              11 | images = { registry = "aws", roles = "pumpkin/Roles", sandboxd = "pumpkin/sandboxd" }
-                 |                                      ^^^^^^^^^^^^^^^
+            pumpkin: repository-cased.toml: TOML parse error at line 9, column 45
+                |
+              9 | images = { registry = "cloud", repository = "pumpkin/Roles" }
+                |                                             ^^^^^^^^^^^^^^^
               `pumpkin/Roles` is not an OCI repository name: use lowercase letters and digits split by `/`, `.`, `_`, `__`, or `-`, such as `pumpkin/roles`
             $ pumpkin run workflow/task.star --runs runs --config unused-registry.toml
             exit status: Some(1)
-            pumpkin: unused-registry.toml: `[registries]` can't be used with provider `local`, of kind `containerd`, whose images stay on this machine: remove `[registries]`, or replace `local` with remote providers (`ec2` and `modal`)
+            pumpkin: unused-registry.toml: `[registries]` can't be used with provider `local`, of kind `containerd`, whose images stay on this machine: remove `[registries]`, or replace `local` with remote providers, of kind `program`
             $ pumpkin run workflow/task.star --runs runs --config unimaged.toml
             exit status: Some(1)
             pumpkin: unimaged.toml: TOML parse error at line 4, column 1
                 |
-              4 | [providers.gpus.modal]
-                | ^^^^^^^^^^^^^^^^^^^^^^
+              4 | [providers.gpus.program]
+                | ^^^^^^^^^^^^^^^^^^^^^^^^
               missing field `images`
-            $ pumpkin run workflow/task.star --runs runs --config unspecified.toml
-            exit status: Some(1)
-            pumpkin: unspecified.toml: TOML parse error at line 5, column 11
-                |
-              5 | private = "0.0.0.0:7433"
-                |           ^^^^^^^^^^^^^^
-              the gateway's address 0.0.0.0:7433 is unspecified, which no sandbox can dial: name the address its sandboxes dial
-            $ pumpkin run workflow/task.star --runs runs --config portless.toml
-            exit status: Some(1)
-            pumpkin: portless.toml: TOML parse error at line 5, column 11
-                |
-              5 | private = "172.31.0.10"
-                |           ^^^^^^^^^^^^^
-              `172.31.0.10` is not an IP address and a port: name one such as `172.31.0.10:7433`
-            $ pumpkin run workflow/task.star --runs runs --config public.toml
-            exit status: Some(1)
-            pumpkin: public.toml: TOML parse error at line 5, column 1
-                |
-              5 | public = "203.0.113.1:7433"
-                | ^^^^^^
-              unknown field `public`, expected `private`
             $ pumpkin run workflow/task.star --runs runs --config docked.toml
             exit status: Some(1)
             pumpkin: docked.toml: no upstream serves every model that the workflow's route allows, `gpt-6-astra`: add an `[upstreams.<name>]` that lists them
@@ -881,26 +833,17 @@ models = [{{ name = "{model}", upstream_name = "vendor/{model}" }}]
         ("context", gateway.clone()),
         ("valued", gateway.clone()),
         ("second", gateway.clone()),
-        ("mixed", EC2.to_owned()),
+        ("mixed", CLOUD.to_owned()),
         (
             "bundled",
-            EC2.replace(
-                " sandboxd = \"pumpkin/sandboxd\" }",
-                " sandboxd = \"pumpkin/sandboxd\", bundles = \"pumpkin/bundles\" }",
+            CLOUD.replace(
+                "repository = \"pumpkin/roles\" }",
+                "repository = \"pumpkin/roles\", bundles = \"pumpkin/bundles\" }",
             ),
-        ),
-        ("regional", EC2.replace("\"us-west-1\"", "\"us_west_1\"")),
-        (
-            "template-named",
-            EC2.replace("\"lt-0aaaaaaaaaaaaaaaa\"", "\"pumpkin-agent\""),
-        ),
-        (
-            "group-slashed",
-            EC2.replace("group = \"pumpkin\"", "group = \"pumpkin/timer\""),
         ),
         (
             "repository-cased",
-            EC2.replace("\"pumpkin/roles\"", "\"pumpkin/Roles\""),
+            CLOUD.replace("\"pumpkin/roles\"", "\"pumpkin/Roles\""),
         ),
         (
             "unused-registry",
@@ -908,23 +851,7 @@ models = [{{ name = "{model}", upstream_name = "vendor/{model}" }}]
         ),
         (
             "unimaged",
-            "[providers.gpus.modal]\nprofile = \"pumpkin\"\ndials_from = \"203.0.113.7\"\n\n\
-             [providers.gpus.modal.classes.h100]\n\
-             gpu = { name = \"H100!\", model = \"NVIDIA H100 80GB HBM3\" }\ncpu_millis = 4000\n\
-             memory_bytes = 17179869184\nstartup_seconds = 1800\n"
-                .to_owned(),
-        ),
-        (
-            "unspecified",
-            "[gateway]\nprivate = \"0.0.0.0:7433\"\n".to_owned(),
-        ),
-        (
-            "portless",
-            "[gateway]\nprivate = \"172.31.0.10\"\n".to_owned(),
-        ),
-        (
-            "public",
-            "[gateway]\npublic = \"203.0.113.1:7433\"\n".to_owned(),
+            "[providers.gpus.program]\nprogram = \"/nowhere/gpus\"\nclasses = {}\n".to_owned(),
         ),
         ("conf/unkeyed", gateway.replace("\"key\"", "\"missing\"")),
     ];
@@ -1330,12 +1257,11 @@ fi
 exit 1
 "#;
     scratch.write_executable("bin/buildctl", buildctl.as_bytes());
-    let config = format!("{BUILDKIT}\n{EC2}\n{A100}\n[gateway]\nprivate = \"172.31.0.10:7433\"");
+    let config = format!("{BUILDKIT}\n{CLOUD}\n{A100}");
     scratch.write("pumpkin.toml", &config);
     let mut run = scratch.pumpkin(&["run", "unbuilt/task.star"]);
     run.args(["--runs", "runs", "--config", "pumpkin.toml"]);
     let path = env::join_paths([
-        scratch.0.with_file_name(super::AWS_GUARD),
         scratch.0.join("bin"),
         PathBuf::from("/usr/bin"),
         PathBuf::from("/bin"),
@@ -1352,9 +1278,10 @@ exit 1
         false,
         &[],
         &expect![[r#"
-            $ pumpkin run unbuilt/task.star --runs runs --config pumpkin.toml
+            $ PATH=<scratch>/bin:/usr/bin:/bin pumpkin run unbuilt/task.star --runs runs --config pumpkin.toml
             exit status: Some(1)
-            pumpkin: reaching provider `aws` failed: `aws --version` failed with exit status: 1 and wrote nothing to standard error: expected it to exit with 0
+            pumpkin: asking provider `cloud` whether it could make this run's sandboxes
+            pumpkin: reaching provider `cloud` failed: contacting registry `registry.example` failed: entity not found
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml <scratch>/unbuilt/task.star
             a record was made: false"#]],
     );
@@ -1369,7 +1296,7 @@ fn misplaced_without_containerd() {
         json!({ "cpu_millis": 8000, "memory_bytes": 32_u64 << 30, "gpu": h100 });
     ir["roles"][1]["needs"] = json!({ "cpu_millis": 64_000, "memory_bytes": 2_u64 << 30 });
     scratch.write_task("misfit", &ir);
-    scratch.write("pumpkin.toml", &format!("{BUILDKIT}\n{EC2}\n{A100}"));
+    scratch.write("pumpkin.toml", &format!("{BUILDKIT}\n{CLOUD}\n{A100}"));
     let run = || {
         let mut run = scratch.pumpkin(&["run", "misfit/task.star"]);
         run.args(["--runs", "runs", "--config", "pumpkin.toml"]);
@@ -1385,15 +1312,13 @@ fn misplaced_without_containerd() {
     assert_svg("run/misplaced.svg", &said);
 }
 
-const A100: &str = r#"[registries.modal]
-address = "123456789012.dkr.ecr.us-west-1.amazonaws.com"
-credential_helper = "ecr-login"
+const A100: &str = r#"[registries.gpus]
+address = "registry.example"
 
-[providers.a100.modal]
-profile = "pumpkin"
-images = { registry = "modal", repository = "pumpkin/roles", secret = "pumpkin-registry" }
-dials_from = "203.0.113.7"
-classes.a100 = { gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }, cpu_millis = 8000, memory_bytes = 85899345920, startup_seconds = 1800 }
+[providers.a100.program]
+program = "/nowhere/gpus"
+images = { registry = "gpus", repository = "pumpkin/roles" }
+classes.a100 = { cpu_millis = 8000, memory_bytes = 85899345920, startup_seconds = 1800 }
 "#;
 
 #[test]
@@ -1848,32 +1773,12 @@ fn ops_on_containerd() {
 fn buildkit_configuration() {
     let scratch = Scratch::new();
     scratch.write_task("task", &workflow("", &["true"]));
-    let ec2 = r#"
-[registries.aws]
-address = "123456789012.dkr.ecr.us-west-1.amazonaws.com"
-credential_helper = "ecr-login"
-cache = "pumpkin/cache"
-
-[providers.aws.ec2]
-region = "us-west-1"
-images = { registry = "aws", roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }
-timer = { group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
-
-[providers.aws.ec2.classes.cpu]
-template = "lt-0123456789abcdef0"
-version = 1
-vcpus = 4
-memory_mib = 8192
-
-[gateway]
-private = "172.31.0.10:7433"
-"#;
     scratch.write("cd-no-bk.toml", LOCAL);
-    scratch.write("neither.toml", ec2);
-    scratch.write("cd-ec2.toml", &format!("{BUILDKIT}{LOCAL}{ec2}"));
+    scratch.write("neither.toml", CLOUD);
+    scratch.write("cd-cloud.toml", &format!("{BUILDKIT}{LOCAL}{CLOUD}"));
     scratch.write(
         "cd-remotes.toml",
-        &format!("{BUILDKIT}{LOCAL}{ec2}\n{A100}"),
+        &format!("{BUILDKIT}{LOCAL}{CLOUD}\n{A100}"),
     );
     scratch.write(
         "cd-registries.toml",
@@ -1893,17 +1798,11 @@ private = "172.31.0.10:7433"
     );
     scratch.write(
         "bk-bad-host.toml",
-        &format!("[buildkit]\nhost = \"http://127.0.0.1:1234\"\n{ec2}"),
-    );
-    scratch.write(
-        "bk-unused-registry.toml",
-        &format!(
-            "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n[registries.extra]\naddress = \"ghcr.io\"\n{ec2}"
-        ),
+        &format!("[buildkit]\nhost = \"http://127.0.0.1:1234\"\n{CLOUD}"),
     );
     scratch.write(
         "bk-valid.toml",
-        &format!("[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n{ec2}"),
+        &format!("[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n{CLOUD}"),
     );
     let mut run_valid = scratch.pumpkin(&[
         "run",
@@ -1917,14 +1816,13 @@ private = "172.31.0.10:7433"
     let commands = [
         "cd-no-bk.toml",
         "neither.toml",
-        "cd-ec2.toml",
+        "cd-cloud.toml",
         "cd-remotes.toml",
         "cd-registries.toml",
         "bk-cd-provider.toml",
         "bk-two-cd.toml",
         "bk-controllers.toml",
         "bk-bad-host.toml",
-        "bk-unused-registry.toml",
     ]
     .into_iter()
     .map(|cfg| scratch.pumpkin(&["check", "task/task.star", "--config", cfg]))
@@ -1941,15 +1839,15 @@ private = "172.31.0.10:7433"
             $ pumpkin check task/task.star --config neither.toml
             exit status: Some(1)
             pumpkin: neither.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as docs/configuration.md says
-            $ pumpkin check task/task.star --config cd-ec2.toml
+            $ pumpkin check task/task.star --config cd-cloud.toml
             exit status: Some(1)
-            pumpkin: cd-ec2.toml: provider `local` is of kind `containerd`, beside `aws`: a machine runs its roles either locally on one `containerd` provider or on remote providers (`ec2` and `modal`), so keep `local` alone, or remove it
+            pumpkin: cd-cloud.toml: provider `local` is of kind `containerd`, beside `cloud`: a machine runs its roles either locally on one `containerd` provider or on remote providers, of kind `program`, so keep `local` alone, or remove it
             $ pumpkin check task/task.star --config cd-remotes.toml
             exit status: Some(1)
-            pumpkin: cd-remotes.toml: provider `local` is of kind `containerd`, beside `a100` and `aws`: a machine runs its roles either locally on one `containerd` provider or on remote providers (`ec2` and `modal`), so keep `local` alone, or remove it
+            pumpkin: cd-remotes.toml: provider `local` is of kind `containerd`, beside `a100` and `cloud`: a machine runs its roles either locally on one `containerd` provider or on remote providers, of kind `program`, so keep `local` alone, or remove it
             $ pumpkin check task/task.star --config cd-registries.toml
             exit status: Some(1)
-            pumpkin: cd-registries.toml: `[registries]` can't be used with provider `local`, of kind `containerd`, whose images stay on this machine: remove `[registries]`, or replace `local` with remote providers (`ec2` and `modal`)
+            pumpkin: cd-registries.toml: `[registries]` can't be used with provider `local`, of kind `containerd`, whose images stay on this machine: remove `[registries]`, or replace `local` with remote providers, of kind `program`
             $ pumpkin check task/task.star --config bk-cd-provider.toml
             exit status: Some(1)
             task/task.star:1:1: the file has no docstring: begin it with a string that says what it holds
@@ -1970,9 +1868,6 @@ private = "172.31.0.10:7433"
               2 | host = "http://127.0.0.1:1234"
                 |        ^^^^^^^^^^^^^^^^^^^^^^^
               `http://127.0.0.1:1234` is not a BuildKit host (scheme must be `unix://` or `tcp://`): give `unix://<absolute-path>` such as `unix:///run/buildkit/buildkitd.sock` or `tcp://<host>:<port>`
-            $ pumpkin check task/task.star --config bk-unused-registry.toml
-            exit status: Some(1)
-            pumpkin: bk-unused-registry.toml: `[registries.extra]` is unused: reference it from a provider's `images.registry` or remove it
             $ PATH=<scratch>/nowhere pumpkin run task/task.star --runs runs --config bk-valid.toml
             exit status: Some(1)
             pumpkin: reaching BuildKit daemon at `unix:///run/buildkit/buildkitd.sock` failed: `buildctl debug workers` didn't start: No such file or directory (os error 2): install `buildctl` on `PATH`

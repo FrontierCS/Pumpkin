@@ -5,7 +5,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use controller_protocol::link::{self, JobStart, Secrets, StartAnswer};
+use controller_protocol::link::{self, JobStart, StartAnswer};
 use jobs::JOBS;
 use members::Member;
 use process::{Bound, Environment, Failure, Run};
@@ -13,7 +13,7 @@ use retention::KEPT_DAYS;
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
 
-use super::{OWN, SENT_CONFIG, TREES, credentials_file};
+use super::{OWN, SENT_CONFIG, TREES};
 
 mod preflight;
 
@@ -24,13 +24,13 @@ const START_TIMEOUT: Duration = Duration::from_mins(10);
 pub fn start(
     home: &Path,
     start: JobStart,
-    secrets: &Secrets<'_>,
+    keys: &[&[u8]],
     member: &Member,
 ) -> Result<StartAnswer, String> {
     let name = super::unit_name(&start.id);
     let id = start.id.as_str();
     let dir = home.join(JOBS).join(id);
-    let keys_match = start.key_bytes.len() == start.sent.upstreams.key_files().len();
+    let keys_match = keys.len() == start.sent.upstreams.key_files().len();
     if preflight::check(&dir, &start.project, keys_match)? == preflight::Decision::AlreadyStarted {
         return Ok(StartAnswer::AlreadyStarted);
     }
@@ -66,7 +66,7 @@ pub fn start(
     let tree = new_job_dir(&home.join(TREES).join(&start.project), id, 0o755)?;
     let workspace = home.join(workspace::DIR);
     symlink(&workspace, tree.path().join(workspace::DIR)).context(tree.path().display())?;
-    write_sent(&start, sent.path(), secrets)?;
+    write_sent(&start, sent.path(), keys)?;
     let mut answer = launch(&pumpkin, &name, start, tree.path(), sent.path(), &job)?;
     let job = DropGuard::dismiss(job);
     drop((sent.keep(), tree.keep()));
@@ -203,7 +203,7 @@ fn unconfirmed(name: &str, sent: &Path, problem: &str) -> StartAnswer {
     }
 }
 
-fn write_sent(start: &JobStart, sent: &Path, secrets: &Secrets<'_>) -> Result<(), String> {
+fn write_sent(start: &JobStart, sent: &Path, keys: &[&[u8]]) -> Result<(), String> {
     let config = toml::to_string(&start.sent)
         .map_err(|error| format!("writing the job's configuration: {error}"))?;
     let write = |name: &str, bytes: &[u8]| {
@@ -220,12 +220,8 @@ fn write_sent(start: &JobStart, sent: &Path, secrets: &Secrets<'_>) -> Result<()
         serde_json::to_vec(&start.operator_args).context("encoding the operator's arguments")?;
     write(super::OPERATOR_ARGS, &args)?;
     write(SENT_CONFIG, config.as_bytes())?;
-    let Secrets { keys, credentials } = secrets;
     for (name, key) in start.sent.upstreams.key_files().zip(keys) {
         write(&name, key)?;
-    }
-    for (kind, credential) in credentials {
-        write(&credentials_file(*kind), credential)?;
     }
     Ok(())
 }

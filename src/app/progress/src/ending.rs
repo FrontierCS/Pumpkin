@@ -184,20 +184,37 @@ pub fn end(
         }
     };
     printed.print(record.dir())?;
-    summarize(record, &how);
+    let uncollected = summarize(record, &how);
+    let how = if uncollected.is_empty() {
+        how
+    } else {
+        let agents = uncollected.join(", ");
+        format!("{how}, but not all that {agents} left was collected")
+    };
     say(closing(id, &how, record.dir()));
+    if !runtime::left_nothing(record.dir()) {
+        advise("remove what it left", &next::reap(at));
+    }
     again(record, at);
     Ok(exit)
 }
 
-fn summarize(record: &Record, ended: &str) {
+fn summarize(record: &Record, ended: &str) -> Vec<String> {
     match record.progress() {
         Ok(readout) => {
             if let Some(summary) = crate::summary_of(record, &readout, ended).text {
                 say(summary);
             }
+            let agents = (readout.progress.iter()).flat_map(|progress| progress.agents.values());
+            let uncollected = agents.filter(|agent| agent.uncollected.is_some());
+            uncollected
+                .map(|agent| format!("`{}`", agent.role))
+                .collect()
         }
-        Err(error) => say(format_args!("the run's summary can't be read: {error}")),
+        Err(error) => {
+            say(format_args!("the run's summary can't be read: {error}"));
+            Vec::new()
+        }
     }
 }
 

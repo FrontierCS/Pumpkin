@@ -1,4 +1,4 @@
-# A team's root that calls the module (README.md).
+# A team's root, which makes its controller.
 
 terraform {
   required_version = ">= 1.15.9"
@@ -9,7 +9,8 @@ terraform {
 }
 
 locals {
-  name = "research"
+  name      = "research"
+  subnet_id = "subnet-…"
 }
 
 provider "aws" {
@@ -26,7 +27,7 @@ module "pumpkin" {
 
   name             = local.name
   vpc_id           = "vpc-…"
-  subnet_id        = "subnet-…"
+  subnet_id        = local.subnet_id
   modal_workspaces = ["ac-alice", "ac-bob"] # alice's and bob's workspaces, who run roles on Modal
   ssh_from         = ["203.0.113.7/32"]     # bob's machine, in another VPC, by its Elastic IP
   # Each key is a machine's ed25519 public key, such as `~/.ssh/id_ed25519.pub`.
@@ -38,18 +39,6 @@ module "pumpkin" {
     bob = ["ssh-ed25519 not+a+key/put+the+one+of+bobs+machine+here++++++++++++++++++++++++++ bob"]
   }
   pumpkin_release = var.pumpkin_release
-
-  # Named by the team. `usd_per_hour` adds the class to the costs that `ls` shows.
-  classes = {
-    compute = {
-      instance_type = "c6a.2xlarge"
-      cpu_features  = ["abm", "avx", "avx2", "bmi1", "bmi2", "cx16", "f16c", "fma", "lahf_lm", "movbe", "popcnt", "sse4_1", "sse4_2", "ssse3", "xsave"]
-    }
-    memory = {
-      instance_type = "r6a.2xlarge"
-      cpu_features  = ["abm", "avx", "avx2", "bmi1", "bmi2", "cx16", "f16c", "fma", "lahf_lm", "movbe", "popcnt", "sse4_1", "sse4_2", "ssse3", "xsave"]
-    }
-  }
 }
 
 # No default, so that `terraform plan` asks for it, while `terraform validate` needs none.

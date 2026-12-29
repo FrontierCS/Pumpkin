@@ -134,7 +134,7 @@ pub fn docs(page: &str) -> String {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "POSIX defines HOME, and freedesktop.org's base directory specification the others"
+    reason = "POSIX defines HOME, and freedesktop.org's base directory specification XDG_RUNTIME_DIR"
 )]
 fn person_dir(variable: &str) -> Option<PathBuf> {
     let dir = env::var_os(variable).filter(|dir| !dir.is_empty());
@@ -147,18 +147,6 @@ pub fn home(instead: &str) -> Result<PathBuf, String> {
 
 pub fn runtime_dir() -> Option<PathBuf> {
     person_dir("XDG_RUNTIME_DIR")
-}
-
-pub fn cache_dir() -> Result<PathBuf, String> {
-    match person_dir("XDG_CACHE_HOME").filter(|dir| dir.is_absolute()) {
-        Some(dir) => Ok(dir),
-        None => person_dir("HOME")
-            .map(|home| home.join(".cache"))
-            .ok_or_else(|| {
-                "HOME is unset or empty: set it, or set XDG_CACHE_HOME to an absolute path"
-                    .to_owned()
-            }),
-    }
 }
 
 impl Workspace {

@@ -90,11 +90,9 @@ impl Workflow {
         target.and_then(Option::as_ref)
     }
 
-    /// Returns zero for agents and targets.
-    pub fn companions(&self, role: RoleId) -> usize {
-        self.runners
-            .get(&role)
-            .map_or(0, |runner| runner.companions.len())
+    pub fn companions(&self, role: RoleId) -> &[Companion] {
+        let runner = self.runners.get(&role);
+        runner.map_or(&[], |runner| &runner.companions)
     }
 
     /// Each role, by its id, and its sandbox, in the IR's order.

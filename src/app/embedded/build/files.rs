@@ -1,71 +1,36 @@
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
-
-pub enum Source {
-    Built,
-    ModalHelper,
-}
 
 pub struct File {
     pub variant: &'static str,
     pub name: &'static str,
-    pub mode: u32,
-    pub source: Source,
 }
 
-pub const FILES: [File; 5] = [
+/// Each is an executable.
+pub const FILES: [File; 3] = [
     File {
         variant: "Sandboxd",
         name: "sandboxd",
-        mode: 0o555,
-        source: Source::Built,
     },
     File {
-        variant: "Ec2Boot",
-        name: "ec2-boot",
-        mode: 0o555,
-        source: Source::Built,
+        variant: "Docker",
+        name: "pumpkin-docker",
     },
     File {
         variant: "Buildifier",
         name: "buildifier",
-        mode: 0o555,
-        source: Source::Built,
-    },
-    File {
-        variant: "ModalHelper",
-        name: "pumpkin-modal.py",
-        mode: 0o444,
-        source: Source::ModalHelper,
-    },
-    File {
-        variant: "ModalLock",
-        name: "pumpkin-modal.py.lock",
-        mode: 0o444,
-        source: Source::ModalHelper,
     },
 ];
 
-const FORM: &[u8] = b"pumpkin-embedded/1\0";
+const FORM: &[u8] = b"pumpkin-embedded/2\0";
 
-impl File {
-    pub fn path(&self, built: &Path, helper: &Path) -> PathBuf {
-        match self.source {
-            Source::Built => built.join(self.name),
-            Source::ModalHelper => helper.join(self.name),
-        }
-    }
-}
-
-pub fn digest(files: &[(&str, u32, &[u8])]) -> String {
+pub fn digest(files: &[(&str, &[u8])]) -> String {
     let mut sha256 = Sha256::new();
     sha256.update(FORM);
-    for (name, mode, bytes) in files {
+    for (name, bytes) in files {
         sha256.update((name.len() as u64).to_le_bytes());
         sha256.update(name.as_bytes());
-        sha256.update(mode.to_le_bytes());
         sha256.update((bytes.len() as u64).to_le_bytes());
         sha256.update(bytes);
     }

@@ -40,7 +40,12 @@ pub fn place<P>(
         )
     });
     let placements = workflow.check_roles(|(role, sandbox)| {
-        let (c, declared) = select(sandbox, workflow.companions(role), &candidates, &policies)?;
+        let (c, declared) = select(
+            sandbox,
+            workflow.companions(role).len(),
+            &candidates,
+            &policies,
+        )?;
         Ok(Placement {
             provider: c.provider.clone(),
             class: c.class.clone(),
@@ -83,7 +88,7 @@ impl Placed {
                 before.name == after.name
                     && before.user == after.user
                     && before.needs == after.needs
-                    && previous.companions(role) == built.companions(role)
+                    && previous.companions(role).len() == built.companions(role).len()
                     && before
                         .assets
                         .iter()

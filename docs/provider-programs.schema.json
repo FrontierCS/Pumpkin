@@ -1,0 +1,186 @@
+{
+  "$defs": {
+    "Checked": {
+      "description": "What a `check` prints if the create could be done.",
+      "properties": {
+        "version": {
+          "description": "The version of the calls that the program was written for.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    },
+    "Container": {
+      "properties": {
+        "command": {
+          "description": "The container's first process, in place of the image's entrypoint and command. It needs no\ncapability.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "image": {
+          "description": "For Linux on x86-64, with zstd layers. The platform pulls it by a right of its own. Its\nenvironment and working directory apply.",
+          "type": "string"
+        },
+        "name": {
+          "description": "A DNS label.",
+          "type": "string"
+        },
+        "user": {
+          "$ref": "#/$defs/User",
+          "description": "Run it as this user, whom the image names too."
+        }
+      },
+      "required": [
+        "name",
+        "image",
+        "user",
+        "command"
+      ],
+      "type": "object"
+    },
+    "Create": {
+      "description": "The request of `check`, and of `create`.",
+      "properties": {
+        "containers": {
+          "description": "One is `main`. The others are its companions.",
+          "items": {
+            "$ref": "#/$defs/Container"
+          },
+          "type": "array"
+        },
+        "cpu_millis": {
+          "description": "The most CPU that the sandbox may use, or each container, where the platform can't limit\nthem together.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "The sandbox's, which no other ever has: at most 63 lowercase letters, digits, `.` and `-`.",
+          "type": "string"
+        },
+        "memory_bytes": {
+          "description": "The most memory, likewise. A container finds its limit in `/sys/fs/cgroup/memory.max`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "settings": {
+          "additionalProperties": true,
+          "description": "The `settings` of the provider's table and of the class's. Of a name in both, the class's.",
+          "type": "object"
+        },
+        "until_unix_seconds": {
+          "description": "The sandbox's hard end, at which its containers exit. If the platform can, have it end the\nsandbox then, whatever they do.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "settings",
+        "id",
+        "containers",
+        "cpu_millis",
+        "memory_bytes",
+        "until_unix_seconds"
+      ],
+      "type": "object"
+    },
+    "Delete": {
+      "description": "The request of `delete`.",
+      "properties": {
+        "id": {
+          "description": "The sandbox's.",
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": true,
+          "description": "The `settings` of the provider's table, as they were when the run began.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "settings",
+        "id"
+      ],
+      "type": "object"
+    },
+    "Deleted": {
+      "description": "What a `delete` prints.",
+      "properties": {
+        "found": {
+          "description": "What was there of the sandbox, for a person to read, or `null` if nothing was.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "found"
+      ],
+      "type": "object"
+    },
+    "Session": {
+      "description": "The request of `session`.",
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "container": {
+          "description": "The name of the container that executes `command`.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The sandbox's.",
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": true,
+          "description": "The `settings` of the provider's table.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "settings",
+        "id",
+        "container",
+        "command"
+      ],
+      "type": "object"
+    },
+    "User": {
+      "properties": {
+        "gid": {
+          "description": "The group's number.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uid": {
+          "description": "The user's number.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uid",
+        "gid"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "What Pumpkin asks of a provider's program, and what that answers"
+}

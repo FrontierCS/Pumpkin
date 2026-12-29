@@ -26,7 +26,7 @@ Each crate lives under `src/`, in the directory of its kind: `src/libs/` holds t
 rg --no-heading '^description' --glob Cargo.toml src
 ```
 
-A crate under `src/libs/` depends on no crate of the workspace outside that directory, except in its tests, so any crate can use it. The rest of the workspace knows a provider only through `provider::Provider`, so only the crates that choose among the providers depend on a provider's crate.
+A crate under `src/libs/` depends on no crate of the workspace outside that directory, except in its tests, so any crate can use it. The rest of the workspace knows a provider only through `provider::Provider`, so only the crates that choose among the providers depend on a provider's crate. A provider that is a program, as Docker's is, depends on libraries alone, such as `provider-calls`, which defines [what it is asked](../provider-programs.md), and no crate depends on it.
 
 ## Cross-cutting concerns
 
@@ -36,7 +36,7 @@ The decision core does no I/O and reads no clock or randomness, so the same time
 
 Evaluation reads source only through its loader and stops within its bounds, so it is hermetic. Only `pumpkin` and `task` depend on `lang`, so the runtime, core, and providers never see the language. Providers supply their classes and rules, so placement does no I/O.
 
-The gateway and `sandboxd` share only `schema`, `stdx`, and `carrier`, so they agree on the protocol and on how each carrier meets, and nothing else. A session ends on any protocol violation. A carrier binds a connection to one sandbox before its session opens, and the gateway doesn't know which carrier or provider did, so every provider's sandboxes get the same sessions. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
+The gateway and `sandboxd` share only `schema`, `stdx`, and `carrier`, so they agree on the protocol and on how each carrier meets, and nothing else. A session ends on any protocol violation. A carrier binds a connection to one sandbox before its session opens, and the gateway doesn't know which carrier or provider did, so every provider's sandboxes get the same sessions. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static `sandboxd` links it.
 
 The model route stays closed, so a request reaches only the models its workflow allows. It refuses provider-side state, hosted tools, and URL fetches. It forwards only its API's headers and those its entry lists. The runtime supplies entries and budget decisions, so the route knows no run.
 
@@ -46,19 +46,19 @@ The crates that `pumpkin` calls take values rather than flags, so none depends o
 
 ### Security model
 
-Whatever a sandbox runs is untrusted. A sandbox reaches the host only through its sessions, so the session is the boundary. Containerd sandboxes have only loopback, and EC2 sandboxes reach only the gateway's address and port. Modal containers reach each other, and a [Modal companion](../providers.md#the-modal-provider) resolves public names. Ops go to the core and model requests to the closed route. Agents never reach the final call's target.
+Whatever a sandbox runs is untrusted. A sandbox reaches the host only through its sessions, so the session is the boundary. Containerd sandboxes have only loopback, and so do those of a program without companions. With some, they have a network that joins them alone. The program's guide says what more they reach. Ops go to the core and model requests to the closed route. Agents never reach the final call's target.
 
-A sandbox is known by how it meets the gateway. It dials a private socket, presents an attestation that its provider checks, or listens where its creation said and admits the gateway by its grant.
+A sandbox is known by how it meets the gateway. It dials a private socket, or listens where its creation said and admits the gateway by its grant. A provider that is a program connects the gateway to each container over a stream. There, `sandboxd` refuses a sandbox that isn't closed, as far as it sees from within: one with a way out, without a memory limit, as root, or whose root another sandbox could have changed.
 
-No sandbox can reach a model provider key, because the driver adds it. EC2 containers cannot reach the instance's metadata. EC2 pulls private images with its sandbox instances' IAM role, and Modal pulls them with a named Modal secret. The record keeps no request header's value, only dropped header names and the provider's request ID.
+No sandbox can reach a model provider key, because the driver adds it. A program's platform pulls the images by a right of its own. The record keeps no request header's value, only dropped header names and the provider's request ID.
 
-Pumpkin puts no secret in a child's arguments, which other processes can read. The driver reads model provider keys from files, and `aws` and the Modal helper get only paths to their configuration. The client sends a controller job's keys and Modal configuration over SSH standard input. Pumpkin puts only one kind of secret in a child's environment: the session secrets `sandboxd` takes before any command.
+Pumpkin puts no secret in a child's arguments, which other processes can read. The driver reads model provider keys from files, and a provider's program gets only the paths of those with its logins. The client sends a controller job's keys over SSH standard input. Pumpkin puts only one kind of secret in a child's environment: the session secrets `sandboxd` takes before any command.
 
 Each member's SSH key runs a forced command naming them. This prevents accidents, not a hostile member, because every member's jobs run as one Unix user.
 
 ### Deadlines and spending bounds
 
-The core's hard end is when it abandons an unfinished run. If the driver dies, containerd sandboxes end with their sessions, and EC2 and Modal end sandboxes by the hard end. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
+The core's hard end is when it abandons an unfinished run. If the driver dies, the sandboxes end with their sessions. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
 
 ### The run record
 

@@ -1,6 +1,6 @@
 resource "aws_iam_role" "controller" {
   name               = "${local.prefix}-controller"
-  description        = "Pumpkin's controller: run sandboxes in the envelope, and push their images"
+  description        = "Pumpkin's controller: read its settings, and push the images of sandboxes"
   assume_role_policy = local.ec2_assume_role_policy
 }
 
@@ -11,16 +11,6 @@ resource "aws_iam_role_policy" "controller" {
     settings_parameter_arn = aws_ssm_parameter.settings.arn
     members_parameter_arn  = aws_ssm_parameter.members.arn
     repository_arns        = [for repository in aws_ecr_repository.images : repository.arn]
-
-    partition            = data.aws_partition.current.partition
-    region               = local.region
-    account              = local.account
-    launch_template_arns = [for template in aws_launch_template.class : template.arn]
-    instance_types       = sort(distinct([for template in aws_launch_template.class : template.instance_type]))
-    sandbox_profile_arn  = aws_iam_instance_profile.sandbox.arn
-    sandbox_role_arn     = aws_iam_role.sandbox.arn
-    timer_group          = aws_scheduler_schedule_group.timer.name
-    timer_role_arn       = aws_iam_role.timer.arn
   })
 }
 
@@ -32,29 +22,6 @@ resource "aws_iam_instance_profile" "controller" {
 # TOML dotted keys. `jsonencode` writes valid TOML strings and arrays.
 locals {
   registry_address = split("/", aws_ecr_repository.images["roles"].repository_url)[0]
-  modal_secret     = "${local.prefix}-registry"
-  modal_settings = flatten([for _ in aws_iam_role.modal_pull : [
-    "",
-    "[providers.modal.modal]",
-    "dials_from = ${jsonencode(aws_eip.controller.public_ip)}",
-    "images = { registry = \"aws\", repository = ${jsonencode(aws_ecr_repository.images["roles"].name)}, secret = ${jsonencode(local.modal_secret)} }",
-  ]])
-  ec2_settings = concat(
-    [
-      "region = ${jsonencode(local.region)}",
-      "images = { registry = \"aws\", roles = ${jsonencode(aws_ecr_repository.images["roles"].name)}, sandboxd = ${jsonencode(aws_ecr_repository.images["sandboxd"].name)} }",
-      "timer = { group = ${jsonencode(aws_scheduler_schedule_group.timer.name)}, role_arn = ${jsonencode(aws_iam_role.timer.arn)} }",
-    ],
-    [for class, template in aws_launch_template.class : join("", [
-      "classes.${class} = { template = ${jsonencode(template.id)}, version = ${template.latest_version}",
-      ", vcpus = ${data.aws_ec2_instance_type.class[class].default_vcpus}",
-      ", memory_mib = ${data.aws_ec2_instance_type.class[class].memory_size}",
-      ", cpu_features = ${jsonencode(sort(var.classes[class].cpu_features))}",
-      var.classes[class].cpu_model == null ? "" : ", cpu_model = ${jsonencode(var.classes[class].cpu_model)}",
-      var.classes[class].usd_per_hour == null ? "" : ", usd_per_hour = ${jsonencode(var.classes[class].usd_per_hour)}",
-      " }",
-    ])],
-  )
 }
 
 # Each job reads these as it starts, so a change applies from the next job.
@@ -76,15 +43,8 @@ resource "aws_ssm_parameter" "settings" {
       "address = ${jsonencode(local.registry_address)}",
       "credential_helper = \"ecr-login\"",
       "cache = ${jsonencode(aws_ecr_repository.images["cache"].name)}",
-      "",
-      "[gateway]",
-      "private = \"${aws_network_interface.controller.private_ip}:0\"",
-      "",
-      "[providers.aws.ec2]",
     ],
-    local.ec2_settings,
-    local.modal_settings,
-    [""],
+    ["", var.settings],
   ))
 }
 

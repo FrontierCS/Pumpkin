@@ -11,6 +11,7 @@ use std::time::Duration;
 use stdx::Deadline;
 
 mod attested;
+mod connected;
 mod socket;
 mod tunnel;
 
@@ -191,12 +192,17 @@ pub struct Pending(PendingKind);
 
 #[derive(Debug)]
 enum PendingKind {
+    Connected(UnixStream),
     Socket(socket::SocketListener),
     Attested(attested::Awaiting),
     Tunnel(tunnel::Dialed),
 }
 
 impl Pending {
+    pub fn connected(stream: UnixStream) -> Self {
+        Self(PendingKind::Connected(stream))
+    }
+
     fn socket(listener: socket::SocketListener) -> Self {
         Self(PendingKind::Socket(listener))
     }
@@ -215,6 +221,7 @@ impl Pending {
     /// non-retryable failure (e.g. an untrusted certificate).
     pub fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
         match self.0 {
+            PendingKind::Connected(stream) => connected::met(stream, wait),
             PendingKind::Socket(listener) => listener.connect(wait),
             PendingKind::Attested(awaiting) => awaiting.connect(wait),
             PendingKind::Tunnel(dialed) => dialed.connect(wait),

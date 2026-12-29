@@ -21,6 +21,7 @@ WRITES = [
     ("setxattr", "setfattr -n user.pumpkin -v 1 \"$0\""),
     ("chmod", "chmod 0666 \"$0\""),
     ("chown", "chown 1000:1000 \"$0\""),
+    ("replace", "mv \"$PWD\" \"$PWD.moved\""),
 ]
 
 TRY = """

@@ -4,22 +4,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use carrier::{Dialer, GatewayAddress, Listener};
+use carrier::Dialer;
 use containerd_provider::Containerd;
-use ec2::Ec2;
 use embedded::Embedded;
 use engine::{BuildKit, BuildKitConfig, Registry, RegistryTarget};
 use lang::SourceMap;
-use modal::Modal;
 use placement::{ByProvider, Placed};
 use progress::ending::{Printed, closing, end, follow, followed, following};
-use provider::{Provider, RunTag};
+use provider::{Provider, RunTag, UnixTime};
+use provider_programs::{Programs, Users};
 use runtime::{Budgets, ModelRoutes, Record, Recorded, Run, System, TokenPrices};
 use rustix::process::{Resource, Signal};
 use schema::ir::{ModelName, Name};
 use schema::words::counted;
-use schema::workflow::{ByRole, Class, ParseErrors, Workflow};
+use schema::workflow::{ByRole, ParseErrors, Workflow};
 use stdx::Context;
 use task::{Bodies, Sources, arg_flags};
 use voice::paint::{self, Paint};
@@ -144,15 +144,10 @@ pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
         placed,
         placed_on,
         sources,
-        gateway,
         servings,
         budgets,
         prices,
     } = prepared.map_err(|error| refused(error, again.as_deref()))?;
-    let private = gateway
-        .as_ref()
-        .map(|address| listen(address, &config))
-        .transpose()?;
     let on = placed_on.as_ref().map(Connected::provider);
     let kept = Recorded {
         operator_args: operator_args.as_deref(),
@@ -175,7 +170,6 @@ pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let bodies = Bodies::new(&sources, &run.args);
     let executed = prepared.execute(
         &sandboxd,
-        private.as_ref(),
         &dialer,
         &bodies,
         || driver::announce(&dir),
@@ -234,7 +228,6 @@ struct Prepared<'e> {
     placed: Placed,
     placed_on: ByProvider<Connected<'e>>,
     sources: Sources,
-    gateway: Option<GatewayAddress>,
     servings: ByRole<Vec<route::Serving>>,
     budgets: Budgets,
     prices: BTreeMap<ModelName, TokenPrices>,
@@ -260,30 +253,48 @@ fn build_local<'e>(
 }
 
 fn connect_remote<'e>(
-    remote: &config::RemoteKind,
+    name: &Name,
+    remote: &config::Remote,
+    placed: &Placed,
     buildkit: &'e BuildKit,
 ) -> Result<(Connected<'e>, RegistryTarget), String> {
-    match remote {
-        config::RemoteKind::Ec2 { settings, registry } => {
-            let workspace = Workspace::find()?;
-            let registry = Registry::new(registry.clone())?;
-            let target = RegistryTarget {
-                registry: registry.clone(),
-                repository: settings.images().roles.clone(),
+    let target = target(remote)?;
+    say(format_args!(
+        "asking provider `{name}` whether it could make this run's sandboxes"
+    ));
+    let until = UnixTime::of(SystemTime::now())?.saturating_add(runtime::hard_end(placed));
+    let (used, registry) = (used(placed, name), target.registry.clone());
+    let programs = (remote.settings).connect(&used, until, registry, buildkit)?;
+    Ok((Connected::Programs(Box::new(programs)), target))
+}
+
+fn target(remote: &config::Remote) -> Result<RegistryTarget, String> {
+    let config::Remote { settings, registry } = remote;
+    Ok(RegistryTarget {
+        registry: Registry::new(registry.clone())?,
+        repository: settings.images().repository.clone(),
+    })
+}
+
+/// Of each class, the role with the most companions.
+fn used(placed: &Placed, name: &Name) -> BTreeMap<Name, Users> {
+    let workflow = placed.workflow();
+    let mut used = BTreeMap::<Name, Users>::new();
+    for (role, sandbox) in workflow.roles() {
+        let placement = placed.placement(role);
+        if placement.provider == *name {
+            let companions = workflow.companions(role).iter();
+            let users = Users {
+                main: sandbox.user,
+                companions: companions.map(|it| (it.name.clone(), it.user)).collect(),
             };
-            let ec2 = Ec2::connect(settings, registry, buildkit, &workspace)?;
-            Ok((Connected::Ec2(ec2), target))
-        }
-        config::RemoteKind::Modal { settings, registry } => {
-            let registry = Registry::new(registry.clone())?;
-            let target = RegistryTarget {
-                registry: registry.clone(),
-                repository: settings.images().repository.clone(),
-            };
-            let modal = Modal::connect(settings, registry, &Workspace::find()?)?;
-            Ok((Connected::Modal(modal), target))
+            let most = used.get(&placement.class);
+            if most.is_none_or(|most| users.companions.len() > most.companions.len()) {
+                used.insert(placement.class.clone(), users);
+            }
         }
     }
+    used
 }
 
 fn build_containerd_images(
@@ -328,7 +339,6 @@ fn connect_buildkit(config: BuildKitConfig, offered: &Offered<'_>) -> Result<Bui
 
 type BuiltExecution<'e> = (
     ByProvider<Connected<'e>>,
-    Option<GatewayAddress>,
     Result<(Placed, Sources), lang::Problems>,
 );
 
@@ -364,23 +374,21 @@ fn prepare_local<'e>(
     .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
     check_fits(&placed, &placed_on, &task.source_map, offered)?;
     let built = build_containerd_images(id, task.images, placed, buildkit, client, offered)?;
-    Ok((placed_on, None, built))
+    Ok((placed_on, built))
 }
 
 fn prepare_remote<'e>(
     task: task::Task<'_>,
     bk_config: BuildKitConfig,
-    providers: &config::Providers<config::RemoteKind>,
-    gateway: &config::Gateway,
+    providers: &BTreeMap<Name, config::Remote>,
     offered: &Offered<'_>,
     buildkit_slot: &'e mut Option<BuildKit>,
 ) -> Result<BuiltExecution<'e>, String> {
-    let (placed, selected, private) =
-        select_remote(task.workflow, &task.source_map, providers, gateway, offered)?;
+    let (placed, selected) = select_remote(task.workflow, &task.source_map, providers, offered)?;
     let buildkit = buildkit_slot.insert(connect_buildkit(bk_config, offered)?);
     let (placed_on, targets) = selected
         .try_map(|name, remote| {
-            connect_remote(remote, buildkit)
+            connect_remote(name, remote, &placed, buildkit)
                 .context(format_args!("reaching provider `{name}` failed"))
         })?
         .unzip();
@@ -395,7 +403,7 @@ fn prepare_remote<'e>(
             },
         )?
         .map(|(placed, sources, _)| (placed, sources));
-    Ok((placed_on, private, built))
+    Ok((placed_on, built))
 }
 
 fn build<'e>(
@@ -407,7 +415,6 @@ fn build<'e>(
 ) -> Result<Result<Prepared<'e>, lang::Problems>, String> {
     let config::Config {
         execution,
-        gateway,
         upstreams,
     } = config::read(config)?;
     let config::Models {
@@ -415,7 +422,7 @@ fn build<'e>(
         budgets,
         prices,
     } = upstreams.models(&task.workflow).context(offered.source())?;
-    let (placed_on, private, built) = match execution {
+    let (placed_on, built) = match execution {
         config::Execution::Local {
             buildkit: bk_config,
             containerd,
@@ -432,7 +439,7 @@ fn build<'e>(
         config::Execution::Remote {
             buildkit: bk_config,
             providers,
-        } => prepare_remote(task, bk_config, &providers, &gateway, offered, buildkit)?,
+        } => prepare_remote(task, bk_config, &providers, offered, buildkit)?,
     };
     let (placed, sources) = match built {
         Ok(built) => built,
@@ -442,7 +449,6 @@ fn build<'e>(
         placed,
         placed_on,
         sources,
-        gateway: private,
         servings,
         budgets,
         prices,
@@ -462,72 +468,30 @@ fn check_fits(
     })
 }
 
-struct Declaration<'a> {
-    remote: &'a config::RemoteKind,
-    classes: BTreeMap<Name, Class>,
-    policy: placement::Policy,
-}
-
 fn select_remote<'a>(
     workflow: Workflow,
     source_map: &SourceMap,
-    providers: &'a config::Providers<config::RemoteKind>,
-    gateway: &config::Gateway,
+    providers: &'a BTreeMap<Name, config::Remote>,
     offered: &Offered<'_>,
-) -> Result<
-    (
-        Placed,
-        ByProvider<&'a config::RemoteKind>,
-        Option<GatewayAddress>,
-    ),
-    String,
-> {
-    let mut declarations = BTreeMap::new();
-    for (name, remote) in providers.by_name() {
-        let (classes, policy) = match remote {
-            config::RemoteKind::Ec2 { settings, .. } => (settings.classes(), ec2::POLICY),
-            config::RemoteKind::Modal { settings, .. } => (settings.classes(), modal::POLICY),
-        };
-        declarations.insert(
-            name.clone(),
-            Declaration {
-                remote,
-                classes,
-                policy,
-            },
-        );
-    }
-    let (placed, selected) = placement::place(workflow, declarations, |d| placement::Offer {
-        classes: &d.classes,
-        policy: d.policy,
+) -> Result<(Placed, ByProvider<&'a config::Remote>), String> {
+    let declarations = providers.iter().map(|(name, remote)| {
+        let classes = remote.settings.classes();
+        (name.clone(), (remote, classes))
+    });
+    let (placed, selected) = placement::place(workflow, declarations.collect(), |(_, classes)| {
+        placement::Offer {
+            classes,
+            policy: placement::Policy::Configurable,
+        }
     })
     .map_err(|errors| misplaced(errors, source_map, offered))?;
-    let selected = selected.map(|d| d.remote);
-    let private: Vec<_> = selected
-        .iter()
-        .filter_map(|(name, remote)| match remote {
-            config::RemoteKind::Ec2 { .. } => Some(format!("`{name}`")),
-            config::RemoteKind::Modal { .. } => None,
-        })
-        .collect();
-    let address = if private.is_empty() {
-        None
-    } else {
-        let s = if private.len() == 1 { "" } else { "s" };
-        Some(gateway.private.ok_or_else(|| format!(
-            "{}: roles are placed on provider{s} {}, whose sandboxes dial the gateway on a private \
-             network, but `[gateway]` names no `private` address: name the address of this \
-             machine's that they dial", offered.source(), private.join(", ")
-        ))?)
-    };
-    Ok((placed, selected, address))
+    Ok((placed, selected.map(|(remote, _)| remote)))
 }
 
 pub fn check_placement(
     workflow: Workflow,
     source_map: &SourceMap,
     execution: &config::Execution,
-    gateway: &config::Gateway,
     entry: &Path,
     config: &Path,
 ) -> Result<(), String> {
@@ -537,30 +501,28 @@ pub fn check_placement(
             .check(&workflow, provider)
             .map_err(|errors| misplaced(errors, source_map, &offered)),
         config::Execution::Remote { providers, .. } => {
-            select_remote(workflow, source_map, providers, gateway, &offered).map(drop)
+            select_remote(workflow, source_map, providers, &offered).map(drop)
         }
     }
 }
 
 enum Connected<'e> {
     Containerd(Containerd),
-    Ec2(Ec2<'e>),
-    Modal(Modal),
+    Programs(Box<Programs<'e>>),
 }
 
 impl Connected<'_> {
     fn provider(&self) -> &dyn Provider {
         match self {
             Self::Containerd(containerd) => containerd,
-            Self::Ec2(ec2) => ec2,
-            Self::Modal(modal) => modal,
+            Self::Programs(programs) => &**programs,
         }
     }
 
     fn pushes(&self) -> bool {
         match self {
             Self::Containerd(_) => false,
-            Self::Ec2(_) | Self::Modal(_) => true,
+            Self::Programs(_) => true,
         }
     }
 }
@@ -620,14 +582,4 @@ fn refused(error: String, again: Option<&str>) -> String {
     };
     say(error);
     format!("to run it again: {again}")
-}
-
-fn listen(address: &GatewayAddress, config: &Path) -> Result<Listener, String> {
-    Listener::bind(address).map_err(|error| {
-        format!(
-            "{}: {error}: name in `[gateway] private` an address of this machine's where no other \
-             run listens",
-            config.display()
-        )
-    })
 }

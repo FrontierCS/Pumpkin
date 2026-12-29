@@ -19,7 +19,7 @@ mod run;
 
 use progress::ending::{Printed, end, follow};
 use progress::listing::{listed_in, printed_listing, said_beside};
-use reap::{ReapedRuns, STOPPING, Scope, signalled};
+use reap::{ReapedRuns, STOPPING, Scope, WAITS, signalled};
 use run::{driver_run, start};
 
 // musl's allocator is much slower than glibc's at reading a run's records, as ripgrep found of its
@@ -197,18 +197,16 @@ fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
             record.id(),
             record.dir().display()
         ));
+        advise(WAITS, &next::of_run("wait", named, record.id()));
     }
     let reached = Scope::Local.ended(&record)??.said(named)?;
     let ending = record.wait(|| {})?;
     end(&record, &ending, Printed::Nothing, named)?;
-    if !reached {
-        advise(
-            "remove what it left once its provider can be reached",
-            &next::reap(named),
-        );
-        return Ok(Exit::Partial);
-    }
-    Ok(Exit::Success)
+    Ok(if reached {
+        Exit::Success
+    } else {
+        Exit::Partial
+    })
 }
 
 fn reap(reach: &cli::Reach) -> Result<Exit, String> {
@@ -357,12 +355,11 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
                         say(format_args!("{entry}: {}: {error}", path.display()));
                         passed = false;
                     }
-                    if let Some((execution, gateway)) = &config.local
+                    if let Some(execution) = &config.local
                         && let Err(error) = run::check_placement(
                             workflow,
                             &source_map,
                             execution,
-                            gateway,
                             Path::new(entry.path()),
                             path,
                         )

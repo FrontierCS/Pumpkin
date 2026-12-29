@@ -6,7 +6,6 @@
 //! the run.
 
 use std::cell::{Cell, RefCell};
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU32;
@@ -15,15 +14,15 @@ use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use carrier::{Dialer, Listener, Sockets};
+use carrier::{Dialer, Sockets};
 use decision::{JobId, LeaseId};
 use gateway::Arrival;
 use placement::{ByProvider, Placed};
 use provider::{
-    Create, Created, ImageRef, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef, Sweep,
-    Undeleted, UnixTime,
+    Create, Created, Found, ImageRef, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef,
+    Sweep, UnixTime,
 };
-use schema::ir::{Command, Image, JsonPointer, Name};
+use schema::ir::{Asset, Command, Image, JsonPointer, Name, User};
 use schema::sandbox::{Launch, command_env, command_stderr, command_stdout, pumpkin_dir};
 use schema::workflow::{
     AgentId, At, ByRole, ContainerId, OpPayloadLimit, ParseError, ParseErrors, RoleId, RunnerId,
@@ -31,16 +30,17 @@ use schema::workflow::{
 };
 use serde::{Deserialize, Deserializer, de};
 use stdx::time::Clock as _;
-use stdx::{Context, Deadline, time};
+use stdx::{Context, time};
 
 use super::{Clock, Host, Input, Stopped, interruption, log, record};
+use crate::record::SandboxState;
 
 mod assets;
 mod meets;
 
 use assets::{Holding, holding};
 pub use meets::Sessions;
-use meets::{Listening, Meets, Registrations, WithCompanions, listening};
+use meets::{Companioned, Companions, Meets, Registrations, companioned};
 
 /// Each phase's roles on `provider`, as the provider reserves them.
 pub fn phases(placed: &Placed, provider: &Name) -> Vec<Vec<Role>> {
@@ -64,12 +64,12 @@ fn provider_role(workflow: &Workflow, role: RoleId, instances: NonZeroU32) -> Ro
         user: sandbox.user,
         resources: sandbox.needs.resources(),
         instances,
-        companions: workflow.companions(role),
+        companions: workflow.companions(role).len(),
     }
 }
 
 pub struct Capable<'p> {
-    listening: Listening<'p>,
+    companioned: Companioned,
     holding: Holding<'p>,
 }
 
@@ -108,9 +108,10 @@ pub fn capable<'p>(
     placed: &Placed,
     providers: &ByProvider<&'p dyn Provider>,
 ) -> Result<Capable<'p>, String> {
-    let listening = listening(placed, providers)?;
-    let holding = holding(placed, providers)?;
-    Ok(Capable { listening, holding })
+    Ok(Capable {
+        companioned: companioned(placed, providers)?,
+        holding: holding(placed, providers),
+    })
 }
 
 /// What a run puts on each provider before any sandbox starts, and the directory of its sockets.
@@ -118,7 +119,7 @@ pub struct Published<'p> {
     providers: ByProvider<Hosting<'p>>,
     images: ByRole<ImageRef>,
     assets: assets::Held,
-    companions: BTreeMap<RunnerId, WithCompanions<'p>>,
+    companions: BTreeMap<RunnerId, Companions<'p>>,
     sockets: Sockets,
 }
 
@@ -129,7 +130,7 @@ pub struct Sandboxes<'p, H: Host> {
     providers: ByProvider<Hosting<'p>>,
     images: ByRole<ImageRef>,
     assets: assets::Held,
-    companions: BTreeMap<RunnerId, WithCompanions<'p>>,
+    companions: BTreeMap<RunnerId, Companions<'p>>,
     sockets: Sockets,
     record: &'p record::Active,
     logged: Sender<Input<H::Clock>>,
@@ -297,6 +298,8 @@ pub struct Started<C> {
     pub sessions: Sessions<C>,
 }
 
+type Asked<'a> = (&'a Name, &'a Image, User, &'a [Asset]);
+
 impl<'p> Published<'p> {
     /// Stops as interrupted before each publish once a signal has come, as one may take minutes.
     pub fn create(
@@ -305,7 +308,7 @@ impl<'p> Published<'p> {
         placed: &'p Placed,
         capable: &Capable<'p>,
         sandboxd: &Path,
-        (private, dialer): (Option<&'p Listener>, &'p Dialer),
+        dialer: &'p Dialer,
         record: &record::Active,
     ) -> Result<(Self, Vec<log::AssetPublished>), Stopped> {
         let workflow = placed.workflow();
@@ -313,16 +316,8 @@ impl<'p> Published<'p> {
             let provider = *providers.get(name);
             let meets = match provider.meeting() {
                 Meeting::Local(creator) => Meets::Sockets(creator),
-                Meeting::Private(creator) => {
-                    let listener = private.ok_or_else(|| {
-                        format!(
-                            "private provider `{name}` has no private listener: bind one for \
-                             its sandboxes to dial"
-                        )
-                    })?;
-                    Meets::Private(creator, listener)
-                }
                 Meeting::Listen(listens) => Meets::Dials(listens, dialer),
+                Meeting::Connected(connects) => Meets::Connects(connects),
             };
             let sandboxd = interruption::publish(
                 |interrupted| provider.publish_sandboxd(sandboxd, interrupted),
@@ -337,26 +332,33 @@ impl<'p> Published<'p> {
         // Before the images, so that a file that isn't as the workflow pins it fails the run
         // before any image is published.
         let (assets, published_assets) = assets::publish(run, placed, &capable.holding)?;
-        let mut published = BTreeMap::<(&Name, Image), ImageRef>::new();
-        let images = workflow.by_role(|(role, sandbox)| {
+        let mut published: Vec<(Asked<'_>, ImageRef)> = Vec::new();
+        let images = workflow.by_role(|(role, _)| {
+            let sandbox = workflow.sandbox(role);
             let on = &placed.placement(role).provider;
-            match published.entry((on, sandbox.image.clone())) {
-                Entry::Occupied(entry) => Ok(entry.get().clone()),
-                Entry::Vacant(entry) => {
-                    let provider = providers.get(on).provider;
-                    let image = interruption::publish(
-                        |interrupted| provider.publish_image(&entry.key().1, interrupted),
-                        format_args!(
-                            "publishing role `{}`'s image on provider `{on}` failed",
-                            sandbox.name
-                        ),
-                    )?;
-                    Ok::<_, Stopped>(entry.insert(image).clone())
-                }
+            let Hosting {
+                provider, sandboxd, ..
+            } = providers.get(on);
+            let assets = match provider.assets() {
+                None => &*sandbox.assets,
+                Some(_) => &[],
+            };
+            let (image, user) = (&sandbox.image, sandbox.user);
+            let asked = (on, image, user, assets);
+            if let Some((_, found)) = published.iter().find(|(held, _)| *held == asked) {
+                return Ok(found.clone());
             }
+            let image = interruption::publish(
+                |interrupted| provider.publish_image(image, user, sandboxd, assets, interrupted),
+                format_args!(
+                    "publishing role `{}`'s image on provider `{on}` failed",
+                    sandbox.name
+                ),
+            )?;
+            published.push((asked, image.clone()));
+            Ok::<_, Stopped>(image)
         })?;
-        let listening = &capable.listening;
-        let companions = meets::publish_companions(placed, &providers, listening, dialer)?;
+        let companions = meets::publish_companions(placed, &providers, &capable.companioned)?;
         let sockets = record.sockets().map_err(|error| error.to_string())?;
         let published = Self {
             providers,
@@ -444,17 +446,20 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             Which::Lease(_, runner, _) => self.companions.get(&runner),
             Which::Agent(_) | Which::Shared(_) | Which::Call(..) => None,
         };
+        let none = Vec::new();
+        let companions = companions.unwrap_or(&none);
         let on = &placement.provider;
-        let (id, registrations) = self.create(on, &create, companions, (clock, by))?;
-        let made = Made {
-            on: &placement.provider,
-            id: id.clone(),
-            which,
-            deleted: false,
+        // Recorded before anything of it can exist, so that a reap finds it.
+        let known = hosting.meets.known(&create);
+        if let Some((id, settled)) = &known {
+            self.made(on, id, which, SandboxState::Starting(*settled))?;
+        }
+        let (id, registrations) = match (self.create(on, &create, companions, clock), known) {
+            (Ok(created), _) => created,
+            (Err(reason), Some((id, _))) => return Err(Unstarted::Created { which, id, reason }),
+            (Err(reason), None) => return Err(reason.into()),
         };
-        let recorded = self.write_sandbox(&made, None);
-        // Listed before the write's failure is looked at, as `unstarted` finds it there.
-        stdx::unpoisoned(self.inventory.lock()).created.push(made);
+        let recorded = self.made(on, &id, which, SandboxState::Created);
         let sessions = recorded.and_then(|()| {
             let (sandbox, opens) = ((which, &id, hosting.provider), (ops, model));
             self.meet(sandbox, registrations?, (clock, by), opens, arrivals, wrap)
@@ -465,33 +470,51 @@ impl<'p, H: Host> Sandboxes<'p, H> {
                 id,
                 sessions,
             }),
-            Err(reason) => Err(Unstarted::Created { which, id, reason }),
+            Err(reason) => {
+                let reason = reason + &self.said(on, &id);
+                Err(Unstarted::Created { which, id, reason })
+            }
         }
     }
 
-    // Creates the sandbox that `create` describes on provider `on`, with `companions` if given,
-    // by `by` on `clock`. Tells the log when the create began and returned, with the phases that
-    // the provider timed. Returns its sessions' registrations, or why it can't be met.
+    // Listed before its record is written, as `unstarted` finds it even if the write fails.
+    fn made(
+        &self,
+        on: &'p Name,
+        id: &SandboxId,
+        which: Which,
+        state: SandboxState<'_>,
+    ) -> Result<(), String> {
+        let made = Made {
+            on,
+            id: id.clone(),
+            which,
+            deleted: false,
+        };
+        let recorded = self.write_sandbox(&made, state);
+        let created = &mut stdx::unpoisoned(self.inventory.lock()).created;
+        if !created.iter().any(|it| it.on == on && it.id == *id) {
+            created.push(made);
+        }
+        recorded
+    }
+
     fn create(
         &self,
         on: &'p Name,
         create: &Create,
-        companions: Option<&WithCompanions<'p>>,
-        (clock, by): (&H::Clock, Duration),
+        companions: &Companions<'p>,
+        clock: &H::Clock,
     ) -> Result<(SandboxId, Result<Registrations, String>), String> {
-        let by_machine = Deadline::after(time::left(clock, by).unwrap_or_default());
         let began = clock.now();
-        let started = match companions {
-            None => {
-                let meets = self.providers.get(on).meets;
-                let alone = meets.create(&self.sockets, create, by_machine);
-                alone.map(|(created, main)| {
-                    let companions = Vec::new();
-                    (created, Ok(Registrations { main, companions }))
-                })
-            }
-            Some(with) => with.create(create),
+        let meets = self.providers.get(on).meets;
+        let tell = |said: &str| {
+            self.send([log::Entry::Waits {
+                sandbox: create.name.clone(),
+                said: said.to_owned(),
+            }]);
         };
+        let started = meets.create(&self.sockets, create, companions, &tell);
         let (Created { id, phases }, registrations) = started.inspect_err(|_| {
             let mut inventory = stdx::unpoisoned(self.inventory.lock());
             inventory.unnamed.insert(on);
@@ -512,6 +535,18 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         Ok(!(listed.iter()).any(|listed| listed.id == *id && !listed.ended))
     }
 
+    fn waits(&self, on: &Name, id: &SandboxId, said: &str) {
+        let made = {
+            let inventory = stdx::unpoisoned(self.inventory.lock());
+            let mut made = inventory.created.iter();
+            made.find(|made| made.on == on && made.id == *id).cloned()
+        };
+        self.send(made.map(|made| log::Entry::Waits {
+            sandbox: made.which.name(),
+            said: said.to_owned(),
+        }));
+    }
+
     // Deletes a sandbox that didn't start. The message is `error` with the sandbox's console and
     // the failure of the delete or of its record, if any.
     fn unstarted(&self, which: Which, id: &SandboxId, error: &str) -> Result<String, String> {
@@ -526,17 +561,24 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             }
             Err(error) => parts.push(format!("its console can't be read: {error}")),
         }
-        let deleted = provider.delete(&self.run, std::slice::from_ref(id));
-        let (logged, recorded) =
-            self.record_deletes(self.on(which), std::slice::from_ref(id), &deleted);
+        let (logged, went, recorded) = self.delete_now(which, id);
         self.send(logged);
-        let disposed = deleted.is_ok() && recorded.is_ok();
-        if let Err(error) = deleted {
-            parts.push(format!("deleting it failed: {error}"));
+        let disposed = went.is_ok() && recorded.is_ok();
+        match went {
+            Ok(found @ Found::Something(_)) => parts.push(there(self.on(which), &found)),
+            Ok(Found::Nothing | Found::Unsaid) => {}
+            Err(error) => parts.push(format!("deleting it failed: {error}")),
         }
         parts.extend(recorded.err());
         let reason = parts.join("; ");
         if disposed { Ok(reason) } else { Err(reason) }
+    }
+
+    fn said(&self, on: &Name, id: &SandboxId) -> String {
+        let said = self.providers.get(on).meets.said(id);
+        said.map_or_else(String::new, |said| {
+            format!("; provider `{on}` says: {said}")
+        })
     }
 
     pub fn workflow(&self) -> &'p Workflow {
@@ -551,78 +593,109 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         self.providers.get(self.on(which)).provider
     }
 
-    /// Deletes the sandbox and returns its log entries and any failure of the delete or its record.
-    pub fn delete(&self, started: Started<H::Clock>) -> (Vec<log::Entry>, Result<(), String>) {
+    pub fn delete(&self, started: Started<H::Clock>) -> (Vec<log::Entry>, Result<String, String>) {
         let Started {
             which,
             id,
             sessions,
         } = started;
-        let provider = self.provider(which);
-        let deleted = provider.delete(&self.run, std::slice::from_ref(&id));
+        let lost = sessions.main.ended().is_some();
+        // First, as a sandbox ends with its session, even if its delete takes long, or fails.
         drop(sessions);
-        let (logged, recorded) =
-            self.record_deletes(self.on(which), std::slice::from_ref(&id), &deleted);
-        let deleted = deleted.context("deleting the sandbox failed");
-        (logged, super::failed_also(deleted, recorded))
+        self.delete_one(which, &id, lost)
     }
 
-    fn write_sandbox(
+    pub fn lost(&self, which: Which) -> (Vec<log::Entry>, Result<String, String>) {
+        let id = {
+            let inventory = stdx::unpoisoned(self.inventory.lock());
+            let mut made = inventory.created.iter().rev();
+            let made = made.find(|made| made.which.name() == which.name());
+            made.map(|made| made.id.clone())
+        };
+        match id {
+            Some(id) => self.delete_one(which, &id, true),
+            None => (Vec::new(), Ok(String::new())),
+        }
+    }
+
+    fn delete_one(
         &self,
-        made: &Made<'_>,
-        deleted: Option<Result<(), &str>>,
-    ) -> Result<(), String> {
+        which: Which,
+        id: &SandboxId,
+        lost: bool,
+    ) -> (Vec<log::Entry>, Result<String, String>) {
+        let on = self.on(which);
+        let done = (stdx::unpoisoned(self.inventory.lock()).created.iter())
+            .any(|made| made.on == on && made.id == *id && made.deleted);
+        if done {
+            return (Vec::new(), Ok(String::new()));
+        }
+        let mut known = String::new();
+        if lost {
+            known = self.said(on, id);
+        }
+        let (logged, went, recorded) = self.delete_now(which, id);
+        if lost && let Ok(found @ (Found::Something(_) | Found::Nothing)) = &went {
+            known.push_str("; ");
+            known.push_str(&there(on, found));
+        }
+        let done = went.context("deleting the sandbox failed");
+        let logged = logged.into_iter().collect();
+        (logged, super::failed_also(done.map(|_| known), recorded))
+    }
+
+    fn delete_now(
+        &self,
+        which: Which,
+        id: &SandboxId,
+    ) -> (
+        Option<log::Entry>,
+        Result<Found, String>,
+        Result<(), String>,
+    ) {
+        let on = self.on(which);
+        let tell = |id: &_, said: &_| self.waits(on, id, said);
+        let mut went = Err("its provider didn't say how it went".to_owned());
+        let mut each = |_: &_, it| went = it;
+        let ids = std::slice::from_ref(id);
+        (self.provider(which)).delete(&self.run, ids, &tell, &mut each);
+        let (logged, recorded) = self.record_delete(on, id, &went);
+        (logged, went, recorded)
+    }
+
+    fn write_sandbox(&self, made: &Made<'_>, state: SandboxState<'_>) -> Result<(), String> {
         let Made { on, id, which, .. } = made;
         self.record
             .sandbox(*which, self.workflow())
-            .report(on, id, deleted)
+            .report(on, id, state)
     }
 
-    // Writes how `deleted` went for each of `ids` into its record, if this run created it. Returns
-    // the log entries of the delete, one per id it deleted, named by its sandbox if this run
-    // created it, and the failure of the writes, if any.
-    fn record_deletes(
+    fn record_delete(
         &self,
         on: &Name,
-        ids: &[SandboxId],
-        deleted: &Result<(), Undeleted>,
-    ) -> (Vec<log::Entry>, Result<(), String>) {
-        let undeleted = deleted.as_ref().err();
-        let failed = |id: &SandboxId| undeleted.and_then(|undeleted| undeleted.why(id));
-        let mut inventory = stdx::unpoisoned(self.inventory.lock());
-        let made: Vec<_> = inventory
-            .created
-            .iter_mut()
-            .filter(|made| made.on == on && ids.contains(&made.id))
-            .map(|made| {
-                made.deleted = failed(&made.id).is_none();
+        id: &SandboxId,
+        went: &Result<Found, String>,
+    ) -> (Option<log::Entry>, Result<(), String>) {
+        let made = {
+            let mut inventory = stdx::unpoisoned(self.inventory.lock());
+            let mut created = inventory.created.iter_mut();
+            let made = created.find(|made| made.on == on && made.id == *id);
+            made.map(|made| {
+                made.deleted = went.is_ok();
                 made.clone()
             })
-            .collect();
-        // File writes don't hold the lock shared by concurrent creates and deletes.
-        drop(inventory);
-        let mut logged = Vec::new();
-        for id in ids.iter().filter(|id| failed(id).is_none()) {
-            let made = made.iter().find(|made| made.id == *id);
-            let deleted = Deleted {
-                sandbox: made.map(|made| made.which.name()),
+        };
+        let logged = went.as_ref().ok().map(|found| {
+            log::Entry::Deleted(Deleted {
+                sandbox: made.as_ref().map(|made| made.which.name()),
                 provider: on.clone(),
                 id: id.clone(),
-            };
-            logged.push(log::Entry::Deleted(deleted));
-        }
-        let failures: Vec<String> = (made.iter())
-            .filter_map(|made| {
-                let deleted = failed(&made.id).map_or(Ok(()), Err);
-                self.write_sandbox(made, Some(deleted)).err()
+                found: found.clone(),
             })
-            .collect();
-        let recorded = if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("; "))
-        };
-        (logged, recorded)
+        });
+        let state = (went.as_ref()).map_or(SandboxState::Undeleted, SandboxState::Deleted);
+        let written = made.map(|made| self.write_sandbox(&made, state));
+        (logged, written.unwrap_or(Ok(())))
     }
 
     fn send(&self, logged: impl IntoIterator<Item = log::Entry>) {
@@ -657,8 +730,8 @@ impl<'p, H: Host> Sandboxes<'p, H> {
                     let provider: &dyn Sweep = hosting.provider;
                     (name, provider)
                 });
-        let record = |name: &Name, ids: &[SandboxId], deleted: &Result<(), Undeleted>| {
-            let (logged, recorded) = self.record_deletes(name, ids, deleted);
+        let record = |name: &Name, id: &SandboxId, went: &Result<Found, String>| {
+            let (logged, recorded) = self.record_delete(name, id, went);
             self.send(logged);
             recorded
         };
@@ -668,20 +741,30 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             .filter(|made| !made.deleted)
             .map(|made| (made.on.clone(), made.id.clone()))
             .collect();
-        sweep(providers, &self.run, &remaining, record).result
+        let tell = |on: &_, id: &_, said: &_| self.waits(on, id, said);
+        sweep(providers, &self.run, &remaining, record, &tell).result
     }
+}
+
+fn there(on: &Name, found: &Found) -> String {
+    let state = match found {
+        Found::Something(state) => format!("its sandbox as {state}"),
+        Found::Nothing | Found::Unsaid => "nothing of its sandbox".to_owned(),
+    };
+    format!("provider `{on}` then found {state}")
 }
 
 pub struct Deleted {
     pub sandbox: Option<Name>,
     pub provider: Name,
     pub id: SandboxId,
+    pub found: Found,
 }
 
 pub struct SweepReport {
     /// Only providers whose list, deletes and receipts all succeeded.
     pub listed: Vec<(Name, Vec<SandboxId>)>,
-    pub ended: Vec<(Name, SandboxId)>,
+    pub ended: Vec<(Name, SandboxId, Found)>,
     pub result: Result<(), String>,
 }
 
@@ -689,51 +772,56 @@ pub fn sweep<'p>(
     providers: impl IntoIterator<Item = (&'p Name, &'p dyn Sweep)>,
     run: &RunTag,
     known: &[(Name, SandboxId)],
-    after: impl Fn(&Name, &[SandboxId], &Result<(), Undeleted>) -> Result<(), String>,
+    after: impl Fn(&Name, &SandboxId, &Result<Found, String>) -> Result<(), String>,
+    tell: &(dyn Fn(&Name, &SandboxId, &str) + Sync),
 ) -> SweepReport {
     let mut listed = Vec::new();
     let mut ended = Vec::new();
     let mut failures = Vec::new();
     for (name, provider) in providers {
-        let mut listing = provider
-            .list(run)
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|entry| entry.id)
-                    .collect::<Vec<_>>()
-            })
-            .context(format_args!(
-                "listing the run's sandboxes on provider `{name}` failed"
-            ));
+        let list = provider.list(run).context(format_args!(
+            "listing the run's sandboxes on provider `{name}` failed"
+        ));
+        let (ids, unread) = match list {
+            Ok(entries) => (entries.into_iter().map(|entry| entry.id).collect(), None),
+            Err(why) => (Vec::new(), Some(why)),
+        };
         // Delete checks ownership independently, even when the provider cannot list.
-        let ids = listing.as_deref().unwrap_or_default();
         let missing = known
             .iter()
             .filter_map(|(on, id)| (on == name && !ids.contains(id)).then_some(id));
         let deleting: Vec<_> = ids.iter().chain(missing).cloned().collect();
-        if !deleting.is_empty() {
-            let deleted = provider.delete(run, &deleting);
+        let (mut unlisted, mut unrecorded) = (Vec::new(), Vec::new());
+        let mut undeleted: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut each = |id: &SandboxId, went: Result<Found, String>| {
             // A v1 record with no outstanding IDs can be pruned. Keep the IDs until a list
             // succeeds, even if that means asking for the same idempotent deletion again.
-            let recorded = if listing.is_ok() {
-                after(name, &deleting, &deleted)
-            } else {
-                Ok(())
-            };
-            let deleted = deleted.context(format_args!(
-                "deleting the sandboxes the run left on provider `{name}` failed"
-            ));
-            listing = super::failed_also(super::failed_also(listing, deleted), recorded);
-        }
-        match listing {
-            Ok(ids) => {
-                let unlisted = deleting.into_iter().skip(ids.len());
-                ended.extend(unlisted.map(|id| (name.clone(), id)));
-                listed.push((name.clone(), ids));
+            if unread.is_none() {
+                unrecorded.extend(after(name, id, &went).err());
             }
-            Err(error) => failures.push(error),
+            match went {
+                Ok(_) if ids.contains(id) => {}
+                Ok(found) => unlisted.push((name.clone(), id.clone(), found)),
+                Err(why) => undeleted
+                    .entry(why)
+                    .or_default()
+                    .push(id.as_str().to_owned()),
+            }
+        };
+        if !deleting.is_empty() {
+            provider.delete(run, &deleting, &|id, said| tell(name, id, said), &mut each);
         }
+        let undeleted = undeleted.iter().map(|(why, ids)| {
+            let ids = ids.join(", ");
+            format!("deleting what the run left on provider `{name}` failed: {ids}: {why}")
+        });
+        let failed = unread.into_iter().chain(undeleted).chain(unrecorded);
+        let failed: Vec<String> = failed.collect();
+        if failed.is_empty() {
+            ended.extend(unlisted);
+            listed.push((name.clone(), ids));
+        }
+        failures.extend(failed);
     }
     let result = if failures.is_empty() {
         Ok(())

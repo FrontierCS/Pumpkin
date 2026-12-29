@@ -515,8 +515,6 @@ fn check_header_name(name: &str) -> Result<(), String> {
             "attributes the request to a user profile, on whose behalf it acts, which is the \
              host's alone"
         }
-        // AWS's SigV4 signs the request in `x-amz-` headers and carries a session's token in
-        // one: an agent's own would sign as another principal.
         _ if name.starts_with("x-amz-") => {
             "signs the request or carries a session's token, which are the host's alone"
         }

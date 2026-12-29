@@ -51,16 +51,13 @@ fn extracted(cache: &Path) -> PathBuf {
 
 #[test]
 fn digest() {
-    let digest = |name: &str, mode: u32, bytes: &[u8]| {
-        files::digest(&[(name, mode, bytes), ("b", 0o444, b"b")])
-    };
-    let first = digest("a", 0o555, b"a");
-    assert_eq!(first, digest("a", 0o555, b"a"));
+    let digest = |name: &str, bytes: &[u8]| files::digest(&[(name, bytes), ("b", b"b")]);
+    let first = digest("a", b"a");
+    assert_eq!(first, digest("a", b"a"));
     for other in [
-        digest("c", 0o555, b"a"),
-        digest("a", 0o444, b"a"),
-        digest("a", 0o555, b"c"),
-        files::digest(&[("a", 0o555, b"ab"), ("b", 0o444, b"")]),
+        digest("c", b"a"),
+        digest("a", b"c"),
+        files::digest(&[("a", b"ab"), ("b", b"")]),
     ] {
         assert_ne!(first, other);
     }
@@ -74,12 +71,12 @@ fn extracted_once_and_repaired() {
     let inode = fs::metadata(dir.join("sandboxd")).unwrap().ino();
     ran("use", cache.path());
     assert_eq!(fs::metadata(dir.join("sandboxd")).unwrap().ino(), inode);
-    let helper = dir.join("pumpkin-modal.py");
-    let bytes = fs::read(&helper).unwrap();
-    fs::set_permissions(&helper, Permissions::from_mode(0o644)).unwrap();
-    fs::write(&helper, vec![b'#'; bytes.len()]).unwrap();
+    let program = dir.join("pumpkin-docker");
+    let bytes = fs::read(&program).unwrap();
+    fs::set_permissions(&program, Permissions::from_mode(0o644)).unwrap();
+    fs::write(&program, vec![b'#'; bytes.len()]).unwrap();
     ran("use", cache.path());
-    assert_eq!(fs::read(&helper).unwrap(), bytes);
+    assert_eq!(fs::read(&program).unwrap(), bytes);
 }
 
 #[test]

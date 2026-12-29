@@ -46,11 +46,10 @@ fn reject<T: TryFrom<String>>(xs: &[&str]) {
 
 #[test]
 fn parses_registry_types_strictly() {
-    let ecr = "123456789012.dkr.ecr.us-west-1.amazonaws.com";
     for (raw, norm) in [
         ("ghcr.io", "ghcr.io"),
         ("GHCR.IO", "ghcr.io"),
-        (ecr, ecr),
+        ("1.registry-2.example.com", "1.registry-2.example.com"),
         ("localhost:5000", "localhost:5000"),
         ("127.0.0.1:5000", "127.0.0.1:5000"),
         ("[::1]", "[::1]"),
@@ -72,7 +71,7 @@ fn parses_registry_types_strictly() {
     }
     reject::<RepositoryName>(&["", "Upper/case", "/leading", "trailing/", "a//b", "-bad"]);
 
-    for ok in ["ecr-login", "gcr", "pass_helper.v1"] {
+    for ok in ["pass", "a-helper", "pass_helper.v1"] {
         assert!(CredentialHelper::try_from(ok.to_owned()).is_ok(), "{ok}");
     }
     reject::<CredentialHelper>(&["", "../evil", "a/b", "-flag", "with space"]);
@@ -243,11 +242,7 @@ fn bearer_bws_redirects_token_denied_and_loopback_realm() {
         let r = b"HTTP/1.1 401\r\nWWW-Authenticate: Bearer realm=\"http://169.254.169.254/t\"\r\nContent-Length: 0\r\n\r\n";
         s.write_all(r).unwrap();
     });
-    let err = lookup(
-        &Registry::loopback_http(cfg(lo, None)).unwrap(),
-        "a/b",
-        "latest",
-    );
+    let err = lookup(&Registry::new(cfg(lo, None)).unwrap(), "a/b", "latest");
     assert!(err.unwrap_err().contains("non-HTTPS auth realm"));
     h.join().unwrap();
 }

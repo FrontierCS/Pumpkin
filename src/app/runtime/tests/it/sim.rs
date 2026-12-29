@@ -4,18 +4,19 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use provider::{
-    AssetDigest, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider,
-    PublishError, PublishedAsset, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep,
-    Undeleted,
+    AssetDigest, Assets, Console, Create, Created, Creator, Each, Found, ImageRef, Listed, Meeting,
+    Provider, PublishError, PublishedAsset, Ready, Reservation, Role, RunTag, SandboxId,
+    SandboxdRef, Sweep, Tell,
 };
-use schema::ir::{AssetFiles, AssetPath, Image, Name};
+use schema::ir::{Asset, AssetFiles, AssetPath, Image, Name, User};
 use schema::sandbox::{SOCKET_NAME, SocketDial};
 use schema::workflow::{Class, Offers, StartupSeconds};
 use serde_json::json;
@@ -28,6 +29,7 @@ pub struct Sim {
     publishes_assets: bool,
     unheld: Option<&'static str>,
     sandbox: Option<fn(UnixStream)>,
+    played: Mutex<Vec<JoinHandle<()>>>,
     // The simulated CPUs that each live reservation holds.
     reserved: Mutex<Vec<(Weak<()>, u64)>>,
 }
@@ -57,6 +59,7 @@ impl Sim {
             publishes_assets: false,
             unheld: None,
             sandbox: None,
+            played: Mutex::default(),
             reserved: Mutex::default(),
         }
     }
@@ -67,13 +70,6 @@ impl Sim {
         for class in self.ready.classes.values_mut() {
             class.offers.companions = true;
         }
-        self
-    }
-
-    /// Makes each class hold assets, though the provider publishes none.
-    #[must_use]
-    pub fn offering_assets(mut self) -> Self {
-        self.enable_assets();
         self
     }
 
@@ -122,8 +118,15 @@ fn needed(phases: &[Vec<Role>]) -> u64 {
 }
 
 impl Sweep for Sim {
-    fn delete(&self, _run: &RunTag, _ids: &[SandboxId]) -> Result<(), Undeleted> {
-        Ok(())
+    fn delete(&self, _run: &RunTag, ids: &[SandboxId], _tell: &Tell<'_>, each: &mut Each<'_>) {
+        // A run that left a session open waits here for good, as only that session's end ends its
+        // sandbox.
+        for played in mem::take(&mut *self.played.lock().unwrap()) {
+            played.join().unwrap();
+        }
+        for id in ids {
+            each(id, Ok(Found::Unsaid));
+        }
     }
 
     fn list(&self, _run: &RunTag) -> Result<Vec<Listed>, String> {
@@ -167,6 +170,9 @@ impl Provider for Sim {
     fn publish_image(
         &self,
         _image: &Image,
+        _user: User,
+        _sandboxd: &SandboxdRef,
+        _assets: &[Asset],
         _interrupted: &dyn Fn() -> bool,
     ) -> Result<ImageRef, PublishError> {
         self.played()?;
@@ -220,7 +226,8 @@ impl Creator<SocketDial> for Sim {
     fn create(&self, create: &Create, dial: SocketDial) -> Result<Created, String> {
         let sandbox = self.played()?;
         let gateway = UnixStream::connect(dial.dir.join(SOCKET_NAME)).unwrap();
-        thread::spawn(move || sandbox(gateway));
+        let played = thread::spawn(move || sandbox(gateway));
+        self.played.lock().unwrap().push(played);
         Ok(Created {
             id: create.name.to_string().into(),
             phases: Vec::new(),

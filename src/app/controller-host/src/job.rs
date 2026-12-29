@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
-use config::ClientPartKind;
 use controller_protocol::link;
 use controller_protocol::manifest::{Kind, Manifest};
 use engine::prune::{HIGH_PERCENT, Held};
@@ -21,7 +20,7 @@ use workspace::Workspace;
 
 use self::store::{INCOMING, MANIFESTS};
 use crate::host::Deployment;
-use crate::settings::{self, Drain, Sent, drained};
+use crate::settings::{self, Drain, drained};
 
 mod installs;
 mod records;
@@ -52,10 +51,6 @@ pub fn operator_args(id: &RunTag) -> Result<Vec<String>, String> {
 }
 
 const SENT_CONFIG: &str = "config.toml";
-
-fn credentials_file(kind: ClientPartKind) -> String {
-    format!("{}.credentials", kind.name())
-}
 
 const HELD: &str = "held";
 
@@ -224,7 +219,6 @@ fn assemble(sent: &Path) -> Result<(String, config::controller::Name), String> {
     let config::Sent {
         controller,
         mut upstreams,
-        parts,
     } = toml::from_str(&text).map_err(|error| {
         let error = error.to_string();
         format!(
@@ -232,19 +226,8 @@ fn assemble(sent: &Path) -> Result<(String, config::controller::Name), String> {
             error.trim_end()
         )
     })?;
-    let credentials = (parts.kinds())
-        .map(|kind| (kind, sent.join(credentials_file(kind))))
-        .collect();
     upstreams.keys_in(sent);
-    let assembled = settings::configuration(
-        settings,
-        Sent {
-            parts,
-            credentials,
-            upstreams,
-        },
-    )?;
-    Ok((assembled, controller))
+    Ok((settings::configuration(settings, upstreams)?, controller))
 }
 
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {

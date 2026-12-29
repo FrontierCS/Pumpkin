@@ -1,0 +1,20 @@
+[package]
+name = "provider-calls"
+description = "Defines what Pumpkin asks of a provider's program."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[features]
+schemars = ["dep:schemars"]
+
+[dependencies]
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+stdx.workspace = true
+
+[lints]
+workspace = true

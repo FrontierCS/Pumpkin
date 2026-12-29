@@ -7,8 +7,8 @@ use expect_test::expect;
 use serde_json::{Value, json};
 
 use super::{
-    BUILDKIT, EC2, Scratch, Step, check, containerd_table, ec2_report, invocation, lock_driver,
-    modal_report, poll, ran, report, returned, write_containerd_record, write_record,
+    Scratch, Step, check, invocation, lock_driver, poll, ran, report, returned,
+    write_containerd_record, write_record,
 };
 
 const TURN: &str = "20261108-115900-0a000000";
@@ -168,290 +168,57 @@ fn reaps() {
     );
 }
 
-const MODAL: &str = r#"[registries.files]
-address = "registry.example"
-[providers.aws.modal]
-profile = "sim"
-dials_from = "192.0.2.1"
-images = {registry = "files", repository = "pumpkin/roles"}
-classes = { box = {cpu_millis = 1000, memory_bytes = 1073741824, startup_seconds = 10} }
-"#;
-
-const MOVED: &str = "20261108-120600-0a000007";
-
-const RENAMED: &str = "20261108-120700-0a000008";
-
-const REPLACED: &str = "20261108-121000-0a00000b";
-
-const REGROUPED: &str = "20261108-121300-0a00000f";
-
-const LOCALIZED: &str = "20261108-121400-0a000010";
-
-fn write_cloud_record(scratch: &Scratch, id: &str, config: &str, report: &Value, sandbox: &str) {
+/// Notes a sandbox that run `id` left on the provider that `report` tells of.
+fn left_on_cloud(scratch: &Scratch, id: &str, report: &Value) {
     write_record(scratch, id, true, Some(returned(1.0)));
-    let record =
-        json!({"record_version":"pumpkin.record/v1","args":["--config",scratch.0.join(config)]});
-    scratch.write(&format!("runs/{id}/record.json"), &record);
-    scratch.write(
-        &format!("runs/{id}/provider.json"),
-        &json!({"providers":{"aws":{"report":report}}}),
-    );
-    scratch.write(
-        &format!("runs/{id}/jobs/0/sandbox.json"),
-        &json!({"provider":"aws","id":sandbox,"report":{}}),
-    );
+    let providers = json!({ "providers": { "cloud": { "report": report } } });
+    scratch.write(&format!("runs/{id}/provider.json"), &providers);
+    let sandbox = json!({ "provider": "cloud", "id": "job-0", "report": {} });
+    scratch.write(&format!("runs/{id}/jobs/0/sandbox.json"), &sandbox);
 }
 
+/// Whoever reads that nothing was left stops looking for what still costs money.
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "most of it is the cases and their snapshot"
-)]
-fn a_provider_name_alone_cannot_authorize_cleanup() {
+fn a_provider_that_this_build_cannot_read_is_not_reaped() {
     let scratch = Scratch::new();
-    scratch.write("ec2.toml", &format!("{BUILDKIT}\n{EC2}"));
-    scratch.write("modal.toml", &format!("{BUILDKIT}\n{MODAL}"));
-    scratch.write(
-        "local.toml",
-        &format!("{BUILDKIT}\n[providers.aws.containerd]\n"),
-    );
-    stand_in_cloud_tools(&scratch);
-    let aws = ec2_report("us-west-1", "123456789012", "pumpkin");
-    let modal = modal_report("original", "main", "en-main");
-    let ambiguous = json!({"profile":"sim","account":"123456789012"});
-    let cases = [
-        (TURN, "ec2.toml", modal.clone()),
-        (
-            LOST,
-            "ec2.toml",
-            ec2_report("us-west-2", "123456789012", "pumpkin"),
-        ),
-        (BARE, "modal.toml", aws.clone()),
-        (FINISHED, "modal.toml", ambiguous),
-        (MOVED, "ec2.toml", aws.clone()),
-        (RENAMED, "modal.toml", modal),
-        (
-            REPLACED,
-            "modal.toml",
-            modal_report("team", "dev", "en-dev"),
-        ),
-        (
-            REGROUPED,
-            "ec2.toml",
-            ec2_report("us-west-1", "123456789012", "other"),
-        ),
-        (LOCALIZED, "local.toml", aws),
-    ];
-    for (id, config, report) in &cases {
-        let sandbox = if report["runtime"] == "modal" {
-            "sb-123"
-        } else {
-            "i-01234567"
-        };
-        write_cloud_record(&scratch, id, config, report, sandbox);
+    let unnamed = json!({ "profile": "sim", "account": "123456789012" });
+    for (id, report) in [(TURN, json!({ "runtime": "gone" })), (BARE, unnamed)] {
+        left_on_cloud(&scratch, id, &report);
     }
-    let mut reap = scratch.pumpkin(&["reap", "--runs", "runs"]);
-    reap.env("PATH", scratch.0.join("bin"));
-    check(
-        &scratch,
-        [Step::Ran(ran(reap, &scratch.0, false))],
-        false,
-        &[],
-        &expect![[r#"
-            $ PATH=<scratch>/bin pumpkin reap --runs runs
-            exit status: Some(1)
-            pumpkin: run 20261108-115900-0a000000's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/ec2.toml, names provider `aws` of kind `ec2`, but the run recorded one of kind `modal`: put its `[providers.aws]` table back there, as it was when the run ran
-            pumpkin: run 20261108-120000-0a000001's sandboxes on provider `aws`, if it left any, can't be removed: the run ran in EC2 region `us-west-2`, but the configuration's `region` is `us-west-1`: set it back to `us-west-2`
-            pumpkin: run 20261108-120100-0a000002's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/modal.toml, names provider `aws` of kind `modal`, but the run recorded one of kind `ec2`: put its `[providers.aws]` table back there, as it was when the run ran
-            pumpkin: run 20261108-120200-0a000003's sandboxes on provider `aws`, if it left any, can't be removed: an older pumpkin made the run, and this build doesn't read its provider.json (missing field `runtime`): reap it with the build that ran it
-            pumpkin: run 20261108-120600-0a000007's sandboxes on provider `aws`, if it left any, can't be removed: the AWS credentials reach account 999999999999, but the run ran in account 123456789012: use credentials for account 123456789012
-            pumpkin: run 20261108-120700-0a000008's sandboxes on provider `aws`, if it left any, can't be removed: Modal profile `sim` reaches workspace `team`, but the run ran in workspace `original`: use a profile for workspace `original`
-            pumpkin: run 20261108-121000-0a00000b's sandboxes on provider `aws`, if it left any, can't be removed: Modal profile `sim` reaches environment `dev` (en-replacement), but the run ran in environment `dev` (en-dev): restore that environment, or use a profile that reaches it
-            pumpkin: run 20261108-121300-0a00000f's sandboxes on provider `aws`, if it left any, can't be removed: the run's instance timers are in scheduler group `other`, but the configuration's `timer.group` is `pumpkin`: set it back to `other`
-            pumpkin: run 20261108-121400-0a000010's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/local.toml, names provider `aws` of kind `containerd`, but the run recorded one of kind `ec2`: put its `[providers.aws]` table back there, as it was when the run ran
-            pumpkin: 9 runs can't be reaped, as said above: fix what each says, and reap again
-            pumpkin: to reap again: pumpkin reap --runs <scratch>/runs"#]],
-    );
-    for (id, _, _) in cases {
-        let root = scratch.0.join(format!("runs/{id}"));
-        assert!(!root.join("reaps.jsonl").exists());
-        let bytes = fs::read(root.join("outcome.json")).unwrap();
-        let saved: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(saved, returned(1.0));
-    }
-}
-
-const MATCHED: &str = "20261108-121500-0a000011";
-
-#[test]
-fn ec2_cleanup_goes_on_in_the_recorded_account() {
-    let scratch = Scratch::new();
-    scratch.write("ec2.toml", &format!("{BUILDKIT}\n{EC2}"));
-    stand_in_cloud_tools(&scratch);
-    let report = ec2_report("us-west-1", "999999999999", "pumpkin");
-    write_cloud_record(&scratch, MATCHED, "ec2.toml", &report, "i-01234567");
-    let output = scratch
+    let reap = scratch
         .pumpkin(&["reap", "--runs", "runs"])
-        .env("PATH", scratch.0.join("bin"))
         .output()
         .unwrap();
-    let said = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(0), "{said}");
-    let reaps = scratch.0.join(format!("runs/{MATCHED}/reaps.jsonl"));
-    assert!(
-        fs::read_to_string(reaps)
-            .unwrap()
-            .contains(r#""id":"i-01234567""#)
-    );
-    let calls = fs::read_to_string(scratch.0.join("bin/aws.calls")).unwrap();
-    expect![[r#"
-        --version
-        sts get-caller-identity --no-cli-pager --output json --region us-west-1
-        ec2 describe-instances --filters Name=tag:pumpkin:run,Values=20261108-121500-0a000011 --no-cli-pager --output json --region us-west-1
-        ec2 describe-instances --filters Name=instance-id,Values=i-01234567 --no-cli-pager --output json --region us-west-1
-        scheduler delete-schedule --group-name pumpkin --name 20261108-121500-0a000011.i-01234567 --no-cli-pager --output json --region us-west-1
-    "#]]
-    .assert_eq(&calls);
-}
-
-const PINNED: &str = "20261108-121200-0a00000d";
-
-#[test]
-fn modal_cleanup_stays_in_the_recorded_environment() {
-    let scratch = Scratch::new();
-    scratch.write("modal.toml", &format!("{BUILDKIT}\n{MODAL}"));
-    stand_in_cloud_tools(&scratch);
-    let report = modal_report("team", "work", "en-work");
-    write_cloud_record(&scratch, PINNED, "modal.toml", &report, "sb-123");
-    let output = scratch
-        .pumpkin(&["reap", "--runs", "runs"])
-        .env("PATH", scratch.0.join("bin"))
-        .output()
-        .unwrap();
-    let said = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(0), "{said}");
-    let reaps = scratch.0.join(format!("runs/{PINNED}/reaps.jsonl"));
-    assert!(
-        fs::read_to_string(reaps)
-            .unwrap()
-            .contains(r#""id":"sb-123""#)
-    );
-    let calls = fs::read_to_string(scratch.0.join("bin/uv.calls")).unwrap();
-    expect![[r#"
-        work {"call":"ready","environment":{"id":"en-work","name":"work"}}
-        work {"call":"list","environment":{"id":"en-work","name":"work"},"run":"20261108-121200-0a00000d"}
-        work {"call":"delete","environment":{"id":"en-work","name":"work"},"ids":["sb-123"],"run":"20261108-121200-0a00000d"}
-    "#]]
-    .assert_eq(&calls);
-}
-
-fn stand_in_cloud_tools(scratch: &Scratch) {
-    let aws = r#"#!/bin/sh
-printf '%s\n' "$*" >>"$0.calls"
-case "$1 $2" in
-    '--version ') printf 'aws-cli/2.15.0 Python/3.11.0 Linux/6.0\n' ;;
-    'sts get-caller-identity')
-        printf '{"Account":"999999999999","Arn":"arn:aws:iam::999999999999:root"}\n'
-        ;;
-    'ec2 describe-instances') printf '{"Reservations":[]}\n' ;;
-esac
-"#;
-    scratch.write_executable("bin/aws", aws.as_bytes());
-    let uv = r#"#!/bin/sh
-IFS= read -r request
-printf '%s %s\n' "$MODAL_ENVIRONMENT" "$request" >>"$0.calls"
-name=${MODAL_ENVIRONMENT:-main}
-case "$name" in
-    main | work) id=en-$name ;;
-    *) id=en-replacement ;;
-esac
-case "$request" in
-    *'"call":"ready"'*)
-        printf '{"ok":{"workspace":"team","environment":{"name":"%s","id":"%s"}}}' "$name" "$id"
-        ;;
-    *'"call":"list"'*) printf '{"ok":[]}' ;;
-    *'"call":"delete"'*) printf '{"ok":{"failed":{}}}' ;;
-esac
-"#;
-    scratch.write_executable("bin/uv", uv.as_bytes());
-    for helper in ["pumpkin-modal.py", "pumpkin-modal.py.lock"] {
-        scratch.write(&format!(".pumpkin/bin/{helper}"), "");
+    assert_eq!(reap.status.code(), Some(1));
+    for id in [TURN, BARE] {
+        assert!(!scratch.0.join(format!("runs/{id}/reaps.jsonl")).exists());
     }
 }
 
-const CANCELLED: &str = "20261108-120800-0a000009";
-
-const UNCONFIGURED: &str = "20261108-120900-0a00000a";
-
-const UNNAMED: &str = "20261108-121100-0a00000c";
-
 #[test]
-fn reaps_providers() {
+fn a_program_that_reaches_nothing_leaves_its_sandboxes_to_a_later_reap() {
     let scratch = Scratch::new();
-    let path = scratch.0.join("nowhere");
-    let config = scratch.0.join("pumpkin.toml");
-    scratch.write("pumpkin.toml", &format!("{BUILDKIT}\n{EC2}"));
-    scratch.write(
-        "bare.toml",
-        &format!(
-            "{BUILDKIT}\n{}",
-            containerd_table(Path::new("/run/containerd/containerd.sock"), "pumpkin")
-        ),
-    );
-    let records = [
-        (CANCELLED, config),
-        (UNCONFIGURED, scratch.0.join("gone.toml")),
-        (UNNAMED, scratch.0.join("bare.toml")),
-    ];
-    for (id, config) in records {
-        write_record(&scratch, id, true, None);
-        let args = [
-            "--runs".to_owned(),
-            scratch.0.join("runs").display().to_string(),
-            "--config".to_owned(),
-            config.display().to_string(),
-        ];
-        let record = json!({ "record_version": "pumpkin.record/v1", "args": args });
-        scratch.write(&format!("runs/{id}/record.json"), &record);
-        let report = ec2_report("us-west-1", "123456789012", "pumpkin");
-        let provided = json!({ "providers": { "aws": { "report": report } } });
-        scratch.write(&format!("runs/{id}/provider.json"), &provided);
-    }
-    let sandbox = json!({ "provider": "aws", "id": "i-00000000000000039", "report": {} });
-    scratch.write(&format!("runs/{CANCELLED}/jobs/0/sandbox.json"), &sandbox);
-    let command = |args: &[&str]| {
-        let mut command = scratch.pumpkin(args);
-        command.args(["--runs", "runs"]).env("PATH", &path);
-        ran(command, &scratch.0, false)
+    let status = |command: &[&str], program: &str| {
+        let report = json!({
+            "runtime": "program", "program": program, "environment": [], "settings": {},
+        });
+        left_on_cloud(&scratch, FINISHED, &report);
+        let mut command = scratch.pumpkin(command);
+        command
+            .args(["--runs", "runs"])
+            .output()
+            .unwrap()
+            .status
+            .code()
     };
-    let steps = [command(&["cancel", CANCELLED]), command(&["reap"])];
-    check(
-        &scratch,
-        steps.map(Step::Ran),
-        false,
-        &[],
-        &expect![[r#"
-            $ PATH=<scratch>/nowhere pumpkin cancel 20261108-120800-0a000009 --runs runs
-            exit status: Some(3)
-            pumpkin: run 20261108-120800-0a000009's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: `aws --version` didn't start: No such file or directory (os error 2): install AWS CLI v2 on `PATH`; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120800-0a000009, to stop reaping it
-            pumpkin: run 20261108-120800-0a000009 was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            pumpkin: run 20261108-120800-0a000009 failed: its driver ended without an outcome; its record is <scratch>/runs/20261108-120800-0a000009
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml
-            pumpkin: to remove what it left once its provider can be reached: pumpkin reap --runs <scratch>/runs
-            $ PATH=<scratch>/nowhere pumpkin reap --runs runs
-            exit status: Some(1)
-            pumpkin: run 20261108-120800-0a000009's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: `aws --version` didn't start: No such file or directory (os error 2): install AWS CLI v2 on `PATH`; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120800-0a000009, to stop reaping it
-            pumpkin: run 20261108-120900-0a00000a's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran
-            pumpkin: run 20261108-120900-0a00000a was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            pumpkin: run 20261108-121100-0a00000c's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/bare.toml, names no provider `aws`: put its `[providers.aws]` table back there, as it was when the run ran
-            pumpkin: run 20261108-121100-0a00000c was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
-            pumpkin: 2 runs can't be reaped, as said above: fix what each says, and reap again
-            pumpkin: to reap again: pumpkin reap --runs <scratch>/runs
-            printed:
-              20261108-120900-0a00000a
-              20261108-121100-0a00000c"#]],
-    );
+    let of_another_build = "pumpkin-gone";
+    assert_eq!(status(&["cancel", FINISHED], "/nowhere/cloud"), Some(3));
+    assert_eq!(status(&["reap"], "/nowhere/cloud"), Some(3));
+    assert_eq!(status(&["reap"], of_another_build), Some(1));
+    let gone = json!({ "provider": "cloud", "id": "job-0", "reaped": "removed" });
+    scratch.write(&format!("runs/{FINISHED}/reaps.jsonl"), &gone);
+    assert_eq!(status(&["reap"], "/nowhere/cloud"), Some(0));
+    assert_eq!(status(&["reap"], of_another_build), Some(0));
 }
 
 fn locks(pid: u32, path: &Path) -> Vec<bool> {

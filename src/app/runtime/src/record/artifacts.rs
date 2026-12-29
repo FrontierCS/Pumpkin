@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gateway::Session;
-use provider::SandboxId;
+use provider::{Found, SandboxId, UnixTime};
 use schema::ir::{AbsolutePath, Name};
 use schema::sandbox::op::{self, OUTPUT_TAIL_BYTES};
 use schema::sandbox::tree::Limits;
@@ -18,6 +18,7 @@ use stdx::Context;
 
 use super::{Active, Record};
 use crate::Clock;
+use crate::log::nanos;
 use crate::sandbox::Which;
 
 mod transfer;
@@ -43,6 +44,15 @@ const GOT: Limits = Limits {
 pub struct SandboxFiles {
     dir: PathBuf,
     gets: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum SandboxState<'a> {
+    /// Until when something may come of its create, whatever becomes of the driver.
+    Starting(UnixTime),
+    Created,
+    Deleted(&'a Found),
+    Undeleted,
 }
 
 impl Active {
@@ -88,15 +98,23 @@ impl SandboxFiles {
         &self,
         provider: &Name,
         id: &SandboxId,
-        deleted: Option<Result<(), &str>>,
+        state: SandboxState<'_>,
     ) -> Result<(), String> {
         let dir = &self.dir;
         let mut sandbox = json!({ "provider": provider, "id": id.as_str() });
-        if let Some(deleted) = deleted {
-            sandbox["delete"] = match deleted {
-                Ok(()) => json!({ "state": "deleted" }),
-                Err(_) => json!({ "state": "failed" }),
-            };
+        match state {
+            SandboxState::Starting(until) => {
+                sandbox["starting_until_unix_ns"] = json!(nanos(until.since_epoch()));
+            }
+            SandboxState::Created => {}
+            SandboxState::Deleted(found) => {
+                sandbox["delete"] = match found {
+                    Found::Unsaid => json!({ "state": "deleted" }),
+                    Found::Nothing => json!({ "state": "deleted", "found": null }),
+                    Found::Something(state) => json!({ "state": "deleted", "found": state }),
+                };
+            }
+            SandboxState::Undeleted => sandbox["delete"] = json!({ "state": "failed" }),
         }
         fs::create_dir_all(dir).context(dir.display())?;
         super::write_json(dir, "sandbox.json", &sandbox)

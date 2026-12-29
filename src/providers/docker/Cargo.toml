@@ -1,0 +1,16 @@
+[package]
+name = "pumpkin-docker"
+description = "Runs sandboxes in Docker, on this machine or another."
+edition.workspace = true
+
+[[bin]]
+name = "pumpkin-docker"
+test = false
+
+[dependencies]
+provider-calls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

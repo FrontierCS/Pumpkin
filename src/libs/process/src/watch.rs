@@ -28,6 +28,7 @@ pub fn to_end(
     mut child: Child,
     given_up: impl Fn() -> bool,
     input: &[u8],
+    watched: &dyn Fn(&[u8]),
 ) -> io::Result<Option<Output>> {
     let mut stdin = Feeding {
         pipe: child.stdin.take().map(file),
@@ -35,7 +36,12 @@ pub fn to_end(
     };
     let mut stdout = Reading::new(child.stdout.take().map(file), "output");
     let mut stderr = Reading::new(child.stderr.take().map(file), "error");
-    let ended = ended(&child, given_up, &mut stdin, &mut stdout, &mut stderr);
+    let ended = ended(
+        &child,
+        given_up,
+        (&mut stdin, &mut stdout, &mut stderr),
+        watched,
+    );
     // Until the leader is reaped, its ID cannot name another group.
     kill_group(child.id().cast_signed())?;
     let status = child.wait()?;
@@ -49,9 +55,8 @@ pub fn to_end(
 fn ended(
     child: &Child,
     given_up: impl Fn() -> bool,
-    stdin: &mut Feeding<'_>,
-    stdout: &mut Reading,
-    stderr: &mut Reading,
+    (stdin, stdout, stderr): (&mut Feeding<'_>, &mut Reading, &mut Reading),
+    watched: &dyn Fn(&[u8]),
 ) -> io::Result<bool> {
     for pipe in [&stdin.pipe, &stdout.pipe, &stderr.pipe]
         .into_iter()
@@ -63,6 +68,7 @@ fn ended(
     loop {
         stdout.read()?;
         stderr.read()?;
+        watched(&stderr.read);
         stdin.write()?;
         let mut pipes = Vec::new();
         for (pipe, flags) in [

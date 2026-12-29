@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use config::ClientPartKind;
 use controller_link::cancel;
 use controller_link::stream::refuse;
 use controller_protocol::link::{CancelAnswer, CancelRequest, ReapHead, ReapRequest};
@@ -15,7 +13,6 @@ use reap::Scope;
 use runtime::{Record, Writer};
 use schema::frame;
 use stdx::Context as _;
-use tempfile::NamedTempFile;
 use workspace::Workspace;
 
 use crate::job;
@@ -24,10 +21,9 @@ pub fn cancel(
     output: &mut impl Write,
     home: &Path,
     request: &CancelRequest,
-    body: &[u8],
     member: &Member,
 ) -> io::Result<()> {
-    let answer = cancelled(output, home, request, body, member);
+    let answer = cancelled(output, home, request, member);
     cancel::write(output, answer)
 }
 
@@ -35,7 +31,6 @@ fn cancelled(
     output: &mut impl Write,
     home: &Path,
     request: &CancelRequest,
-    body: &[u8],
     member: &Member,
 ) -> Result<CancelAnswer, String> {
     let id = request.id.as_str();
@@ -92,14 +87,12 @@ fn cancelled(
             return Ok(CancelAnswer::Stopped { writer });
         }
     }
-    let credentials = in_tmpfs(request.credentials(body)?)?;
     let runs = Workspace::find()?.runs_utf8()?;
     let record = Record::find(Path::new(&runs), id)?;
     if reap::signalled(&record)? {
         cancel::stopping(output).context("writing that the run stops failed")?;
     }
-    let scope = Scope::Controller(paths(&credentials));
-    Ok(match scope.ended(&record)? {
+    Ok(match Scope::Controller.ended(&record)? {
         Ok(reaped) => CancelAnswer::Ended { reaped },
         Err(message) => CancelAnswer::EndedUnreaped { message },
     })
@@ -134,49 +127,16 @@ fn stop(id: &RunTag, held: &Path) -> Result<(), String> {
     }
 }
 
-fn in_tmpfs(
-    credentials: BTreeMap<ClientPartKind, &[u8]>,
-) -> Result<BTreeMap<ClientPartKind, NamedTempFile>, String> {
-    if credentials.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let runtime = jobs::runtime_dir()?;
-    let mut files = BTreeMap::new();
-    for (kind, credential) in credentials {
-        let mut file = tempfile::Builder::new()
-            .prefix(&format!("pumpkin-{}.", kind.name()))
-            .tempfile_in(&runtime)
-            .context(runtime.display())?;
-        file.write_all(credential).context(file.path().display())?;
-        files.insert(kind, file);
-    }
-    Ok(files)
-}
-
-fn paths(files: &BTreeMap<ClientPartKind, NamedTempFile>) -> BTreeMap<ClientPartKind, &Path> {
-    (files.iter())
-        .map(|(kind, file)| (*kind, file.path()))
-        .collect()
-}
-
-pub fn reap(
-    output: &mut impl Write,
-    home: &Path,
-    request: &ReapRequest,
-    body: &[u8],
-) -> io::Result<()> {
-    let swept = (request.credentials(body))
-        .and_then(in_tmpfs)
-        .and_then(|credentials| {
-            let scope = Scope::Controller(paths(&credentials));
-            let runs = workspace::runs_below(home);
-            if !super::exists(&runs)? {
-                return Ok(());
-            }
-            scope.sweep(&runs, |reaping| {
-                ReapRequest::write_run(output, &reaping).context("writing a run's reap failed")
-            })
-        });
+pub fn reap(output: &mut impl Write, home: &Path) -> io::Result<()> {
+    let runs = workspace::runs_below(home);
+    let swept = super::exists(&runs).and_then(|there| {
+        if !there {
+            return Ok(());
+        }
+        Scope::Controller.sweep(&runs, |reaping| {
+            ReapRequest::write_run(output, &reaping).context("writing a run's reap failed")
+        })
+    });
     match swept {
         Ok(()) => frame::write(output, &ReapHead::Reaped, &[]),
         Err(message) => refuse(output, message),

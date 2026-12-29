@@ -338,6 +338,10 @@ struct Deadlines {
     hard_end: Duration,
 }
 
+pub fn hard_end(placed: &Placed) -> Duration {
+    deadlines(placed).hard_end
+}
+
 fn deadlines(placed: &Placed) -> Deadlines {
     let workflow = placed.workflow();
     let startup = workflow

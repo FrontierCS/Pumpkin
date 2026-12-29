@@ -699,7 +699,7 @@ fn reads_unended_commands() {
     begin_record(&record);
     let ir = solver(serde_json::json!([lease("stopped"), lease("expired")]));
     fs::write(record.join("ir.json"), ir.to_string()).unwrap();
-    let place = |class: &str| serde_json::json!({ "provider": "aws", "class": class });
+    let place = |class: &str| serde_json::json!({ "provider": "cloud", "class": class });
     let provided = serde_json::json!({ "roles": {
         "solver": place("agent"), "stopped": place("stopped"), "expired": place("expired"),
     } });
@@ -876,7 +876,7 @@ fn reads_core_times() {
     let train = workflow()["roles"][0]["runtime"]["agent"]["grants"][0].clone();
     let ir = solver(serde_json::json!([train, lease("runner")]));
     fs::write(record.join("ir.json"), ir.to_string()).unwrap();
-    let place = |class: &str| serde_json::json!({ "provider": "aws", "class": class });
+    let place = |class: &str| serde_json::json!({ "provider": "cloud", "class": class });
     let provided = serde_json::json!({ "roles": {
         "solver": place("agent"), "trainer": place("trainer"), "runner": place("runner"),
     } });

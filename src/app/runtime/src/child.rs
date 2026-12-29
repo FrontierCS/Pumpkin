@@ -134,7 +134,7 @@ pub fn run<H: Host, O: Send + 'static>(
     if child.clock.now() >= child.deadlines.startup {
         let reason =
             format!("{noun} sandbox wasn't created: its start was due by a time that had passed");
-        return child.close(End::failed(which, reason), || Ok(()));
+        return child.close(End::failed(which, reason), || Ok(String::new()));
     }
     let by = (&child.clock, child.deadlines.startup);
     let inbox = child.inbox.sender();
@@ -146,7 +146,7 @@ pub fn run<H: Host, O: Send + 'static>(
         Err(failure) => match failure.dispose(child.sandboxes) {
             Ok(reason) => {
                 let reason = format!("{noun} sandbox didn't start: {reason}");
-                return child.close(End::failed(which, reason), || Ok(()));
+                return child.close(End::failed(which, reason), || Ok(String::new()));
             }
             Err(reason) => return child.report(Report::Undeleted(reason)),
         },
@@ -173,17 +173,20 @@ impl<H: Host, O: Send + 'static> Child<'_, H, O> {
         self.report(Report::Event(self.clock.now(), event));
     }
 
-    /// Reports `end` around `delete`, which deletes what the child's sandbox left: a call's end
-    /// before it, so that the call's caller hears it as the delete runs, and the call's teardown
-    /// after it; any other end after it. A failed delete is reported in place of what follows it.
-    pub fn close(&self, end: End, delete: impl FnOnce() -> Result<(), String>) {
+    /// A call's end is reported before `delete`, so that its caller needn't wait for that, and any
+    /// other end after it, to say what the delete found.
+    pub fn close(&self, end: End, delete: impl FnOnce() -> Result<String, String>) {
         let (before, after) = end.reports(self.clock.now());
         if let Some(report) = before {
             self.report(report);
         }
-        match delete() {
-            Ok(()) => self.event(after),
-            Err(reason) => self.report(Report::Undeleted(reason)),
+        match (delete(), after) {
+            (Ok(there), Event::LeaseFailed { lease, reason }) => {
+                let reason = reason + &there;
+                self.event(Event::LeaseFailed { lease, reason });
+            }
+            (Ok(_), after) => self.event(after),
+            (Err(reason), _) => self.report(Report::Undeleted(reason)),
         }
     }
 

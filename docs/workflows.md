@@ -14,11 +14,11 @@ Each role is a template for sandboxes: an image, a non-root user, and the resour
 - A **target** runs commands sent by a call's body. Commands on a [work target](glossary.md#work-target) cannot make ops or model requests: its processes can outlive a call, so Pumpkin could not tell which job made a request.
 - A **runner** provides a fresh sandbox for each lease. Its holder can run commands and copy files, but the runner has no egress or grants. A runner may declare `companions`: containers beside its `main` container. [The provider table](providers.md#providers-and-the-controller) says which support them.
 
-A role's `assets` are pinned files mounted read-only in each sandbox's `main` container. [The provider table](providers.md#providers-and-the-controller) says which support them.
+A role's `assets` are pinned files that each sandbox's `main` container holds read-only. [The provider table](providers.md#providers-and-the-controller) says which support them.
 
 A role's image is built from its [recipe](glossary.md#recipe), a Dockerfile. Pin base images by the digest that `ctr images ls` shows after `ctr images pull docker.io/library/<name>:<tag>`, downloaded files by checksum, and Git repositories by full commit. Otherwise the image's tag, a digest of its inputs, would not name what the image holds. `pumpkin check` refuses other fetches but cannot see what a `RUN` command downloads. So download files in a `FROM scratch AS <name>` stage with an `ADD --checksum` for each, and read them with `RUN --mount=type=bind,from=<name>` or `COPY --from=<name>`. An install from a lockfile that pins each package by checksum, such as `npm ci` or `pnpm install --frozen-lockfile`, pins its downloads too.
 
-Every sandbox has a `/pumpkin` directory. In it, `in/` holds the agent's standard input and `out/` holds files to collect in the record. Commands use `home/` as their `HOME`, and Pumpkin collects their output under `log/`. A containerd or EC2 sandbox keeps it in memory, so its files count against the role's `memory_bytes`. `/tmp` is the image's own.
+Every sandbox has a `/pumpkin` directory. In it, `in/` holds the agent's standard input and `out/` holds files to collect in the record. Commands use `home/` as their `HOME`, and Pumpkin collects their output under `log/`. A containerd sandbox keeps it in memory, so its files count against the role's `memory_bytes`. `/tmp` is the image's own.
 
 ## Grants
 

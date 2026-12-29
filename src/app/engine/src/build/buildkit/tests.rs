@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write as _};
 use std::net::TcpListener;
+use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,13 +15,12 @@ mod inflight;
 use http_client::http::Request;
 use process::{Bound, Run};
 use recipe::Given;
-use schema::ir::{Image, Sha256Digest};
+use schema::ir::{Image, Sha256Digest, User};
 use sha2::{Digest as _, Sha256};
 use test_support::TestDir;
 
-use super::{LaunchSpec, local_image_name, local_output_spec, sandboxd_tag};
+use super::{LaunchSpec, local_output_spec};
 use crate::build::Scratch;
-use crate::registry::Tag;
 use crate::test_env::EnvGuard;
 use crate::{
     BuildContext, BuildKit, BuildKitConfig, BuildKitHost, CALL_TIMEOUT, Platform, PreparedBuild,
@@ -80,7 +80,7 @@ fn buildkit_host_parsing() {
 
 #[test]
 fn registry_targets_deduplication_and_scheme_isolation() {
-    let loopback_reg = Registry::loopback_http(RegistryConfig {
+    let loopback_reg = Registry::new(RegistryConfig {
         address: RegistryAddress::try_from("127.0.0.1:5000".to_owned()).unwrap(),
         credential_helper: None,
         cache: None,
@@ -306,7 +306,7 @@ fn check_manifest_platform_validates_manifest_index_platform_and_blob_redirect()
         build_mock_oci_routes(&blob_addr);
     let (addr, _, handle) = spawn_mock_server(routes);
 
-    let registry = Registry::loopback_http(RegistryConfig {
+    let registry = Registry::new(RegistryConfig {
         address: RegistryAddress::try_from(addr.clone()).unwrap(),
         credential_helper: None,
         cache: None,
@@ -396,7 +396,7 @@ fn buildctl_worker_json_parsing_and_platform_check() {
 
     let dummy_bin = dir.path().join("sandboxd");
     fs::write(&dummy_bin, b"elf").unwrap();
-    let reg = Registry::loopback_http(RegistryConfig {
+    let reg = Registry::new(RegistryConfig {
         address: RegistryAddress::try_from("127.0.0.1:5000".to_owned()).unwrap(),
         credential_helper: None,
         cache: None,
@@ -406,8 +406,17 @@ fn buildctl_worker_json_parsing_and_platform_check() {
         registry: reg,
         repository: RepositoryName::try_from("pumpkin/sandboxd".to_owned()).unwrap(),
     };
+    let image = Image::try_from(format!("sha256:{}", "a".repeat(64))).unwrap();
+    let id = NonZeroU32::new(1000).unwrap();
+    let user = User { uid: id, gid: id };
     let err = bk
-        .publish_sandboxd(&[("/sandboxd", &dummy_bin)], &target, &|| false)
+        .publish_whole(
+            &image,
+            user,
+            (&[("/sandboxd", &dummy_bin)], &[]),
+            &target,
+            &|| false,
+        )
         .unwrap_err()
         .to_string();
     assert!(err.contains("does not support `linux/amd64`"), "{err}");
@@ -449,7 +458,7 @@ fn head_digest_ok(digest: &Image) -> MockResponse {
 }
 
 fn loopback_registry(addr: &str) -> Registry {
-    Registry::loopback_http(RegistryConfig {
+    Registry::new(RegistryConfig {
         address: RegistryAddress::try_from(addr.to_owned()).unwrap(),
         credential_helper: None,
         cache: None,
@@ -669,59 +678,6 @@ fn image_tag_depends_only_on_selected_inputs() {
     assert_ne!(original, edited);
     file("mounted/data", "new");
     assert_ne!(edited, tag());
-}
-
-#[test]
-fn sandboxd_tag_determinism() {
-    let dir = TestDir::new();
-    let bin1 = dir.path().join("sandboxd");
-    let bin2 = dir.path().join("sandboxd-copy");
-    let bin3 = dir.path().join("sandboxd-other");
-    fs::write(&bin1, b"binary-v1").unwrap();
-    fs::write(&bin2, b"binary-v1").unwrap();
-    fs::write(&bin3, b"binary-v2").unwrap();
-
-    let tag_a = sandboxd_tag(&[("/sandboxd", &bin1)]).unwrap();
-    let tag_b = sandboxd_tag(&[("/sandboxd", &bin2)]).unwrap();
-    let tag_c = sandboxd_tag(&[("/sandboxd", &bin3)]).unwrap();
-    let tag_path = sandboxd_tag(&[("/usr/bin/sandboxd", &bin1)]).unwrap();
-
-    assert_eq!(tag_a, tag_b);
-    assert_ne!(tag_a, tag_c);
-    assert_ne!(tag_a, tag_path);
-
-    for bad_path in ["", "relative/sandboxd", "/with space", "/with\nnewline"] {
-        assert!(
-            sandboxd_tag(&[(bad_path, &bin1)]).is_err(),
-            "expected `{bad_path}` to be rejected"
-        );
-    }
-}
-
-#[test]
-fn local_image_name_holds_the_repository_and_digest() {
-    let digest = Tag::try_from("a".repeat(64)).unwrap();
-    assert_eq!(
-        local_image_name("pumpkin/hello", &digest),
-        format!("pumpkin.invalid/pumpkin/hello:{digest}")
-    );
-}
-
-#[test]
-fn registry_targets_deduplicate() {
-    let registry = Registry::loopback_http(RegistryConfig {
-        address: RegistryAddress::try_from("127.0.0.1:5000".to_owned()).unwrap(),
-        credential_helper: None,
-        cache: None,
-    })
-    .unwrap();
-    let target = |repository: &str| RegistryTarget {
-        registry: registry.clone(),
-        repository: RepositoryName::try_from(repository.to_owned()).unwrap(),
-    };
-    let (a, b) = (target("pumpkin/a"), target("pumpkin/b"));
-    let targets = RegistryTargets::new(a.clone(), vec![a, b.clone(), b]).unwrap();
-    assert_eq!(targets.len(), 2);
 }
 
 #[test]

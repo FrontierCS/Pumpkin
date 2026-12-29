@@ -4,7 +4,7 @@ use std::path::Path;
 use std::{fs, io};
 
 use provider::UnixTime;
-use runtime::{ReadError, Record};
+use runtime::{Ending, ReadError, Record};
 use stdx::Context;
 use voice::{advise, next, print, print_painted, say, terminal};
 
@@ -91,6 +91,7 @@ pub fn listed_in(
         }
         // What of its log this `pumpkin` can't read, said even of a run that then can't be listed.
         let mut unread = None;
+        let mut left = false;
         let listed = record
             .and_then(|record| {
                 if let Some(since) = since
@@ -109,6 +110,8 @@ pub fn listed_in(
                     progress.live_at(now);
                 }
                 unread = super::unread(&parts);
+                left = matches!(ending, Some(Ending::Stopped(_)))
+                    && !runtime::left_nothing(record.dir());
                 let used = record.used()?;
                 let listed = Listed::of(&record, record.task()?, ending, progress, used);
                 Ok(Some(listed))
@@ -126,6 +129,10 @@ pub fn listed_in(
             Ok(Some(listed)) => {
                 let mut row = Row::of(&id, &listed, now, at);
                 row.unread = unread;
+                if left {
+                    let reap = next::reap(at);
+                    row.note = Some(format!("a sandbox of it may be left: to remove it: {reap}"));
+                }
                 listing.runs.insert(id, Entry::Row(Box::new(row)));
             }
             Ok(None) => {

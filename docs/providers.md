@@ -10,16 +10,14 @@ A provider can support a feature that only some of its [classes](#placing-a-run)
 | Provider | GPUs | Assets | Companions |
 | --- | --- | --- | --- |
 | Containerd | no | yes | no |
-| EC2 | no | no | no |
-| Modal | yes | yes | yes |
+| Docker | no | yes | yes |
 
 ## Sandbox isolation
 
-| Provider                               | Where a role runs                                        | Outbound network access                                   | If the driver dies                                                     |
-| -------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------- |
-| [Containerd](#the-containerd-provider) | Local container sharing the host kernel                  | Loopback only                                             | Containers stop when the driver exits                                  |
-| [EC2](#the-ec2-provider)               | Container sharing the kernel of a dedicated EC2 instance | Driver gateway only                                       | Shutdown is scheduled for the [hard end](#how-long-a-sandbox-can-last) |
-| [Modal](#the-modal-provider)           | Sandbox with the gVisor runtime                          | Other containers in the sandbox, plus DNS from companions | Sandbox expires by the [hard end](#how-long-a-sandbox-can-last)        |
+| Provider                                    | Where a role runs                                           | Outbound network access         | If the driver dies                    |
+| ------------------------------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------- |
+| [Containerd](#the-containerd-provider)      | Local container sharing the host kernel                     | Loopback only                   | Containers stop when the driver exits |
+| [Docker](../src/providers/docker/README.md) | Container sharing the kernel of the Docker daemon's machine | Other containers in the sandbox | Containers stop as their sessions end |
 
 [`sandboxd`](glossary.md#sandboxd) runs as the container's user. It provides no isolation between processes inside that container.
 
@@ -54,23 +52,11 @@ namespace = "pumpkin"
 
 To run `pumpkin` as yourself, not as root, give the number of a group that you are in as `gid` under `[grpc]`, in `/etc/containerd/config.toml` and in `buildkitd.toml`. `getent group <group>` prints it. The group's members can then do all that root can. Then stop both daemons, remove `/run/buildkit`, which would keep its old owner, and start them.
 
-## The EC2 provider
+## A provider as a program
 
-Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](examples/aws/controller/README.md). Images go to the configured registry, and each instance pulls into its local containerd using that registry's `docker-credential-<name>` helper. In the AWS deployment, that is private ECR with `ecr-login` and the sandbox IAM role, so no login is stored.
+A provider can be a program that Pumpkin runs, which [`providers.<name>.program`](configuration.md#keys) names. The one for [Docker](../src/providers/docker/README.md) ships with Pumpkin. For your own cloud, [write one](provider-programs.md).
 
-The instance firewall lets the container reach only the gateway, not the instance or its metadata.
-
-## The Modal provider
-
-Pumpkin creates each role's Modal sandbox in a Modal workspace. In the [AWS deployment](examples/aws/controller/README.md), the registry's Modal secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. Pumpkin builds no images in a workspace or environment pinned to an [image builder version](https://modal.com/docs/guide/images#image-builder-updates) of 2024.10 or earlier, so choose a later version in Modal's settings. For each asset, a Modal sandbox fetches the files, checks each one's size and SHA-256, and saves them as an image, which each publishing machine makes for itself and reuses while Modal keeps it.
-
-Modal runs a runner's [companions](glossary.md#companion) as additional containers without GPUs. Give such a sandbox room to spare: one sized just to fit its companions can miss its class's `startup_seconds` deadline for [meeting the gateway](glossary.md#meeting). See [Modal's guide to multi-container sandboxes](https://modal.com/docs/guide/sandbox-sidecars).
-
-Each container has its own files, processes, address, and loopback. Containers reach one another by name, `main` or a companion's `name`, and a service sees every caller at one address. So start each service with a secret before agent code runs, bind it to `0.0.0.0`, and poll until it answers. Leave port 7434 free for `sandboxd`, and 7435 in `main` of a runner with companions.
-
-Pumpkin blocks external connections and [public DNS lookups](https://modal.com/docs/guide/outbound-policies#dns-lookups) from `main`. Companions block external connections, but [Modal's resolver still answers their lookups of public names](https://modal.com/docs/guide/sandbox-sidecars#outbound-access-control). The [holder](glossary.md#holder) of a [lease](glossary.md#lease) can run commands in any container of the leased runner, so it can send data out through DNS from a companion even though `main` can't resolve public names.
-
-The containers share sandbox memory, so exhausting it can end one companion or the whole sandbox. Code in `main` can also end the [relay](glossary.md#relay) carrying a companion's session, which fails the [lease](glossary.md#lease).
+BuildKit, 0.12 or newer, puts a role's assets into its image, as root's, and an empty `/pumpkin`, in place of what the image has there. So hold no asset below a link, or a directory that the role's user may write to, such as `/tmp`.
 
 ## How long a sandbox can last
 
@@ -87,10 +73,7 @@ If the driver's machine sleeps, the hard end comes that much later. A sandbox cr
 
 A controller runs `pumpkin controller` and admits only the SSH keys on its members list. Each job records the [member](glossary.md#member) who submitted it.
 
-The two kinds of controller differ in settings and reach:
-
-- An [EC2 controller](examples/aws/controller/README.md) reads its jobs' settings from an SSM parameter. It stops itself when idle. Clients reach it from its VPC or from address blocks the deployment admits.
-- A [containerd controller](../deploy/containerd/README.md) reads the administrator's settings file and runs jobs on its own containerd and BuildKit daemons. Clients reach it at its configured address, and it stays up when idle.
+A [containerd controller](../deploy/containerd/README.md) runs jobs on its own containerd and BuildKit daemons. On a machine of a cloud, a controller can run them by [a program for that](#a-provider-as-a-program), and stop itself when idle.
 
 Members are not isolated from one another. Every member's job runs as the controller's one Unix user, `pumpkin`, whose container engine access is root-equivalent. The members list prevents accidents, not a hostile member.
 
@@ -100,12 +83,9 @@ You can [submit a bundled example](running.md#running-an-example-on-a-controller
 
 The client runs `ssh` from `PATH`, with your configuration and keys. If the controller doesn't answer, every command but `ls` and `show` runs its [`start`](configuration.md#keys), and those two read only the runs copied to this machine. The client also uploads its Pumpkin installation if the controller lacks that build. The controller admits a key once the administrator lists it under the member's name in the members' list. The controller builds the images and runs the driver in a separate systemd unit for each job, with the deployment's settings.
 
-With each job, the client sends these credentials and settings, and nothing else of its configuration:
+With each job, the client sends its `[upstreams]` tables and each upstream's key file, and nothing else of its configuration.
 
-- its `[upstreams]` tables and each upstream's key file;
-- its `[controllers.<name>.modal]` table, if it has one, and with it the section of Modal's configuration file, `~/.modal.toml`, of the profile that the table names.
-
-The controller writes them to a directory of the job that is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`. `cancel` and `reap` send the same section of the Modal file, which the controller keeps in memory for that request only.
+The controller writes them to a directory of the job that is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`.
 
 The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy, and only if no reap has changed its outcome or reap receipts since. It also waits until every sandbox named in its record has a confirmed deletion.
 
@@ -117,4 +97,4 @@ For `ls`, `show` and `view`, the client sends the controller the path to the loc
 
 `ls` lists remote runs alongside local copies. `cancel` can stop a job before its run starts.
 
-A run that is live when the controller restarts is lost, and `ls` lists it as `lost`. Its sandboxes stay until a reap, or on EC2 and Modal until the run's [hard end](#how-long-a-sandbox-can-last): run `pumpkin reap` from a client with the build and provider configuration that started the run. The reap lists runs that need another build. If a provider can't confirm a deletion, remove what is left as [Stopping runs and cleaning up](running.md#stopping-runs-and-cleaning-up) says.
+A run that is live when the controller restarts is lost, and `ls` lists it as `lost`. Its sandboxes stop with their sessions, soon after the driver dies. But on containerd, the stopped containers stay until a reap, with what they wrote. So run `pumpkin reap` from a client with the build and provider configuration that started the run. The reap lists runs that need another build. If a provider can't confirm a deletion, remove what is left as [Stopping runs and cleaning up](running.md#stopping-runs-and-cleaning-up) says.

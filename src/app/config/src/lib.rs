@@ -1,15 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-mod client_part;
 pub mod controller;
 mod unknown;
 
-use carrier::GatewayAddress;
-pub use client_part::ClientPartKind;
 use engine::{BuildKitConfig, RegistryConfig};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
@@ -19,13 +15,6 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use stdx::Context;
 pub use unknown::remove_unknown;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClientParts {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    modal: Option<modal::ClientPart>,
-}
-
 pub enum Execution {
     Local {
         buildkit: BuildKitConfig,
@@ -34,13 +23,12 @@ pub enum Execution {
     },
     Remote {
         buildkit: BuildKitConfig,
-        providers: Providers<RemoteKind>,
+        providers: BTreeMap<Name, Remote>,
     },
 }
 
 pub struct Config {
     pub execution: Execution,
-    pub gateway: Gateway,
     pub upstreams: Upstreams,
 }
 
@@ -73,8 +61,6 @@ struct Tables {
     /// The providers that the machine's runs may place roles on, by name, each under the key of
     /// its kind.
     providers: Option<BTreeMap<Name, RawKind>>,
-    /// Where the gateway meets the sandboxes that dial it over a network.
-    gateway: Option<Gateway>,
     /// The upstreams that a workflow's model route may reach, by name. Each entry of a route
     /// reaches the one upstream that serves every model it allows.
     #[serde(default)]
@@ -93,11 +79,10 @@ pub struct Controller {
     pub name: controller::Name,
     pub address: controller::Address,
     pub start: Option<Argv>,
-    parts: ClientParts,
 }
 
 #[derive(Deserialize)]
-#[serde(expecting = "a table of the controller's `address`, and its `start` and `modal`")]
+#[serde(expecting = "a table of the controller's `address`, and its `start`")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct ControllerTable {
     /// The address of its sshd.
@@ -107,23 +92,15 @@ struct ControllerTable {
     /// change nothing, while the machine runs or still stops. It gets no terminal, and is killed
     /// after a minute.
     start: Option<Argv>,
-    /// The Modal provider that the controller's runs may place roles on, whose other settings the
-    /// controller gives.
-    modal: Option<modal::ClientPart>,
 }
 
 impl Controller {
     fn of(name: controller::Name, table: ControllerTable) -> Self {
-        let ControllerTable {
-            address,
-            start,
-            modal,
-        } = table;
+        let ControllerTable { address, start } = table;
         Self {
             name,
             address,
             start,
-            parts: ClientParts { modal },
         }
     }
 }
@@ -134,8 +111,6 @@ pub struct Sent {
     pub controller: controller::Name,
     #[serde(default)]
     pub upstreams: Upstreams,
-    #[serde(default)]
-    pub parts: ClientParts,
 }
 
 #[derive(Deserialize)]
@@ -190,42 +165,15 @@ enum RawKind {
     /// machine's online CPUs and its memory, the CPU flags that /proc/cpuinfo lists for every
     /// CPU, no CPU model, and no GPU.
     Containerd(ContainerdConfig),
-    /// Sandboxes on EC2 instances of their own, in the envelope that its settings name, which dial
-    /// the private address of `[gateway]`. The provider runs AWS CLI v2 as `aws` from `PATH`, with
-    /// the credentials that `aws` finds, such as the instance's role.
-    Ec2(ec2::Settings),
-    /// Sandboxes in a Modal workspace, each behind Modal's TLS tunnel. The provider runs
-    /// pumpkin-modal.py with `uv` from `PATH`.
-    Modal(modal::Settings),
+    /// Sandboxes that a program makes.
+    Program(provider_programs::Table),
 }
 
-enum RemoteRaw {
-    Ec2(ec2::Settings),
-    Modal(modal::Settings),
+/// A provider that is a program, and the registry of its images.
+pub struct Remote {
+    pub settings: provider_programs::Table,
+    pub registry: RegistryConfig,
 }
-
-pub enum RemoteKind {
-    Ec2 {
-        settings: ec2::Settings,
-        registry: RegistryConfig,
-    },
-    Modal {
-        settings: modal::Settings,
-        registry: RegistryConfig,
-    },
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-pub struct Gateway {
-    /// This machine's address on the envelope's network, with a port that the envelope's
-    /// security group allows, which EC2 sandboxes dial. A run that places a role on EC2 needs it.
-    #[serde(default, deserialize_with = "address")]
-    pub private: Option<GatewayAddress>,
-}
-
-pub struct Providers<T>(BTreeMap<Name, T>);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -278,8 +226,7 @@ impl Execution {
         for (name, kind) in raw {
             match kind {
                 RawKind::Containerd(containerd) => local.push((name, containerd)),
-                RawKind::Ec2(settings) => remote.push((name, RemoteRaw::Ec2(settings))),
-                RawKind::Modal(settings) => remote.push((name, RemoteRaw::Modal(settings))),
+                RawKind::Program(settings) => remote.push((name, settings)),
             }
         }
         let Some((provider, containerd)) = local.pop() else {
@@ -297,8 +244,8 @@ impl Execution {
             let remote: Vec<String> = remote.iter().map(|(name, _)| format!("`{name}`")).collect();
             return Err(format!(
                 "provider `{provider}` is of kind `containerd`, beside {}: a machine runs its \
-                 roles either locally on one `containerd` provider or on remote providers (`ec2` \
-                 and `modal`), so keep `{provider}` alone, or remove it",
+                 roles either locally on one `containerd` provider or on remote providers, of kind \
+                 `program`, so keep `{provider}` alone, or remove it",
                 remote.join(" and ")
             ));
         }
@@ -306,7 +253,7 @@ impl Execution {
             return Err(format!(
                 "`[registries]` can't be used with provider `{provider}`, of kind `containerd`, \
                  whose images stay on this machine: remove `[registries]`, or replace \
-                 `{provider}` with remote providers (`ec2` and `modal`)"
+                 `{provider}` with remote providers, of kind `program`"
             ));
         }
         containerd.validate(&provider)?;
@@ -319,7 +266,7 @@ impl Execution {
 
     fn remote(
         buildkit: BuildKitConfig,
-        raw: Vec<(Name, RemoteRaw)>,
+        raw: Vec<(Name, provider_programs::Table)>,
         registries: &BTreeMap<Name, RegistryConfig>,
     ) -> Result<Self, String> {
         if raw.is_empty() {
@@ -329,102 +276,15 @@ impl Execution {
                 reference()
             ));
         }
-        let mut remote_providers = BTreeMap::new();
-        let mut used_registries = BTreeSet::new();
-        for (name, kind) in raw {
-            match kind {
-                RemoteRaw::Ec2(settings) => {
-                    let registry_name = &settings.images().registry;
-                    let registry = resolve_registry(&name, registry_name, registries)?;
-                    used_registries.insert(registry_name.clone());
-                    remote_providers.insert(name, RemoteKind::Ec2 { settings, registry });
-                }
-                RemoteRaw::Modal(settings) => {
-                    let registry_name = &settings.images().registry;
-                    let registry = resolve_registry(&name, registry_name, registries)?;
-                    used_registries.insert(registry_name.clone());
-                    remote_providers.insert(name, RemoteKind::Modal { settings, registry });
-                }
-            }
+        let mut providers = BTreeMap::new();
+        for (name, settings) in raw {
+            let registry = resolve_registry(&name, &settings.images().registry, registries)?;
+            providers.insert(name, Remote { settings, registry });
         }
-        check_unused_registries(registries, &used_registries)?;
         Ok(Self::Remote {
             buildkit,
-            providers: Providers(remote_providers),
+            providers,
         })
-    }
-}
-
-fn remove_providers(tables: &mut toml::Table, kind: ClientPartKind) {
-    let providers = tables
-        .get_mut("providers")
-        .and_then(toml::Value::as_table_mut);
-    let Some(providers) = providers else {
-        return;
-    };
-    let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(providers)
-        .into_iter()
-        .partition(|(_, kinds)| kinds.get(kind.name()).is_some_and(toml::Value::is_table));
-    let kept_registries: BTreeSet<String> = kept.iter().filter_map(registry_of).collect();
-    let unused: BTreeSet<String> = (removed.iter())
-        .filter_map(registry_of)
-        .filter(|registry| !kept_registries.contains(registry))
-        .collect();
-    providers.extend(kept);
-    let registries = tables
-        .get_mut("registries")
-        .and_then(toml::Value::as_table_mut);
-    if let Some(registries) = registries {
-        registries.retain(|name, _| !unused.contains(name));
-    }
-}
-
-fn registry_of((_, kinds): &(String, toml::Value)) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Imaged {
-        images: Images,
-    }
-    #[derive(Deserialize)]
-    struct Images {
-        registry: String,
-    }
-    let kinds = kinds.as_table()?;
-    (kinds.values()).find_map(|settings| {
-        let Imaged { images } = settings.clone().try_into().ok()?;
-        Some(images.registry)
-    })
-}
-
-fn check_unused_registries(
-    registries: &BTreeMap<Name, RegistryConfig>,
-    used: &BTreeSet<Name>,
-) -> Result<(), String> {
-    let unused: Vec<String> = registries
-        .keys()
-        .filter(|name| !used.contains(*name))
-        .map(|name| format!("`[registries.{name}]`"))
-        .collect();
-    if unused.is_empty() {
-        return Ok(());
-    }
-    let (is, it) = if unused.len() == 1 {
-        ("is", "it")
-    } else {
-        ("are", "them")
-    };
-    Err(format!(
-        "{} {is} unused: reference {it} from a provider's `images.registry` or remove {it}",
-        unused.join(", ")
-    ))
-}
-
-impl<T> Providers<T> {
-    pub fn by_name(&self) -> &BTreeMap<Name, T> {
-        &self.0
-    }
-
-    pub fn get(&self, name: &Name) -> Option<&T> {
-        self.0.get(name)
     }
 }
 
@@ -549,19 +409,6 @@ fn endpoint(base: &str, api: Api) -> String {
     format!("{base}{path}")
 }
 
-fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<GatewayAddress>, D::Error> {
-    let address = String::deserialize(deserializer)?;
-    let parsed: SocketAddr = address.parse().map_err(|_| {
-        de::Error::custom(format!(
-            "`{}` is not an IP address and a port: name one such as `172.31.0.10:7433`",
-            address.escape_debug()
-        ))
-    })?;
-    GatewayAddress::try_from(parsed)
-        .map(Some)
-        .map_err(de::Error::custom)
-}
-
 pub fn read(path: &Path) -> Result<Config, String> {
     machine(path, &text(path)?)
 }
@@ -585,18 +432,17 @@ fn unread(path: &Path, error: &io::Error) -> String {
 
 pub struct ForCheck {
     pub upstreams: Upstreams,
-    pub local: Option<(Execution, Gateway)>,
+    pub local: Option<Execution>,
 }
 
 pub fn for_check(path: &Path) -> Result<ForCheck, String> {
     Ok(match target(path, &text(path)?)? {
         Target::Machine(Config {
             execution,
-            gateway,
             upstreams,
         }) => ForCheck {
             upstreams,
-            local: Some((execution, gateway)),
+            local: Some(execution),
         },
         Target::Controllers(Controllers { upstreams, .. }) => ForCheck {
             upstreams,
@@ -732,7 +578,6 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
         buildkit,
         registries,
         providers,
-        gateway,
         mut upstreams,
         controllers,
     } = unknown::parse(path, text)?;
@@ -750,14 +595,12 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
                 ("`[buildkit]`", buildkit.is_some()),
                 ("`[registries]`", registries.is_some()),
                 ("`[providers]`", providers.is_some()),
-                ("`[gateway]`", gateway.is_some()),
             ],
         );
     }
     let execution = execution_of(path, buildkit, registries, providers)?;
     Ok(Target::Machine(Config {
         execution,
-        gateway: gateway.unwrap_or_default(),
         upstreams,
     }))
 }
@@ -850,13 +693,8 @@ impl Client {
         let sent = Sent {
             controller,
             upstreams,
-            parts: self.controller.parts.clone(),
         };
         (sent, keys)
-    }
-
-    pub fn credentials(&self) -> Result<BTreeMap<ClientPartKind, Vec<u8>>, String> {
-        client_part::credentials(&self.controller.parts, &self.controller.name)
     }
 }
 

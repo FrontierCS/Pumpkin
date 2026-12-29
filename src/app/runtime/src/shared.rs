@@ -190,7 +190,7 @@ fn serve<H: Host>(
             None => End::Call(call.job, Err("the shared sandbox never started".to_owned())),
         };
         // The shared sandbox outlives the call, which holds none of its own.
-        child.close(end, || Ok(()));
+        child.close(end, || Ok(String::new()));
     }
 }
 
@@ -219,5 +219,5 @@ fn tear_down<H: Host>(
     for entry in entries {
         let _ = inbox.send(Input::Logged(entry));
     }
-    deleted
+    deleted.map(drop)
 }

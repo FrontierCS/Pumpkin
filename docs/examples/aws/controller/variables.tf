@@ -1,5 +1,5 @@
 variable "name" {
-  description = "The team's name, which prefixes every resource's name, such as `pumpkin-<name>-sandbox`."
+  description = "The team's name, which prefixes every resource's name, such as `pumpkin-<name>-controller`."
   type        = string
 
   validation {
@@ -9,17 +9,17 @@ variable "name" {
 }
 
 variable "vpc_id" {
-  description = "The existing VPC of the sandboxes and the controller. Its IPv4 blocks may reach the controller's `sshd`."
+  description = "The existing VPC of the controller. Its IPv4 blocks may reach the controller's `sshd`."
   type        = string
 }
 
 variable "subnet_id" {
-  description = "A public subnet of that VPC, which gives instances public IPv4 addresses to reach ECR."
+  description = "A public subnet of that VPC, by whose route to the Internet the controller goes out."
   type        = string
 }
 
 variable "modal_workspaces" {
-  description = "The Modal workspace IDs (`ac-…`) allowed to pull the roles' images. With none, the module sets up no Modal provider."
+  description = "The Modal workspace IDs (`ac-…`) allowed to pull the roles' images."
   type        = set(string)
   default     = []
 
@@ -29,37 +29,10 @@ variable "modal_workspaces" {
   }
 }
 
-# `cpu_features` are the `/proc/cpuinfo` flags of the x86-64 levels the CPU meets (v2: cx16 to
-# ssse3, v3: abm to xsave, v4: avx512*), which the tasks' needs name. Raise a class's root volume
-# throughput and IOPS when its roles pull images of many GB: a pull is bound by the volume, not
-# the network. gp3 allows at most 0.25 MiB/s per IOPS.
-variable "classes" {
-  description = "The classes of sandbox, by name: instance type, CPU flags, optional CPU model, optional price per hour in USD, and optional root volume throughput (MiB/s) and IOPS, which default to gp3's baseline of 125 and 3000."
-  type = map(object({
-    instance_type          = string
-    cpu_features           = set(string)
-    cpu_model              = optional(string)
-    usd_per_hour           = optional(number)
-    root_volume_throughput = optional(number, 125)
-    root_volume_iops       = optional(number, 3000)
-  }))
-
-  # Each name is a bare TOML key of the settings and a Pumpkin name.
-  validation {
-    condition     = alltrue([for name in keys(var.classes) : can(regex("^[a-z][a-z0-9_-]{0,63}$", name))])
-    error_message = "A class's name is not 1 to 64 of a-z, 0-9, `_` and `-`, starting with a letter: give one such as `compute_60`."
-  }
-
-  validation {
-    condition     = alltrue([for class in values(var.classes) : class.root_volume_throughput >= 125 && class.root_volume_iops >= 3000 && class.root_volume_throughput * 4 <= class.root_volume_iops])
-    error_message = "A class's root volume needs at least 125 MiB/s and 3000 IOPS, and at most 0.25 MiB/s per IOPS: for 1000 MiB/s, give at least 4000 IOPS."
-  }
-}
-
-variable "root_volume_gib" {
-  description = "Each sandbox instance's root volume, in GiB, holding its images and workspace."
-  type        = number
-  default     = 100
+variable "settings" {
+  description = "More of the controller's settings, in TOML: the tables of its providers, and of their registries. They may not repeat the table that the module writes, `[registries.aws]`."
+  type        = string
+  default     = ""
 }
 
 variable "controller_instance_type" {

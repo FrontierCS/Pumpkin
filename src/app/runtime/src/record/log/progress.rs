@@ -124,6 +124,7 @@ pub struct Sandbox {
     /// also ends a sandbox when its run stops early.
     pub gone: Option<Duration>,
     pub deleted: Option<bool>,
+    pub missed: bool,
 }
 
 /// A sandbox's start, between when the core asked for it ([`Sandbox::asked`]) and when it started
@@ -178,6 +179,7 @@ pub struct AgentSpan {
     pub sandbox: Sandbox,
     /// When, and how, its command ended.
     pub end: Option<(Duration, AgentEnd)>,
+    pub uncollected: Option<String>,
     /// Its own model requests, which the run's (`Progress::model`) count too; `None` if its role
     /// has no model route.
     pub model: Option<ModelUse>,
@@ -356,17 +358,20 @@ pub fn readout(
     };
     let receipts = receipts(dir)?;
     // Each sandbox's `sandbox.json` is rewritten as the run deletes it, so it is read now.
-    let deleted = |at: String| -> Result<Option<bool>, ReadError> {
-        let sandbox = json_file(&dir.join(at).join("sandbox.json"))?;
-        Ok((!sandbox.is_null()).then(|| confirmed(&receipts, &sandbox)))
+    let read_delete = |sandbox: &mut Sandbox, at: String| -> Result<(), ReadError> {
+        let record = json_file(&dir.join(at).join("sandbox.json"))?;
+        sandbox.deleted = (!record.is_null()).then(|| confirmed(&receipts, &record));
+        sandbox.missed = record["delete"].get("found") == Some(&Value::Null);
+        Ok(())
     };
-    reading.place_roles(roles, deleted)?;
+    reading.place_roles(roles, read_delete)?;
     let Reading {
         started: _,
         last,
         agents,
         shared,
         unplaced_sandbox,
+        waits,
         work_started,
         calls,
         leases,
@@ -382,6 +387,7 @@ pub fn readout(
         agents,
         shared,
         unplaced_sandbox,
+        waits,
         work_started,
         calls,
         leases,
@@ -392,11 +398,11 @@ pub fn readout(
         token_prices: roles.token_prices.clone(),
     };
     for lease in &mut progress.leases {
-        lease.sandbox.deleted = deleted(format!("leases/{}", lease.lease))?;
+        read_delete(&mut lease.sandbox, format!("leases/{}", lease.lease))?;
     }
     for call in &mut progress.calls {
         if call.shared.is_none() {
-            call.sandbox.deleted = deleted(format!("jobs/{}", call.job))?;
+            read_delete(&mut call.sandbox, format!("jobs/{}", call.job))?;
         }
         // A call with no sandbox of its own, none created or a shared one, holds none once it ends.
         if call.sandbox.deleted.is_none() {
@@ -410,7 +416,7 @@ pub fn readout(
     })
 }
 
-fn set_place(sandbox: &mut Sandbox, roles: &Roles, role: &str, deleted: Option<bool>) {
+fn set_place(sandbox: &mut Sandbox, roles: &Roles, role: &str) {
     let Sandbox {
         place: _,
         startup: _,
@@ -422,13 +428,13 @@ fn set_place(sandbox: &mut Sandbox, roles: &Roles, role: &str, deleted: Option<b
         start,
         gone,
         deleted: _,
+        missed: _,
     } = mem::take(sandbox);
     *sandbox = Sandbox {
         gpus,
         started,
         start,
         gone,
-        deleted,
         ..roles.sandbox(Some(role), Duration::ZERO)
     };
 }
@@ -462,6 +468,7 @@ pub struct Reading {
     agents: BTreeMap<logged::CallerName, AgentSpan>,
     shared: BTreeMap<usize, SharedSpan>,
     unplaced_sandbox: bool,
+    waits: Vec<(Duration, String, String)>,
     work_started: Option<Duration>,
     calls: Vec<CallSpan>,
     leases: Vec<LeaseSpan>,
@@ -474,13 +481,13 @@ impl Reading {
     fn place_roles(
         &mut self,
         roles: &Roles,
-        deleted: impl Fn(String) -> Result<Option<bool>, ReadError>,
+        read_delete: impl Fn(&mut Sandbox, String) -> Result<(), ReadError>,
     ) -> Result<(), ReadError> {
         for (caller, role) in &roles.agents {
             let agent = self.agents.entry(*caller).or_default();
-            let deleted = deleted(format!("agents/{}", role.name))?;
             agent.role.clone_from(&role.name);
-            set_place(&mut agent.sandbox, roles, &role.name, deleted);
+            set_place(&mut agent.sandbox, roles, &role.name);
+            read_delete(&mut agent.sandbox, format!("agents/{}", role.name))?;
             agent.model = agent
                 .model
                 .take()
@@ -489,8 +496,8 @@ impl Reading {
         for (name, &id) in &roles.shared {
             let service = self.shared.entry(id).or_default();
             service.role.clone_from(name);
-            let deleted = deleted(format!("shared/{name}"))?;
-            set_place(&mut service.sandbox, roles, name, deleted);
+            set_place(&mut service.sandbox, roles, name);
+            read_delete(&mut service.sandbox, format!("shared/{name}"))?;
         }
         Ok(())
     }
@@ -578,6 +585,10 @@ impl Reading {
             logged::Event::AgentFailed { caller, reason } => {
                 let agent = self.agents.entry(*caller).or_default();
                 agent.end = Some((at, AgentEnd::Failed(reason.clone())));
+            }
+            logged::Event::AgentCollected { caller, incomplete } => {
+                let agent = self.agents.entry(*caller).or_default();
+                agent.uncollected.clone_from(incomplete);
             }
             logged::Event::AgentTornDown { caller } => {
                 self.agents
@@ -700,6 +711,9 @@ impl Reading {
                         phases: phases.iter().map(StartPhase::from).collect(),
                     });
                 }
+            }
+            logged::Event::SandboxWaits { sandbox, said } => {
+                self.waits.push((at, sandbox.to_string(), said.clone()));
             }
             logged::Event::ContainerMet { sandbox, container } => {
                 if let Some(start) = self

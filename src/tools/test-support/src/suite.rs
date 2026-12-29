@@ -160,7 +160,7 @@ fn run(name: &str, subject: &dyn Subject) -> String {
     let mut lines = vec![
         format!(
             "publishing an image it can't reach: {}",
-            published(&suite.connect().publish_image(&unreachable_image, &|| false))
+            published(&suite.publish_image(&unreachable_image, &unreachable_sandboxd))
         ),
         format!(
             "publishing a `sandboxd` it can't reach: {}",
@@ -429,8 +429,14 @@ impl<'a> Suite<'a> {
         self.subject.connect().unwrap()
     }
 
+    fn publish_image(&self, image: &Image, sandboxd: &Path) -> Result<ImageRef, PublishError> {
+        let user = suite_role("agent").user;
+        let sandboxd = SandboxdRef::from(sandboxd.display().to_string());
+        (self.connect()).publish_image(image, user, &sandboxd, &[], &|| false)
+    }
+
     fn publish(&self, image: &Image, sandboxd: &Path) -> (ImageRef, SandboxdRef) {
-        let image = self.connect().publish_image(image, &|| false).unwrap();
+        let image = self.publish_image(image, sandboxd).unwrap();
         let sandboxd = self
             .connect()
             .publish_sandboxd(sandboxd, &|| false)
@@ -497,9 +503,9 @@ impl<'a> Suite<'a> {
                 );
                 Ok((created.id, unreached.at(main)))
             }
-            Meeting::Private(_) => panic!(
-                "the suite meets no sandbox that dials a private address: run it on a provider \
-                 whose sandboxes dial a socket, or listen"
+            Meeting::Connected(_) => panic!(
+                "the suite meets only sandboxes that dial a socket, or listen: run it on a \
+                 provider of such"
             ),
         }
     }
@@ -562,14 +568,16 @@ impl<'a> Suite<'a> {
         let runs = [&self.run, &self.other];
         let held = || runs.map(|run| self.subject.held(run));
         let before = held();
-        let deleted = self.connect().delete(run, ids);
+        let mut failed = Vec::new();
+        let mut each = |id: &SandboxId, went: Result<_, String>| {
+            failed.extend(went.is_err().then(|| id.clone()));
+        };
+        (self.connect()).delete(run, ids, &|_, _| {}, &mut each);
         let after = held();
-        let mut shown = match deleted {
-            Ok(()) => "done".to_owned(),
-            Err(undeleted) => {
-                let named = ids.iter().filter(|id| undeleted.why(id).is_some());
-                format!("failed, naming {:?}", self.named(named.cloned().collect()))
-            }
+        let mut shown = if failed.is_empty() {
+            "done".to_owned()
+        } else {
+            format!("failed, naming {:?}", self.named(failed))
         };
         for ((of, before), after) in runs.into_iter().zip(before).zip(after) {
             let asked = of.as_str() == run.as_str();
@@ -717,15 +725,14 @@ impl Drop for Suite<'_> {
             // An error here is printed, never panicked on, since a panic while a failed test
             // unwinds would abort the test binary and hide the other tests' results; only a bug
             // panics.
+            let left = |error| eprintln!("run {} can't be cleaned up: {error}", run.as_str());
             let deleted = self.subject.connect().and_then(|provider| {
                 let listed = provider.list(run)?;
-                provider
-                    .delete(run, &ids(listed))
-                    .map_err(|error| error.to_string())
+                let mut each = |_: &_, went: Result<_, _>| went.map_or_else(left, |_| ());
+                provider.delete(run, &ids(listed), &|_, _| {}, &mut each);
+                Ok(())
             });
-            if let Err(error) = deleted {
-                eprintln!("run {} can't be cleaned up: {error}", run.as_str());
-            }
+            deleted.unwrap_or_else(left);
         }
     }
 }

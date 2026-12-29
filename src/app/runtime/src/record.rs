@@ -39,7 +39,7 @@ mod sources;
 mod used;
 mod writer;
 
-pub use artifacts::{CommandLog, Part, SandboxFiles};
+pub use artifacts::{CommandLog, Part, SandboxFiles, SandboxState};
 pub use ending::Ending;
 pub use payload::reference;
 pub use reap::Reaped;

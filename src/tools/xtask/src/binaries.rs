@@ -17,9 +17,8 @@ pub enum Embed {
     Release,
 }
 
-/// Builds the files that `pumpkin` embeds, and puts them where its build script reads them.
 pub fn embed(how: Embed) -> Result<()> {
-    let packages = ["sandboxd", "ec2-boot"];
+    let packages = ["sandboxd", "pumpkin-docker"];
     let (built, profiles) = match how {
         Embed::Debug => {
             // In the whole workspace, whose features the tests build them with too.
@@ -71,7 +70,7 @@ pub fn install(dir: &Path) -> Result<()> {
     Ok(fs::hard_link(&pumpkin, &admin)?)
 }
 
-fn released() -> Result<PathBuf> {
+pub fn released() -> Result<PathBuf> {
     Ok(target()?.join(TARGET_TRIPLE).join("release"))
 }
 

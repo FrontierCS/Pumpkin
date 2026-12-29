@@ -57,6 +57,7 @@ fn done(command: XtaskCmd) -> Result<()> {
                 };
                 ci::test(&Tests::Live, &args)
             }
+            LiveCmd::Provider(live) => live::provider(&live.config),
             LiveCmd::Controller(_) => live::controller(),
         },
         XtaskCmd::Release(args) => release::make(&args.tag),

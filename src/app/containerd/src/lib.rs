@@ -179,7 +179,7 @@ impl Client {
         log_if_owned: impl FnOnce(
             &std::collections::BTreeMap<String, String>,
         ) -> Result<Option<PathBuf>, String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         containers::remove_checked(&self.socket, &self.namespace, id, log_if_owned)
     }
 

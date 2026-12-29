@@ -124,6 +124,11 @@ pub enum Event {
         caller: CallerName,
         reason: String,
     },
+    AgentCollected {
+        #[serde(deserialize_with = "agent")]
+        caller: CallerName,
+        incomplete: Option<String>,
+    },
     AgentTornDown {
         #[serde(deserialize_with = "agent")]
         caller: CallerName,
@@ -193,6 +198,10 @@ pub enum Event {
         #[serde(default)]
         phases: Vec<Phase>,
     },
+    SandboxWaits {
+        sandbox: SandboxName,
+        said: String,
+    },
     SandboxMet {
         sandbox: SandboxName,
     },
@@ -223,6 +232,7 @@ impl Event {
             | Self::AgentStarted { .. }
             | Self::AgentExited { .. }
             | Self::AgentFailed { .. }
+            | Self::AgentCollected { .. }
             | Self::AgentTornDown { .. }
             | Self::OpRefused
             | Self::CallStarted { .. }
@@ -238,6 +248,7 @@ impl Event {
             | Self::ModelRequestStarted { .. }
             | Self::ModelAnswered { .. }
             | Self::SandboxCreated { .. }
+            | Self::SandboxWaits { .. }
             | Self::SandboxMet { .. }
             | Self::ContainerMet { .. }
             | Self::SandboxGpus { .. }
@@ -260,6 +271,7 @@ impl Event {
             | Self::AgentStarted { .. }
             | Self::AgentExited { .. }
             | Self::AgentFailed { .. }
+            | Self::AgentCollected { .. }
             | Self::AgentTornDown { .. }
             | Self::OpArrived { .. }
             | Self::OpRefused
@@ -272,6 +284,7 @@ impl Event {
             | Self::ModelRequestStarted { .. }
             | Self::ModelAnswered { .. }
             | Self::SandboxCreated { .. }
+            | Self::SandboxWaits { .. }
             | Self::SandboxMet { .. }
             | Self::ContainerMet { .. }
             | Self::SandboxGpus { .. }

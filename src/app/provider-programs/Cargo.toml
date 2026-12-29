@@ -1,0 +1,30 @@
+[package]
+name = "provider-programs"
+description = "Runs sandboxes through the program that a provider is."
+edition.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[features]
+schemars = ["dep:schemars"]
+
+[dependencies]
+embedded.workspace = true
+engine.workspace = true
+process.workspace = true
+provider.workspace = true
+provider-calls.workspace = true
+schema.workspace = true
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+stdx.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+test-support.workspace = true
+
+[lints]
+workspace = true

@@ -3,14 +3,14 @@
 //! a tick when a deadline falls between events.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::thread::{self, Scope};
 use std::time::Duration;
+use std::{io, iter, mem, panic};
 
-use carrier::{Dialer, Listener};
+use carrier::Dialer;
 use decision::{Action, Caller, Core, Event, JobId, LeaseId, OpId, Outcome, Request};
 use gateway::{Arrival, RefusedOp, Trees};
 use placement::{ByProvider, Placed};
@@ -46,6 +46,7 @@ pub use body::Bodies;
 use budget::Budget;
 pub use budget::{Budgets, budgets};
 use child::{Message, Report};
+pub use decision::hard_end;
 pub use host::System;
 use host::{Clock, Host, Inbox};
 pub use interruption::{Signal, Stopped};
@@ -152,22 +153,16 @@ impl<'r, H: Host> Run<'r, H> {
     /// releases each provider's reservation and the record's lock. The run ends with none of its
     /// sandboxes left, or fails. `started` is called once, when the run can start its first sandbox
     /// and before its clock starts. `used` is called once, after its last act, for `outcome.json`.
-    ///
-    /// # Errors
-    ///
-    /// Stops on a signal. Fails if a private provider lacks a listener, `started` fails, the run is
-    /// live at its hard end, or the final target's model provider refuses its key.
     pub fn execute(
         self,
         sandboxd: &Path,
-        private: Option<&Listener>,
         dialer: &Dialer,
         bodies: &dyn Bodies,
         started: impl FnOnce() -> Result<(), String>,
         used: impl FnOnce() -> DriverUse,
     ) -> Result<Outcome, Stopped> {
         let report = self
-            .run_on(sandboxd, (private, dialer), bodies, started)
+            .run_on(sandboxd, dialer, bodies, started)
             .unwrap_or_else(|error| log::Report {
                 outcome: Err(error),
                 usage: None,
@@ -178,7 +173,7 @@ impl<'r, H: Host> Run<'r, H> {
     fn run_on(
         &self,
         sandboxd: &Path,
-        (private, dialer): (Option<&Listener>, &Dialer),
+        dialer: &Dialer,
         bodies: &dyn Bodies,
         started: impl FnOnce() -> Result<(), String>,
     ) -> Result<log::Report, Stopped> {
@@ -191,7 +186,7 @@ impl<'r, H: Host> Run<'r, H> {
             &self.placed,
             &self.capable,
             sandboxd,
-            (private, dialer),
+            dialer,
             &self.record,
         )?;
         // A run interrupted as it publishes never starts, so nothing tells of a start that the
@@ -236,13 +231,12 @@ impl<'r, H: Host> Run<'r, H> {
             leases: BTreeMap::new(),
             pending: VecDeque::new(),
             inbox,
-            held: None,
+            held: VecDeque::new(),
         };
         let mut outcome = runtime.drive(unix, core, actions);
         // In-flight exchanges have ended, so each route has its final status.
         let keyed = runtime.routes_held(&mut outcome);
         let outcome = failed_also(failed_also(outcome, keyed), runtime.sweep());
-        let outcome = failed_also(outcome, runtime.settle());
         Ok(runtime.log.finish(&self.record, outcome))
     }
 }
@@ -339,9 +333,8 @@ struct Runtime<'r, H: Host> {
     // Events known already, which the loop gives the core before it waits on its inbox.
     pending: VecDeque<(Duration, Event)>,
     inbox: <H::Clock as Clock>::Inbox<Input<H::Clock>>,
-    // What the loop took from the inbox once the core's tick was due, which reached the host at or
-    // after the tick's time, and so goes to the core after the tick.
-    held: Option<Input<H::Clock>>,
+    // What reaches the host once the core's tick is due goes to the core after the tick.
+    held: VecDeque<Input<H::Clock>>,
 }
 
 enum Input<C> {
@@ -400,8 +393,6 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                         Stopped::Failed(_) => Ok(()),
                     };
                     let stopped = failed_also(Err(stopped), noted);
-                    // An agent may have started before the loop took its session from the inbox.
-                    let stopped = failed_also(stopped, self.settle());
                     failed_also(stopped, self.stop_agents(scope))
                 }
                 end => end,
@@ -504,14 +495,16 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         }
         let due = core.tick_due();
         loop {
-            let input = self.held.take().or_else(|| {
+            let input = self.held.pop_front().or_else(|| {
                 // Waited in slices, so that a signal ends the wait within `LOOK`.
                 let slice = due.min(self.clock.now().saturating_add(LOOK));
                 self.inbox.wait(slice)
             });
             // Before what arrived is taken, so that the core takes nothing once a signal has come.
             if let Err(stopped) = interruption::check() {
-                self.held = input;
+                if let Some(input) = input {
+                    self.held.push_front(input);
+                }
                 return Err(stopped);
             }
             let Some(input) = input else {
@@ -529,7 +522,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             // goes on after it.
             if let Some(reached) = input.reached().filter(|at| *at >= due) {
                 let now = self.clock.now();
-                self.held = Some(input);
+                self.held.push_front(input);
                 // A busy driver may hold a peer's timely op behind an earlier grace expiry.
                 // Advance only to that expiry before dispatching the older observation.
                 return Ok((if reached < now { due } else { now }, Event::Tick));
@@ -600,7 +593,15 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 (self.agents.get_mut(&id)).and_then(|agent| agent.exited(id, process, status))
             }
             Arrival::Ended { reason } => {
-                (self.agents.get_mut(&id)).and_then(|agent| agent.ended(id, &reason))
+                let failed = (self.agents.get_mut(&id)).and_then(|agent| agent.ended(&reason));
+                match (failed, scope) {
+                    (Some(reason), Some(scope)) => {
+                        self.lose_agent(scope, id, reason)?;
+                        None
+                    }
+                    (Some(reason), None) => Some(Event::AgentFailed { agent: id, reason }),
+                    (None, _) => None,
+                }
             }
             Arrival::ModelRequest(incoming) => {
                 self.model_request(scope, core, (Caller::Agent(id), at), incoming)?;
@@ -634,11 +635,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
     // Takes what the threads sent before they ended, so that each op that still arrived is
     // refused by the core and recorded.
     fn drain(&mut self, core: &mut Core<'_>) -> Result<(), String> {
-        // Its teardown has dropped the agent's session, unless the run was abandoned first, and
-        // this drops it then, its sandbox left to the sweep: either way, its reader has handed
-        // over all it will.
-        self.agents.clear();
-        while let Some(input) = self.held.take().or_else(|| self.inbox.take()) {
+        while let Some(input) = self.held.pop_front().or_else(|| self.inbox.take()) {
             let Some((at, event)) = self.arrived(None, core, input)? else {
                 continue;
             };
@@ -907,7 +904,25 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         let _ = orders.send(message);
     }
 
+    fn take_agents(&mut self) -> BTreeMap<AgentId, Agent<H::Clock>> {
+        let mut agents = mem::take(&mut self.agents);
+        // An agent may have started before the loop took its session from the inbox.
+        self.held.extend(iter::from_fn(|| self.inbox.take()));
+        for input in mem::take(&mut self.held) {
+            match input {
+                Input::Prepared(id, Ok(agent)) => {
+                    agents.insert(id, *agent);
+                }
+                other => self.held.push_back(other),
+            }
+        }
+        agents
+    }
+
     fn stop_children(&mut self) {
+        // Their sandboxes, left to the sweep, end with their sessions, so none runs on while
+        // another's delete takes long. And each session's reader has then handed over all it will.
+        drop(self.take_agents());
         let at = self.clock.now();
         for resident in self.residents.values_mut() {
             resident.close(at);
@@ -920,19 +935,30 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         }
     }
 
-    fn sweep(&self) -> Result<(), String> {
-        self.sandboxes.sweep()
+    fn sweep(&mut self) -> Result<(), String> {
+        let sandboxes = self.sandboxes;
+        thread::scope(|scope| {
+            let sweep = scope.spawn(|| sandboxes.sweep());
+            let mut settled = Ok(());
+            while !sweep.is_finished() {
+                settled = failed_also(settled, self.settle());
+                thread::sleep(Duration::from_millis(1));
+            }
+            let swept = sweep.join();
+            let swept = swept.unwrap_or_else(|panic| panic::resume_unwind(panic));
+            failed_also(failed_also(swept, settled), self.settle())
+        })
     }
 
     fn settle(&mut self) -> Result<(), String> {
         let mut failures = Vec::new();
-        while let Some(input) = self.held.take().or_else(|| self.inbox.take()) {
+        while let Some(input) = self.held.pop_front().or_else(|| self.inbox.take()) {
             let logged = match input {
                 Input::Logged(_) if self.log.incomplete() => continue,
                 Input::Logged(entry) => self.log.entry(entry),
                 Input::Child(Report::Undeleted(reason)) => Err(reason),
-                Input::Prepared(id, agent) => self.prepared(None, id, agent),
                 Input::Agent(..)
+                | Input::Prepared(..)
                 | Input::Launched(..)
                 | Input::Shared(..)
                 | Input::Child(

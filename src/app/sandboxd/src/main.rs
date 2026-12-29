@@ -31,6 +31,7 @@ use stdx::{Context, Deadline};
 // tries to claim.
 const UNCLAIMED_SLACK: Duration = PRESENTATION_TIMEOUT.saturating_mul(4);
 
+mod clear;
 mod commands;
 mod ctl;
 mod files;
@@ -56,6 +57,7 @@ mod flags {
     )]
 
     use std::net::SocketAddr;
+    use std::path::PathBuf;
 
     use super::{Address, Companion, RoleUser};
 
@@ -129,6 +131,14 @@ mod flags {
             /// Carries the session of the container's `sandboxd serve` over the standard input and
             /// output.
             cmd stdio {}
+            /// Removes what an image that is being built has at each path. Fails if the role could put
+            /// something else in place of what is to go there.
+            cmd clear {
+                /// The user that the role's commands run as, as `at` takes it.
+                required user: RoleUser
+                /// Where an asset is to go, or Pumpkin's own directory.
+                repeated path: PathBuf
+            }
         }
     }
     // generated start
@@ -144,6 +154,7 @@ mod flags {
         At(At),
         Serve(Serve),
         Stdio(Stdio),
+        Clear(Clear),
     }
 
     #[derive(Debug)]
@@ -171,6 +182,12 @@ mod flags {
 
     #[derive(Debug)]
     pub struct Stdio;
+
+    #[derive(Debug)]
+    pub struct Clear {
+        pub user: RoleUser,
+        pub path: Vec<PathBuf>,
+    }
 
     impl Sandboxd {
         #[allow(dead_code)]
@@ -221,6 +238,7 @@ fn main() -> ExitCode {
         SandboxdCmd::At(flags) => serve_at(flags, given),
         SandboxdCmd::Serve(flags) => serve::serve(&flags),
         SandboxdCmd::Stdio(_) => serve::stdio(),
+        SandboxdCmd::Clear(flags) => clear::clear(&flags),
     };
     match served {
         Ok(()) => ExitCode::SUCCESS,

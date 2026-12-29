@@ -21,11 +21,12 @@ pub fn make(tag: &str) -> Result<()> {
         "src/tools/xtask/src/release/buildifier-LICENSE",
         dist.join("buildifier-LICENSE"),
     )?;
-    // `pumpkin docs` and `pumpkin examples` read the guides, which link `deploy`.
+    // The guides link the others.
     let guides = scratch.path().join("guides.tar");
     let mut git = Command::new("git");
     git.args(["archive", "--output"]).arg(&guides);
     git.args(["HEAD", "README.md", "deploy", "docs"]);
+    git.arg("src/providers/docker");
     git.arg(":(exclude)docs/dev");
     run(&mut git)?;
     run(&mut extract(&guides, &dist))?;
@@ -38,7 +39,7 @@ pub fn make(tag: &str) -> Result<()> {
     tar.args(["--mode=u=rwX,go=rX", "--owner=0", "--group=0"]);
     tar.arg("--directory").arg(&dist);
     tar.args(["bin", "buildifier-LICENSE", "commit"]);
-    run(tar.args(["README.md", "deploy", "docs"]))?;
+    run(tar.args(["README.md", "deploy", "docs", "src"]))?;
 
     let unpacked = scratch.path().join("unpacked");
     fs::create_dir(&unpacked)?;

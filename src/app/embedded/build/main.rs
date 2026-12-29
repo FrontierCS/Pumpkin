@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use files::{FILES, File, Source};
+use files::{FILES, File};
 
 const BUILT: &str = "PUMPKIN_EMBEDDED";
 
@@ -27,8 +27,6 @@ fn main() {
 )]
 fn written() -> Result<(), String> {
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("cargo set no OUT_DIR")?);
-    let manifest = env::var_os("CARGO_MANIFEST_DIR").ok_or("cargo set no CARGO_MANIFEST_DIR")?;
-    let helper = Path::new(&manifest).join("../../providers/modal/helper");
     let profile = env::var_os("PROFILE").ok_or("cargo set no PROFILE")?;
     let Some(built) = env::var_os(BUILT).map(|dir| PathBuf::from(dir).join(profile)) else {
         println!(
@@ -40,10 +38,7 @@ fn written() -> Result<(), String> {
     let mut contents = Vec::new();
     let mut missing = Vec::new();
     for file in &FILES {
-        let path = file.path(&built, &helper);
-        if let Source::ModalHelper = file.source {
-            println!("cargo::rerun-if-changed={}", path.display());
-        }
+        let path = built.join(file.name);
         match fs::read(&path) {
             Ok(bytes) => contents.push((file, bytes)),
             Err(error) if error.kind() == ErrorKind::NotFound => missing.push(file.name),
@@ -52,12 +47,12 @@ fn written() -> Result<(), String> {
     }
     let digest = if missing.is_empty() {
         for (file, bytes) in &contents {
-            let path = file.path(&built, &helper);
+            let path = built.join(file.name);
             println!("cargo::rerun-if-changed={}", path.display());
             replaced(&out.join(file.name), bytes)?;
         }
-        let named: Vec<(&str, u32, &[u8])> = (contents.iter())
-            .map(|(file, bytes)| (file.name, file.mode, bytes.as_slice()))
+        let named: Vec<(&str, &[u8])> = (contents.iter())
+            .map(|(file, bytes)| (file.name, bytes.as_slice()))
             .collect();
         Some(files::digest(&named))
     } else {
@@ -95,7 +90,6 @@ fn code(digest: Option<&str>) -> String {
         arms.join(" ")
     };
     let names = arms(&|file| format!("{:?}", file.name));
-    let modes = arms(&|file| format!("0o{:o}", file.mode));
     let bytes = match digest {
         Some(_) => arms(&|file| {
             format!(
@@ -115,8 +109,7 @@ fn code(digest: Option<&str>) -> String {
          pub enum Embedded {{ {} }}\n\
          impl Embedded {{\n\
          const ALL: [Self; {}] = [{all}];\n\
-         const fn name(self) -> &'static str {{ match self {{ {names} }} }}\n\
-         const fn mode(self) -> u32 {{ match self {{ {modes} }} }}\n\
+         pub const fn name(self) -> &'static str {{ match self {{ {names} }} }}\n\
          const fn bytes(self) -> &'static [u8] {{ match self {{ {bytes} }} }}\n\
          }}\n\
          const DIGEST: Option<&str> = {digest:?};\n",

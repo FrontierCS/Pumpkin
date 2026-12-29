@@ -1,12 +1,9 @@
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use config::ClientPartKind;
 use containerd_provider::Containerd;
-use ec2::Ec2;
-use modal::Modal;
-use provider::{SandboxId, Sweep, Unusable};
+use provider::{Each, Found, Listed, RunTag, SandboxId, Sweep, Tell, Unusable};
+use provider_programs::Program;
 use runtime::{ReadError, Reaped, Record, Writer};
 use rustix::process::{Pid, Signal};
 use schema::ir::Name;
@@ -14,9 +11,9 @@ use schema::words::counted;
 use serde::{Deserialize, Serialize};
 use stdx::Context;
 use voice::{Exit, advise, next, print, say};
-use workspace::Workspace;
 
 pub const STOPPING: &str = "it ends once its sandboxes are deleted";
+pub const WAITS: &str = "see what that waits for";
 
 pub fn signalled(record: &Record) -> Result<bool, String> {
     let id = record.id();
@@ -37,15 +34,16 @@ pub fn signalled(record: &Record) -> Result<bool, String> {
     Ok(true)
 }
 
-pub enum Scope<'a> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
     Local,
-    Controller(BTreeMap<ClientPartKind, &'a Path>),
+    Controller,
 }
 
-impl Scope<'_> {
+impl Scope {
     pub fn ended(self, record: &Record) -> Result<Result<RunReaped, String>, String> {
         record.wait(|| {})?;
-        Ok(reaped(record, &mut Reaching::new(self)))
+        Ok(reaped(record, &mut Reaching::default()))
     }
 
     pub fn sweep(
@@ -53,8 +51,8 @@ impl Scope<'_> {
         runs: &Path,
         mut reported: impl FnMut(Reaping) -> Result<(), String>,
     ) -> Result<(), String> {
-        let controller = matches!(self, Self::Controller(_));
-        let mut reaching = Reaching::new(self);
+        let controller = self == Self::Controller;
+        let mut reaching = Reaching::default();
         for id in Record::names(runs)? {
             let dir = runs.join(&id);
             let mut swept = || -> Result<Option<Reaping>, String> {
@@ -115,6 +113,8 @@ pub struct RunReaped {
     refused: Vec<(Name, String)>,
     sandboxes: Vec<(Name, Vec<String>)>,
     ended: Vec<(Name, String)>,
+    found: Vec<(Name, String, String)>,
+    absent: Vec<(Name, String)>,
     sockets: Option<String>,
     lost: bool,
     failed: Option<String>,
@@ -123,7 +123,8 @@ pub struct RunReaped {
 impl RunReaped {
     fn left(&self) -> bool {
         let sandboxes = self.sandboxes.iter().any(|(_, ids)| !ids.is_empty());
-        sandboxes || !self.ended.is_empty() || self.sockets.is_some() || self.lost
+        let known = !self.ended.is_empty() || !self.found.is_empty() || !self.absent.is_empty();
+        sandboxes || known || self.sockets.is_some() || self.lost
     }
 
     fn reached(&self) -> bool {
@@ -152,6 +153,8 @@ impl RunReaped {
             refused,
             sandboxes,
             ended,
+            found,
+            absent,
             sockets,
             lost,
             failed: _,
@@ -185,6 +188,17 @@ impl RunReaped {
             say(format_args!(
                 "run {id}'s sandbox {sandbox} on provider `{name}` had ended, as it isn't listed \
                  there now: what it left there is now removed"
+            ));
+        }
+        for (name, sandbox, state) in found {
+            say(format_args!(
+                "run {id} left sandbox {sandbox} on provider `{name}`, now removed: {state}"
+            ));
+        }
+        for (name, sandbox) in absent {
+            say(format_args!(
+                "nothing was found of run {id}'s sandbox {sandbox} on provider `{name}`: it was \
+                 removed before, or never made"
             ));
         }
         if let Some(sockets) = sockets {
@@ -281,180 +295,91 @@ fn printed_id(id: &str) -> Result<(), String> {
     print(format!("{id}\n").as_bytes()).context("printing a reaped run's id failed")
 }
 
-struct Reaching<'a> {
+#[derive(Default)]
+struct Reaching {
     reached: BTreeMap<Reachable, Result<Box<dyn Sweep>, Unusable>>,
-    configurations: BTreeMap<PathBuf, Result<config::Execution, String>>,
-    credentials: BTreeMap<ClientPartKind, &'a Path>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Reachable {
     Containerd(containerd_provider::Recorded),
-    Configured(PathBuf, Name, Remote),
+    Program(String),
+    Nothing,
+}
+
+/// A program of which a run left nothing. The run's record names each sandbox there before it
+/// exists, so nobody has to ask the program, which this machine may not have.
+struct NothingLeft;
+
+impl Sweep for NothingLeft {
+    fn delete(&self, _run: &RunTag, _ids: &[SandboxId], _tell: &Tell<'_>, _each: &mut Each<'_>) {}
+
+    fn list(&self, _run: &RunTag) -> Result<Vec<Listed>, String> {
+        Ok(Vec::new())
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "runtime", rename_all = "lowercase")]
 enum Report {
     Containerd(containerd_provider::Recorded),
-    Ec2(ec2::Recorded),
-    Modal(modal::Recorded),
+    Program {},
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Remote {
-    Ec2(ec2::Recorded),
-    Modal(modal::Recorded),
+fn unread(record: &Record, error: &serde_json::Error) -> Unusable {
+    Unusable::Refused(match runtime::writer(record.dir()) {
+        Ok(Writer::Other(build)) => format!(
+            "pumpkin {build} made the run, and this build doesn't read its provider.json \
+             ({error}): reap it with that build"
+        ),
+        Ok(Writer::Older) => format!(
+            "an older pumpkin made the run, and this build doesn't read its provider.json \
+             ({error}): reap it with the build that ran it"
+        ),
+        Ok(Writer::This) | Err(_) => format!(
+            "provider.json doesn't identify the run's provider ({error}): put it back as the run \
+             wrote it, or reap it with the build that ran it"
+        ),
+    })
 }
 
-impl Remote {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Ec2(_) => "ec2",
-            Self::Modal(_) => "modal",
-        }
-    }
-
-    fn connect(
-        self,
-        path: &Path,
-        name: &Name,
-        provider: &config::RemoteKind,
-        credentials: &BTreeMap<ClientPartKind, &Path>,
-    ) -> Result<Box<dyn Sweep>, Unusable> {
-        let recorded = self.kind();
-        match (self, provider) {
-            (Self::Ec2(report), config::RemoteKind::Ec2 { settings, .. }) => {
-                let reached = Ec2::reach(settings, &report)?;
-                Ok(Box::new(reached))
-            }
-            (Self::Modal(report), config::RemoteKind::Modal { settings, .. }) => {
-                let workspace = Workspace::find().map_err(Unusable::Refused)?;
-                let config = credentials.get(&ClientPartKind::Modal).copied();
-                let reached = Modal::reach(settings, config, &workspace, &report)?;
-                Ok(Box::new(reached))
-            }
-            (Self::Modal(_), config::RemoteKind::Ec2 { .. }) => {
-                Err(other_kind(path, name, "ec2", recorded))
-            }
-            (Self::Ec2(_), config::RemoteKind::Modal { .. }) => {
-                Err(other_kind(path, name, "modal", recorded))
-            }
-        }
-    }
-}
-
-fn other_kind(path: &Path, name: &Name, configured: &str, recorded: &str) -> Unusable {
-    Unusable::Refused(format!(
-        "the configuration that ran it, {}, names provider `{name}` of kind `{configured}`, but \
-         the run recorded one of kind `{recorded}`: put its `[providers.{name}]` table back there, \
-         as it was when the run ran",
-        path.display()
-    ))
-}
-
-impl<'a> Reaching<'a> {
-    fn new(scope: Scope<'a>) -> Self {
-        Self {
-            reached: BTreeMap::new(),
-            configurations: BTreeMap::new(),
-            credentials: match scope {
-                Scope::Local => BTreeMap::new(),
-                Scope::Controller(credentials) => credentials,
-            },
-        }
-    }
-
+impl Reaching {
     fn reach_containerd(&mut self, report: containerd_provider::Recorded) -> Reachable {
         let entry = self.reached.entry(Reachable::Containerd(report.clone()));
         entry.or_insert_with(|| Containerd::reach(&report).map(|reached| Box::new(reached) as _));
         Reachable::Containerd(report)
     }
 
+    fn reach_program(&mut self, program: Program, recorded: String) -> Reachable {
+        let reachable = Reachable::Program(recorded);
+        let entry = self.reached.entry(reachable.clone());
+        entry.or_insert_with(|| program.reached().map(|reached| Box::new(reached) as _));
+        reachable
+    }
+
     fn reach(
         &mut self,
         record: &Record,
         name: &Name,
-        report: &serde_json::Value,
+        recorded: &serde_json::Value,
     ) -> Result<Reachable, Unusable> {
-        let report = Report::deserialize(report).map_err(|error| {
-            Unusable::Refused(match runtime::writer(record.dir()) {
-                Ok(Writer::Other(build)) => format!(
-                    "pumpkin {build} made the run, and this build doesn't read its provider.json \
-                     ({error}): reap it with that build"
-                ),
-                Ok(Writer::Older) => format!(
-                    "an older pumpkin made the run, and this build doesn't read its provider.json \
-                     ({error}): reap it with the build that ran it"
-                ),
-                Ok(Writer::This) | Err(_) => format!(
-                    "provider.json doesn't identify the run's provider ({error}): put it back as \
-                     the run wrote it, or reap it with the build that ran it"
-                ),
-            })
-        })?;
-        let remote = match report {
-            Report::Containerd(report) => return Ok(self.reach_containerd(report)),
-            Report::Ec2(report) => Remote::Ec2(report),
-            Report::Modal(report) => Remote::Modal(report),
-        };
-        let path = run_config(record).map_err(Unusable::Refused)?;
-        let reachable = Reachable::Configured(path.clone(), name.clone(), remote.clone());
-        if self.reached.contains_key(&reachable) {
-            return Ok(reachable);
-        }
-        let read = (self.configurations.entry(path.clone())).or_insert_with(|| {
-            let text = fs::read_to_string(&path).map_err(|error| {
-                format!(
-                    "the configuration that ran it, {}, can't be read ({error}): put it back \
-                     there, as it was when the run ran",
-                    path.display()
-                )
-            })?;
-            let parsed = config::parse(&path, &text).map_err(|error| {
-                format!("{error}: put the configuration back there as it was when the run ran")
-            });
-            parsed.map(|config| config.execution)
-        });
-        let execution = read
-            .as_ref()
-            .map_err(|error| Unusable::Refused(error.clone()))?;
-        let missing = || {
-            format!(
-                "the configuration that ran it, {}, names no provider `{name}`: put its \
-                 `[providers.{name}]` table back there, as it was when the run ran",
-                path.display()
-            )
-        };
-        let reached = match execution {
-            config::Execution::Local { provider, .. } if provider == name => {
-                Err(other_kind(&path, name, "containerd", remote.kind()))
+        let unread = |error| unread(record, &error);
+        match Report::deserialize(recorded).map_err(unread)? {
+            Report::Containerd(report) => Ok(self.reach_containerd(report)),
+            Report::Program {} if record.leaves(name).map_err(Unusable::Refused)? => {
+                let program = Program::deserialize(recorded).map_err(unread)?;
+                Ok(self.reach_program(program, recorded.to_string()))
             }
-            config::Execution::Local { .. } => return Err(Unusable::Refused(missing())),
-            config::Execution::Remote { providers, .. } => match providers.get(name) {
-                None => return Err(Unusable::Refused(missing())),
-                Some(provider) => remote.connect(&path, name, provider, &self.credentials),
-            },
-        };
-        self.reached.insert(reachable.clone(), reached);
-        Ok(reachable)
+            Report::Program {} => {
+                let nothing = || Ok(Box::new(NothingLeft) as _);
+                (self.reached.entry(Reachable::Nothing)).or_insert_with(nothing);
+                Ok(Reachable::Nothing)
+            }
+        }
     }
 }
 
-fn run_config(record: &Record) -> Result<PathBuf, String> {
-    let flags = record.args();
-    let given = flags.split_once(|flag| flag == "--config");
-    match given.and_then(|(_, rest)| rest.first()) {
-        Some(config) => Ok(PathBuf::from(config)),
-        None => config::default_path().map_err(|_| {
-            "its record names no `--config`, so it ran on the default configuration, which HOME \
-             places, but HOME is unset or empty: set it as it was when the run ran"
-                .to_owned()
-        }),
-    }
-}
-
-fn reaped(record: &Record, reaching: &mut Reaching<'_>) -> Result<RunReaped, String> {
+fn reaped(record: &Record, reaching: &mut Reaching) -> Result<RunReaped, String> {
     let id = record.id();
     let failed = |error| format!("run {id} can't be reaped: {error}");
     let reports = record.provider_reports().map_err(failed)?;
@@ -483,6 +408,8 @@ fn reaped(record: &Record, reaching: &mut Reaching<'_>) -> Result<RunReaped, Str
         refused,
         sandboxes: Vec::new(),
         ended: Vec::new(),
+        found: Vec::new(),
+        absent: Vec::new(),
         sockets: None,
         lost: false,
         failed: None,
@@ -507,9 +434,14 @@ fn reaped(record: &Record, reaching: &mut Reaching<'_>) -> Result<RunReaped, Str
     run.sandboxes = (sandboxes.into_iter())
         .map(|(name, sandboxes)| (name, ids(sandboxes)))
         .collect();
-    run.ended = (ended.into_iter())
-        .map(|(name, sandbox)| (name, sandbox.as_str().to_owned()))
-        .collect();
+    for (name, sandbox, found) in ended {
+        let sandbox = sandbox.as_str().to_owned();
+        match found {
+            Found::Something(state) => run.found.push((name, sandbox, state)),
+            Found::Unsaid => run.ended.push((name, sandbox)),
+            Found::Nothing => run.absent.push((name, sandbox)),
+        }
+    }
     run.sockets = sockets.map(|sockets| sockets.display().to_string());
     run.lost = lost;
     run.failed = unswept.map(failed);

@@ -1,15 +1,14 @@
 //! The interface every provider implements.
 
 use std::fmt;
-use std::net::IpAddr;
 use std::path::Path;
 
-use schema::ir::{AssetFiles, AssetPath, Image};
-use schema::sandbox::{Attestation, PrivateDial, SocketDial};
+use schema::ir::{Asset, AssetFiles, AssetPath, Image, User};
+use schema::sandbox::SocketDial;
 pub use values::{
-    AssetDigest, AssetRef, CompanionDial, Console, Create, Created, HeldAsset, ImageRef, Listed,
-    ListenDials, Listened, Phase, PublishedAsset, Ready, Role, RunTag, SandboxId, SandboxdRef,
-    Undeleted, UnixTime,
+    AssetDigest, AssetRef, CompanionDial, CompanionImage, Connected, Console, Create, Created,
+    Found, HeldAsset, ImageRef, Listed, ListenDials, Listened, Phase, PublishedAsset, Ready, Role,
+    RunTag, SandboxId, SandboxdRef, UnixTime,
 };
 
 mod assets;
@@ -30,26 +29,22 @@ pub enum Unusable {
     Unreached(String),
 }
 
+pub type Tell<'a> = dyn Fn(&SandboxId, &str) + Sync + 'a;
+
+pub type Each<'a> = dyn FnMut(&SandboxId, Result<Found, String>) + 'a;
+
 /// What a sweep of a run's sandboxes needs of a provider: to list and delete them.
 ///
 /// An instance may implement it alone, reached for a sweep without being fit to run on; its
 /// calls are bounded, and rest only on what the platform holds, as [`Provider`]'s are.
 pub trait Sweep {
-    /// Deletes the sandboxes of `run` that `ids` name, running or not, and returns once each has
-    /// ended and been freed: nothing runs in it, and the platform no longer holds it. An id of
-    /// no sandbox, as of one deleted already, counts as deleted.
-    ///
-    /// An id of another run's sandbox, or of one whose run the provider can't tell, is refused and
-    /// left untouched; a sandbox whose delete fails may still run. Each id is tried on its own:
-    /// [`Undeleted`] holds each of `ids` that failed, with why, and no other id; every other is
-    /// deleted all the same.
-    fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted>;
+    /// One that is deleted has ended, and the platform no longer holds it. An id of no sandbox
+    /// counts as deleted. One of another run's sandbox is refused, unless ids hold their run's
+    /// ([`Connects::id`]).
+    fn delete(&self, run: &RunTag, ids: &[SandboxId], tell: &Tell<'_>, each: &mut Each<'_>);
 
-    /// Lists the sandboxes tagged with `run`, whatever created them, each with whether it has ended
-    /// ([`Listed::ended`]): every one, from when its create returns, or, for one that a create made
-    /// after giving up ([`create`](Creator::create)), from when the platform holds it, until it is
-    /// deleted. It may leave out only one that has ended and that the provider has freed itself, as
-    /// a delete would.
+    /// It may leave out only a sandbox that has ended and been freed, and one whose id the run
+    /// recorded before it existed ([`Connects::id`]).
     fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String>;
 }
 
@@ -83,10 +78,14 @@ pub trait Provider: Sweep + Send + Sync {
         Ok(())
     }
 
-    /// Publishes `image`, a role's, so that this provider's sandboxes can run it.
+    /// The image holds `assets`, which are some only for a provider without
+    /// [`assets`](Self::assets).
     fn publish_image(
         &self,
         image: &Image,
+        user: User,
+        sandboxd: &SandboxdRef,
+        assets: &[Asset],
         interrupted: &dyn Fn() -> bool,
     ) -> Result<ImageRef, PublishError>;
 
@@ -101,7 +100,6 @@ pub trait Provider: Sweep + Send + Sync {
     /// How its sandboxes meet the gateway, with the create that takes what each is given to.
     fn meeting(&self) -> Meeting<'_>;
 
-    /// What publishes the assets that its sandboxes hold, if they hold any.
     fn assets(&self) -> Option<&dyn Assets>;
 
     /// Reads what sandbox `id` of `run` has printed, its [`Console`]. Fails if `id` isn't one of
@@ -114,12 +112,31 @@ pub trait Provider: Sweep + Send + Sync {
 pub enum Meeting<'p> {
     /// On the gateway's host, each dialing a socket of its own.
     Local(&'p dyn Creator<SocketDial>),
-    /// On a private network that the gateway's host is on, each dialing a TCP address the host
-    /// has there, and presenting an attestation that the check its create gives admits.
-    Private(&'p dyn Creator<PrivateDial, (Created, Admits)>),
     /// Across the Internet, each container listening. The gateway dials `main` at an endpoint that
     /// its create gives, and each companion through the sandbox's relay.
     Listen(&'p dyn Listens),
+    Connected(&'p dyn Connects),
+}
+
+pub trait Connects: Sync {
+    /// It holds the run's id, and is known before the sandbox exists.
+    fn id(&self, create: &Create) -> SandboxId;
+
+    /// The time after which nothing more can come of `create`, even if the run's driver has died.
+    fn settled(&self, create: &Create) -> UnixTime;
+
+    fn said(&self, id: &SandboxId) -> String;
+
+    /// Should the run's driver die, the sandbox ends by itself by
+    /// [`create.hard_end`](Create::hard_end). If this fails, something of it may be left, for the
+    /// caller to delete by its id.
+    fn connect(
+        &self,
+        create: &Create,
+        companions: &[CompanionImage],
+        interrupted: &dyn Fn() -> bool,
+        tell: &dyn Fn(&str),
+    ) -> Result<Connected, String>;
 }
 
 /// A provider whose sandboxes listen ([`Meeting::Listen`]): their create, and what publishes the
@@ -157,12 +174,6 @@ pub trait Assets: Sync {
         interrupted: &dyn Fn() -> bool,
     ) -> Result<PublishedAsset, PublishError>;
 }
-
-/// Checks whether an attestation from a peer IP belongs to the created sandbox.
-///
-/// Must be fast and deterministic. Refusal messages are sent to the peer, so omit secrets and
-/// details not already in the attestation.
-pub type Admits = Box<dyn Fn(&Attestation, IpAddr) -> Result<(), String> + Send>;
 
 /// The create of a provider's sandboxes that are given `D` to meet the gateway by, which returns
 /// `C`.

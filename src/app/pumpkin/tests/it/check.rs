@@ -852,8 +852,6 @@ fn examples() {
     let root = scratch.0.join("examples");
     copy_tree(&examples, &root);
     let entries = Collection::Examples.entries(&root).unwrap();
-    let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/xtask/src/live");
-    copy_tree(&live, &scratch.0.join("live"));
     let accepted = |args: &[&str], files: &[&str]| {
         let mut command = scratch.pumpkin(args);
         let output = command.args(files).current_dir(&root).output().unwrap();
@@ -869,8 +867,7 @@ fn examples() {
     });
     accepted(&["check"], &plain);
     accepted(&["check", "--arg", "model=gemini-4-hydrogen"], &model);
-    accepted(&["check"], &["../live/smoke/task.star"]);
-    accepted(&["fmt", "--check"], &[".", "../live"]);
+    accepted(&["fmt", "--check"], &["."]);
 }
 
 #[test]

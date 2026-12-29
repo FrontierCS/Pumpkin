@@ -87,23 +87,9 @@ fn asset_file(base: &str, file: (&str, &[u8], &str)) -> Value {
 fn companions_where_sandboxes_dial() {
     let sim = Sim::new().offering_companions();
     expect![[r#"
-        fits: provider `simulated`'s class `sim` holds companions, and its sandboxes don't listen: expected only a provider whose sandboxes listen to offer companions
+        fits: provider `simulated`'s class `sim` holds companions, and its sandboxes can't meet the gateway with any: expected only a provider whose sandboxes can to offer companions
         prepared: the same; records: []"#]]
     .assert_eq(&unprepared(&sim, companions_workflow()));
-}
-
-// A provider whose class holds assets where it publishes none is refused before any image is
-// built, and no run on it is prepared.
-#[test]
-fn assets_where_none_are_published() {
-    let sim = Sim::new().offering_assets();
-    let mut ir = test_support::unrouted();
-    let b = json!([asset_file("https://example.com", B)]);
-    ir["roles"][1]["assets"] = json!([{ "path": "/opt/b", "files": b }]);
-    expect![[r#"
-        fits: provider `simulated`'s class `sim` holds assets, and the provider publishes none: expected only a provider that publishes assets to offer a class that holds them
-        prepared: the same; records: []"#]]
-    .assert_eq(&unprepared(&sim, ir));
 }
 
 // Each asset at a path where its provider holds none is refused at that path in the IR. A provider

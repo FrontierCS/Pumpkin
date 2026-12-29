@@ -6,7 +6,7 @@ This guide is for anyone changing Pumpkin's Rust code. The [writing guide](writi
 
 Parse input into types that express what the rest of the program can rely on. See [Parse, don't validate](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/).
 
-A provider's settings go under the key of its kind, such as `[providers.<name>.modal]`. serde refuses two kinds or none, so no caller handles the impossible cases. [Provider kinds](../../src/app/config/src/lib.rs)
+A provider's settings go under the key of its kind, such as `[providers.<name>.program]`. serde refuses two kinds or none, so no caller handles the impossible cases. [Provider kinds](../../src/app/config/src/lib.rs)
 
 Prefer exhaustive matches, so the compiler finds the callers a new variant affects.
 
@@ -38,7 +38,7 @@ When a caller expects one change, check every part before applying the first. An
 
 Bound queues, buffers, reads, retries, recursion, and waits that a caller or stalled peer could otherwise grow without limit. Take the bound from the protocol or an established implementation. Name it where it is enforced. A loop meant to run forever returns `!`.
 
-When a caller sets a deadline for an operation, pass it through every step. With a fresh timeout at each step, a slow step could use its full allowance, and the later waits would get theirs. The EC2 launch passes one `Deadline` through its steps, so time spent on one counts against the rest. [EC2 launch sequence](../../src/providers/ec2/src/launch.rs)
+When a caller sets a deadline for an operation, pass it through every step. With a fresh timeout at each step, a slow step could use its full allowance, and the later waits would get theirs. The fetch of an asset passes one `Deadline` through its redirects, so time spent on one counts against the rest. [Asset fetch](../../src/providers/containerd-provider/src/assets.rs)
 
 For a transfer that may take as long as it needs, bound the time spent waiting for progress. A controller upload does this. [Upload writer](../../src/app/controller/src/link.rs)
 
@@ -84,7 +84,7 @@ At OS and kernel boundaries, rely on documented contracts and non-mutating opera
 
 After deleting a variant, branch, or helper, trace surviving callers and callees until nothing remains to collapse: parameters where every caller passes the same value, tuple return elements every caller discards, visibility wider than the item's callers need, and sibling helpers that now repeat the same work.
 
-For a batch operation, decide what the caller needs when only part of the batch succeeds. A provider's `delete` attempts every sandbox, returns a reason for each deletion it could not confirm, and counts an absent sandbox as deleted, so the caller can retry. [Sandbox cleanup interface](../../src/app/provider/src/lib.rs) · [Modal deletion](../../src/providers/modal/src/sandboxes.rs)
+For a batch operation, decide what the caller needs when only part of the batch succeeds. A provider's `delete` attempts every sandbox and says of each how it went. An absent one counts as deleted, so the caller can retry, but isn't passed off as found. [Sandbox cleanup interface](../../src/app/provider/src/lib.rs)
 
 ## Performance
 

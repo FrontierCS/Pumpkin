@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use decision::{Action, Caller, Event, JobId, Outcome, PayloadRef, Request};
 use gateway::RefusedOp;
-use provider::{AssetDigest, Phase, UnixTime};
+use provider::{AssetDigest, Found, Phase, UnixTime};
 use route::{Answer, Bar, Usage};
 use schema::ir::{AbsolutePath, Api, Argv, Container, GpuModel, Name};
 use schema::sandbox::op::{CommandEnd, OpReply, SessionOp};
@@ -58,6 +58,7 @@ pub struct Progress {
     pub shared: BTreeMap<usize, SharedSpan>,
     // The provider listed an allocation the driver couldn't match to a sandbox record.
     unplaced_sandbox: bool,
+    pub waits: Vec<(Duration, String, String)>,
     pub work_started: Option<Duration>,
     /// Calls in start order.
     pub calls: Vec<CallSpan>,
@@ -308,7 +309,13 @@ impl<C: Clock> Log<C> {
     pub fn entry(&mut self, entry: Entry) -> Result<(), String> {
         match entry {
             Entry::Note(note) => self.note(&note),
-            Entry::AgentCollected(id) => self.told(agent_event("agent_collected", id)),
+            Entry::AgentCollected(id, incomplete) => {
+                let mut told = agent_event("agent_collected", id);
+                if let Some(incomplete) = incomplete {
+                    told["incomplete"] = json!(incomplete);
+                }
+                self.told(told)
+            }
             Entry::AgentLaunched(id, at) => {
                 self.observed(at, agent_event("agent_started", id), &[])
             }
@@ -341,6 +348,9 @@ impl<C: Clock> Log<C> {
                     event["phases"] = phases_json(began, &phases);
                 }
                 self.observed(at, event, &[])
+            }
+            Entry::Waits { sandbox, said } => {
+                self.told(json!({ "kind": "sandbox_waits", "sandbox": sandbox, "said": said }))
             }
             Entry::Met { sandbox, at } => self.observed(
                 at,
@@ -394,13 +404,20 @@ impl<C: Clock> Log<C> {
                     sandbox,
                     provider,
                     id,
+                    found,
                 } = deleted;
-                self.told(json!({
+                let mut told = json!({
                     "kind": "sandbox_deleted",
                     "sandbox": sandbox,
                     "provider": provider,
                     "id": id.as_str(),
-                }))
+                });
+                match found {
+                    Found::Something(state) => told["found"] = json!(state),
+                    Found::Nothing => told["found"] = Value::Null,
+                    Found::Unsaid => {}
+                }
+                self.told(told)
             }
         }
     }
@@ -483,9 +500,7 @@ pub struct AssetPublished {
 
 pub enum Entry {
     Note(String),
-    /// The agent's sandbox frozen and what it left collected, as `agent_collected`: the run is
-    /// done with it.
-    AgentCollected(AgentId),
+    AgentCollected(AgentId, Option<String>),
     AgentLaunched(AgentId, Duration),
     SharedStarted {
         target: TargetId,
@@ -503,6 +518,10 @@ pub enum Entry {
         began: Duration,
         phases: Vec<Phase>,
         at: Duration,
+    },
+    Waits {
+        sandbox: Name,
+        said: String,
     },
     /// A sandbox whose every container met the gateway, as `sandbox_met`, observed as the last
     /// of them met.
@@ -522,11 +541,8 @@ pub enum Entry {
     /// name in the run, and each GPU's model as `nvidia-smi` names it. A sandbox whose `sandboxd`
     /// saw none, or couldn't tell, has none.
     Gpus(Name, Vec<GpuModel>),
-    /// A sandbox's delete, which ended it, as `sandbox_deleted`: its name in the run, `agent-<n>`,
-    /// `shared-<n>`, `job-<n>` or `lease-<n>`, or null for one that no start of the run recorded,
-    /// which the run's end found left; and its provider and id. Every sandbox's end is one, on
-    /// every path, a stop short of the core's end included, after which the log keeps the notes and
-    /// deletes of the run's children, but no event of theirs.
+    /// Every sandbox's end is one, on every path, a stop short of the core's end included, after
+    /// which the log keeps the notes and deletes of the run's children, but no event of theirs.
     Deleted(Deleted),
     /// What a job function's body asked of its call's target, job `job`'s, at a time.
     Target(JobId, Targeted, Duration),

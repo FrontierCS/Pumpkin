@@ -44,8 +44,8 @@ impl Host {
     }
 }
 
-/// An OCI registry's `host` or `host:port`, with no scheme or path, such as `ghcr.io` or an ECR
-/// endpoint. Hostnames are lowercase and IPv6 literals are canonicalized.
+/// An OCI registry's `host` or `host:port`, with no scheme or path, such as `ghcr.io`. Hostnames are
+/// lowercase and IPv6 literals are canonicalized.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -60,7 +60,6 @@ impl RegistryAddress {
         &self.authority
     }
 
-    #[cfg(test)]
     fn is_loopback(&self) -> bool {
         self.host.is_loopback()
     }
@@ -94,7 +93,7 @@ impl TryFrom<String> for RegistryAddress {
         let refused = |why: &str| {
             format!(
                 "`{}` is not a registry address ({why}): give a host or `host:port` such as \
-                 `ghcr.io` or `123456789012.dkr.ecr.us-west-1.amazonaws.com`",
+                 `ghcr.io` or `registry.example.com:5000`",
                 authority.escape_debug()
             )
         };
@@ -238,8 +237,7 @@ impl TryFrom<String> for RepositoryName {
     }
 }
 
-/// The suffix of a Docker credential helper, `docker-credential-<name>` on `PATH`, such as
-/// `ecr-login` or `gcr`.
+/// The suffix of a Docker credential helper, `docker-credential-<name>` on `PATH`, such as `pass`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -283,7 +281,7 @@ impl TryFrom<String> for CredentialHelper {
         if !valid {
             return Err(format!(
                 "`{}` is not a credential helper name: give the suffix of \
-                 `docker-credential-<name>`, such as `ecr-login`",
+                 `docker-credential-<name>`, such as `pass`",
                 name.escape_debug()
             ));
         }
@@ -345,7 +343,7 @@ impl TryFrom<String> for Tag {
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct RegistryConfig {
-    /// Where its images are pushed and pulled.
+    /// Where its images are pushed and pulled, over HTTPS, or HTTP to one on this machine.
     pub address: RegistryAddress,
     /// The credential helper that gives its logins.
     pub credential_helper: Option<CredentialHelper>,
@@ -433,7 +431,7 @@ mod tests {
         ] {
             assert_eq!(address(raw).is_loopback(), loopback, "{raw}");
         }
-        for ok in ["ecr-login", "gcr", "pass_helper.v1"] {
+        for ok in ["pass", "a-helper", "pass_helper.v1"] {
             let helper = CredentialHelper::try_from(ok.to_owned()).unwrap();
             assert_eq!(helper.program(), format!("docker-credential-{ok}"));
         }
@@ -446,9 +444,9 @@ mod tests {
             credential_helper: None,
             cache: None,
         };
-        assert!(Registry::loopback_http(config("127.0.0.1:5000")).is_ok());
-        let refused = Registry::loopback_http(config("ghcr.io")).unwrap_err();
-        assert!(refused.contains("loopback"), "{refused}");
+        let plain = |raw: &str| super::is_plain_http(&Registry::new(config(raw)).unwrap());
+        assert!(plain("127.0.0.1:5000"));
+        assert!(!plain("ghcr.io"));
     }
 
     #[test]

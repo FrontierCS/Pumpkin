@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use stdx::env::cache;
 use voice::say;
 
 include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
@@ -30,14 +31,19 @@ pub fn path(file: Embedded) -> Result<PathBuf, String> {
             let Some(digest) = DIGEST else {
                 return Err(UNBUILT.to_owned());
             };
-            empty.insert(extracted(&cache()?, digest)?)
+            empty.insert(extracted(&cache("install")?, digest)?)
         }
     };
     Ok(held.dir.join(file.name()))
 }
 
+pub fn programs() -> impl Iterator<Item = Embedded> {
+    let files = Embedded::ALL.into_iter();
+    files.filter(|file| file.name().starts_with("pumpkin-"))
+}
+
 pub fn prune() -> Result<(), String> {
-    pruned(&cache()?, DIGEST.unwrap_or_default())
+    pruned(&cache("install")?, DIGEST.unwrap_or_default())
 }
 
 fn extracted(parent: &Path, digest: &str) -> Result<Held, String> {
@@ -143,7 +149,7 @@ fn extract(parent: &Path, digest: &str, dir: &Path) -> Result<(), String> {
 }
 
 fn written(made: &Path, digest: &str) -> io::Result<()> {
-    let files = Embedded::ALL.map(|file| (file.name(), file.bytes(), file.mode()));
+    let files = Embedded::ALL.map(|file| (file.name(), file.bytes(), 0o555));
     for (name, bytes, mode) in files.into_iter().chain([(KEY, digest.as_bytes(), 0o444)]) {
         let mut file = OpenOptions::new()
             .write(true)
@@ -217,8 +223,4 @@ fn collected(parent: &Path, digest: &str) -> io::Result<()> {
     fs::remove_file(&path)?;
     drop(lock);
     fs::remove_dir_all(&deleted)
-}
-
-fn cache() -> Result<PathBuf, String> {
-    Ok(workspace::cache_dir()?.join("pumpkin/install"))
 }

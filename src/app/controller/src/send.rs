@@ -5,7 +5,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use controller_protocol::link::store::Missing;
-use controller_protocol::link::{self, JobStart, StartAnswer, StartRequest};
+use controller_protocol::link::{JobStart, StartAnswer, StartRequest};
 use controller_protocol::manifest;
 use provider::RunTag;
 use schema::words::size;
@@ -101,7 +101,6 @@ pub fn send(
         key_bytes.push(read.len());
         body.extend(read);
     }
-    let credential_bytes = link::append_credentials(client.credentials()?, &mut body);
     let start = JobStart {
         id: id.clone(),
         project: tree.project.clone(),
@@ -113,7 +112,6 @@ pub fn send(
             .collect(),
         sent,
         key_bytes,
-        credential_bytes,
     };
     let request = StartRequest::encode(&start, &mut body)?;
     let mut left = None;
@@ -164,9 +162,6 @@ fn counting(name: &Name, bytes: u64) -> impl FnMut(u64) + '_ {
     }
 }
 
-// What is done out of a total, like Modal's count of a mount's uploaded files out of the files it
-// has seen so far:
-// https://github.com/modal-labs/modal-client/blob/e2b9471f55b160328439a347c117f87a21ac7b69/py/modal/mount.py#L599
 fn progress(name: &Name, sent_bytes: u64, size_bytes: u64, elapsed: Duration) -> String {
     let rate = u128::from(sent_bytes) * 1000 / elapsed.as_millis().max(1);
     format!(

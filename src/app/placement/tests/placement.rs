@@ -83,11 +83,11 @@ fn offered() -> Providers {
         ..offers(4, 16)
     };
     let classes = [
-        class("aws", "judge", offers(8, 16), 60),
-        class("aws", "agent", offers(8, 64), 30),
-        class("aws", "judge_memory", offers(8, 64), 60),
+        class("cloud", "judge", offers(8, 16), 60),
+        class("cloud", "agent", offers(8, 64), 30),
+        class("cloud", "judge_memory", offers(8, 64), 60),
         class(
-            "aws",
+            "cloud",
             "judge_60",
             Offers {
                 cpu_features: avx512,
@@ -95,7 +95,7 @@ fn offered() -> Providers {
             },
             60,
         ),
-        class("aws", "ice_lake", ice_lake, 60),
+        class("cloud", "ice_lake", ice_lake, 60),
         class("gpus", "h100", h100(1, 8, 64), 600),
         class("gpus", "h100_4", h100(4, 32, 256), 600),
     ];
@@ -128,7 +128,7 @@ fn smallest_eligible_class() {
 
     let (placed, providers) = place(workflow(), offered()).unwrap();
     let used: Vec<_> = providers.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(used, ["aws"]);
+    assert_eq!(used, ["cloud"]);
     let starts: Vec<_> = placed
         .workflow()
         .roles()
@@ -164,7 +164,7 @@ fn hardware_refusals() {
         cpu.help,
         [
             "add a class with at least 64.001 CPUs and 2.0 GiB",
-            "lower the role's `cpu_millis` to 64000, which `aws/judge_60` offers",
+            "lower the role's `cpu_millis` to 64000, which `cloud/judge_60` offers",
         ]
     );
     let flags = rejected(json!({ "cpu_features": ["amx_tile", "avx512f"] }));
@@ -172,7 +172,7 @@ fn hardware_refusals() {
         flags
             .why
             .iter()
-            .any(|why| why == "`aws/judge_60`: without `amx_tile`")
+            .any(|why| why == "`cloud/judge_60`: without `amx_tile`")
     );
     assert_eq!(
         flags.help,
@@ -181,12 +181,12 @@ fn hardware_refusals() {
     let model = rejected(json!({ "cpu_model": "AMD EPYC 7R13 Processor" }));
     assert_eq!(
         model.help[1],
-        format!("change the role's `cpu_model` to `{XEON}`, which `aws/ice_lake` states")
+        format!("change the role's `cpu_model` to `{XEON}`, which `cloud/ice_lake` states")
     );
     let both = rejected(json!({ "cpu_model": XEON, "cpu_millis": 8000 }));
     assert_eq!(
         both.help[1],
-        "lower the role's `cpu_millis` to 4000, which `aws/ice_lake` offers"
+        "lower the role's `cpu_millis` to 4000, which `cloud/ice_lake` offers"
     );
 }
 
@@ -260,7 +260,7 @@ fn placed_assets() {
         json!([{"path": "/opt/a", "files": [asset_file("config.json", 'a')]}]);
     let mut providers = offered();
     let name = valid::<ir::Name>;
-    let classes = providers.get_mut(&name("aws")).unwrap();
+    let classes = providers.get_mut(&name("cloud")).unwrap();
     classes.get_mut(&name("agent")).unwrap().offers.assets = true;
     classes.get_mut(&name("judge")).unwrap().offers.companions = true;
     let error = refusal(runner, providers);
@@ -272,7 +272,7 @@ fn placed_assets() {
         error
             .why
             .iter()
-            .any(|why| why == "`aws/judge_60`: holds no companions, holds no assets")
+            .any(|why| why == "`cloud/judge_60`: holds no companions, holds no assets")
     );
     assert_eq!(
         error.help,
@@ -292,7 +292,7 @@ fn fixed_capacity() {
         "path": "/opt/model", "files": [asset_file("weights", 'a')]
     }]);
     let workflow = parse(raw);
-    let mut classes = offered().remove(&valid::<ir::Name>("aws")).unwrap();
+    let mut classes = offered().remove(&valid::<ir::Name>("cloud")).unwrap();
     let mut host = classes.remove(&valid::<ir::Name>("agent")).unwrap();
     host.offers.assets = true;
     host.offers.companions = true;
@@ -305,12 +305,7 @@ fn fixed_capacity() {
         })
         .unwrap_err()
     };
-    let policy = placement::Policy {
-        classes: placement::Classes::Fixed("use a larger host"),
-        resources: None,
-        companions: None,
-        asset_path: None,
-    };
+    let policy = placement::Policy::Fixed("use a larger host");
     let errors = check(host.clone(), policy);
     assert_eq!(errors.as_slice().len(), 1, "{errors}");
     let error = &errors.as_slice()[0];
@@ -322,61 +317,11 @@ fn fixed_capacity() {
             "use a configuration with a provider that meets the role's requirements",
         ]
     );
-    let companion_minimum = placement::Policy {
-        companions: Some(placement::CompanionLimit {
-            capacity: |resources| usize::from(resources.cpu_millis.get() >= 9000),
-            explain: |_, _| "a companion requires 9 CPUs".to_owned(),
-        }),
-        ..policy
-    };
-    assert_eq!(
-        check(host.clone(), companion_minimum).as_slice()[0].help,
-        [
-            "use a larger host",
-            "use a configuration with a provider that meets the role's requirements",
-        ]
-    );
     host.offers.assets = false;
     assert_eq!(
         check(host, policy).as_slice()[0].help,
         ["use a configuration with a provider that meets the role's requirements"]
     );
-}
-
-#[test]
-fn reserved_asset_path_rules_out_the_smaller_class() {
-    let raw = holding("/opt/model", json!([asset_file("weights", 'a')]));
-    let workflow = parse(raw);
-    let mut classes = offered().remove(&valid::<ir::Name>("aws")).unwrap();
-    let mut small = classes.remove(&valid::<ir::Name>("judge")).unwrap();
-    let mut big = classes.remove(&valid::<ir::Name>("agent")).unwrap();
-    small.offers.assets = true;
-    big.offers.assets = true;
-    let policy = placement::Policy {
-        classes: placement::Classes::Configurable(|_, _| true),
-        resources: None,
-        companions: None,
-        asset_path: None,
-    };
-    let restricted = placement::Policy {
-        asset_path: Some(|_| Err("this mount is reserved".to_owned())),
-        ..policy
-    };
-    let class = |c| BTreeMap::from([(valid("sandbox"), c)]);
-    let providers = BTreeMap::from([
-        (valid("small"), (class(small), restricted)),
-        (valid("big"), (class(big), policy)),
-    ]);
-    let (placed, _) = placement::place(workflow, providers, |(classes, policy)| placement::Offer {
-        classes,
-        policy: *policy,
-    })
-    .unwrap();
-    let names = placed
-        .workflow()
-        .roles()
-        .map(|(r, _)| placed.placement(r).provider.as_str());
-    assert_eq!(names.collect::<Vec<_>>(), ["big", "big", "small"]);
 }
 
 #[test]
@@ -405,7 +350,7 @@ fn memory_suggestions_are_exact() {
         more.help,
         [
             "add a class with at least 2 CPUs and 131073.0 MiB",
-            "lower the role's `memory_bytes` to 137438953472 (128.0 GiB), which `aws/judge_60` offers",
+            "lower the role's `memory_bytes` to 137438953472 (128.0 GiB), which `cloud/judge_60` offers",
         ]
     );
 }

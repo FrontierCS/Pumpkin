@@ -772,23 +772,23 @@ fn summarizes() {
             $ pumpkin wait --runs runs 20261110-100000-0000000a
             exit status: Some(0)
             pumpkin: run 20261110-100000-0000000a started 30s after it was asked for, and ran 18m20s:
-                   0:00 solver on aws/judge, started at 0:05, exited 0 at 16:40; its work ended at 16:40
+                   0:00 solver on cloud/judge, started at 0:05, exited 0 at 16:40; its work ended at 16:40
                           model: 3 requests, all answered 200; tokens 3000 in (2600 cached, 150 written to the cache), 300 out (40 reasoning), as 2 responses reported them; $0.66 at the models' prices, but for 1 response's unreported tokens; of 3 good answers, by the median, 1.38s to the first token (of 2) and 5.00s to the end
-                   0:40 train job 0 of agent 0 on modal/a100_80 with unknown GPUs, started after 6s, ran 54s: score=49.53
-                   0:50   box lease 0 of job 0 on aws/box, 52s: charged 45s, 5s of it busy, 2 commands, the last `sh -c set -e\nprint 7` exited 0; closed as its call ended
-                   2:00 gpu lease 1 of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, 25s: charged 14s, 2s of it busy, 1 command, the last `nvidia-smi` exited 0; closed by its holder
-                   2:00 cpu lease 2 of agent 0 on aws/judge, 14m45s: charged 14m10s, 30s of it busy, 1 command, the last `sleep 60` timed out; closed as the work phase ended
-                   3:20 train job 1 of agent 0 on modal/a100_80, never started, ended after 1m: failed: the job's sandbox didn't start: Modal refused the helper's `create`: ResourceExhaustedError: Insufficient capacity to create sandbox: fix what Modal reports
-                   5:00 train job 2 of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, started after 10s, ran 20s: failed: the call was stopped (stopped); 1 model request barred by trainer's model budget
+                   0:40 train job 0 of agent 0 on gpus/a100_80 with unknown GPUs, started after 6s, ran 54s: score=49.53
+                   0:50   box lease 0 of job 0 on cloud/box, 52s: charged 45s, 5s of it busy, 2 commands, the last `sh -c set -e\nprint 7` exited 0; closed as its call ended
+                   2:00 gpu lease 1 of agent 0 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, 25s: charged 14s, 2s of it busy, 1 command, the last `nvidia-smi` exited 0; closed by its holder
+                   2:00 cpu lease 2 of agent 0 on cloud/judge, 14m45s: charged 14m10s, 30s of it busy, 1 command, the last `sleep 60` timed out; closed as the work phase ended
+                   3:20 train job 1 of agent 0 on gpus/a100_80, never started, ended after 1m: failed: the job's sandbox didn't start: `pumpkin-cloud` made no sandbox: it has no GPU left: ask for more
+                   5:00 train job 2 of agent 0 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, started after 10s, ran 20s: failed: the call was stopped (stopped); 1 model request barred by trainer's model budget
                           model: 2 requests, answered 1 200, 1 barred; tokens 1000 in, 100 out, as 1 response reported them; $0.45 at the models' prices; of 1 good answer, by the median, 2.00s to the end
-                   6:40 train job 3 of agent 0 on modal/a100_80 with unknown GPUs, started after 5s, ran 10s: a result (timed out)
-                   8:20 gpu lease 3 of agent 0 on modal/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), 1m10s: charged 1m, 1s of it busy, 1 command, the last `true` exited 0; expired
-                  16:46 final call job 4 on modal/a100_80 with NVIDIA A100-SXM4-80GB, started after 4s, ran 1m30s: score=49.36 metrics={"solved":3}
+                   6:40 train job 3 of agent 0 on gpus/a100_80 with unknown GPUs, started after 5s, ran 10s: a result (timed out)
+                   8:20 gpu lease 3 of agent 0 on gpus/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), 1m10s: charged 1m, 1s of it busy, 1 command, the last `true` exited 0; expired
+                  16:46 final call job 4 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, started after 4s, ran 1m30s: score=49.36 metrics={"solved":3}
                           model: 1 request, all answered 200; 1 failed upstream: rate_limit_exceeded; dropped request headers: x-stainless-lang, x-title; tokens 500 in, 50 out; model-b's tokens lack a price
                 model: 6 requests, answered 5 200, 1 barred; 1 failed upstream: rate_limit_exceeded; dropped request headers: x-stainless-lang, x-title; tokens 4500 in (2600 cached, 150 written to the cache), 450 out (40 reasoning), as 4 responses reported them; $1.11 at the models' prices, but for model-b's tokens, which lack a price, and 1 response's unreported tokens; of 4 good answers, by the median, 1.38s to the first token (of 2) and 3.50s to the end
                 budget solver (model-a, model-b): at least $0.66 of $0.50, exhausted
                 budget trainer (model-a): $0.45 of $0.10, exhausted
-                sandboxes: 1 on aws/box, 52s in all, leases charged 45s, 5s of it busy, 1 created, all deleted; 2 on aws/judge, 31m27s in all, leases charged 14m10s, 30s of it busy, $0.19 at $0.3672 an hour, 2 created, all deleted; 7 on modal/a100_80, 6m09s in all, leases charged 1m14s, 3s of it busy, $0.26 at $2.5 an hour, 6 created, all deleted
+                sandboxes: 1 on cloud/box, 52s in all, leases charged 45s, 5s of it busy, 1 created, all deleted; 2 on cloud/judge, 31m27s in all, leases charged 14m10s, 30s of it busy, $0.19 at $0.3672 an hour, 2 created, all deleted; 7 on gpus/a100_80, 6m09s in all, leases charged 1m14s, 3s of it busy, $0.26 at $2.5 an hour, 6 created, all deleted
                 driver: CPU 41.20s, children's CPU 3.10s, peak memory 212.0 MiB; job: CPU 46.00s, peak memory 690.0 MiB, peak tasks 1204
                 cost: $1.56, $1.11 of it for tokens and $0.45 for sandboxes, and more without a price, and for 1 response's unreported tokens
             pumpkin: run 20261110-100000-0000000a finished with a result (score=49.36 metrics={"solved":3}); its record is <scratch>/runs/20261110-100000-0000000a
@@ -796,10 +796,10 @@ fn summarizes() {
             $ pumpkin wait --runs runs 20261110-110000-0000000b
             exit status: Some(3)
             pumpkin: run 20261110-110000-0000000b started 1m30s after it was asked for, and ran 30m06s:
-                   0:00 solver on aws/judge, started at 0:05; its work ended at 30:05
+                   0:00 solver on cloud/judge, started at 0:05; its work ended at 30:05
                           model: 5 requests, answered 4 200, 1 refused; 3 failed upstream: 1 with no code, 2 rate_limit_exceeded; dropped request headers: x-a, x-h00, x-h01, x-h02, x-h03, x-h04, x-h05, x-h06, x-h07, x-h08, x-h09, x-h10, x-h11, x-h12, x-h13, x-h14, x-h15, x-h16, x-h17, x-h18, x-h19, x-h20, x-h21, x-h22, x-h23, x-h24, x-h25, x-h26, x-h27, x-h28, x-h29, x-h30, and more; no response reported its tokens
                 model: 5 requests, answered 4 200, 1 refused; 3 failed upstream: 1 with no code, 2 rate_limit_exceeded; dropped request headers: x-a, x-h00, x-h01, x-h02, x-h03, x-h04, x-h05, x-h06, x-h07, x-h08, x-h09, x-h10, x-h11, x-h12, x-h13, x-h14, x-h15, x-h16, x-h17, x-h18, x-h19, x-h20, x-h21, x-h22, x-h23, x-h24, x-h25, x-h26, x-h27, x-h28, x-h29, x-h30, and more; no response reported its tokens
-                sandboxes: 1 on aws/judge, 30m06s in all, 1 created, all deleted
+                sandboxes: 1 on cloud/judge, 30m06s in all, 1 created, all deleted
                 driver: CPU 0.85s, children's CPU unread, peak memory 12.3 MiB
             pumpkin: run 20261110-110000-0000000b finished without a result: the final call gave none (error: solver submitted nothing); its commands' logs can't be found: <scratch>/runs/20261110-110000-0000000b/log.jsonl names no final call: expected a `start_final_call`; its record is <scratch>/runs/20261110-110000-0000000b
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star
@@ -950,9 +950,9 @@ fn follows_an_agent_that_asks_at_startup() {
         &[],
         &expect![[r#"
             $ pumpkin wait 20261110-100000-0000000a --runs runs
-            pumpkin:    0:01 train job 0 of agent 0 asked on modal/a100_80
-            pumpkin:    0:01 gpu lease 0 of agent 0 asked on modal/a100_80
-            pumpkin:    0:02 solver started on aws/judge"#]],
+            pumpkin:    0:01 train job 0 of agent 0 asked on gpus/a100_80
+            pumpkin:    0:01 gpu lease 0 of agent 0 asked on gpus/a100_80
+            pumpkin:    0:02 solver started on cloud/judge"#]],
     );
 }
 
@@ -981,8 +981,8 @@ fn follows_a_work_target() {
         &[],
         &expect![[r#"
         $ pumpkin wait 20261110-100000-0000000a --runs runs
-        pumpkin:    0:02 solver started on aws/judge
-        pumpkin:    0:02 `work_phase` target trainer started on modal/a100_80
+        pumpkin:    0:02 solver started on cloud/judge
+        pumpkin:    0:02 `work_phase` target trainer started on gpus/a100_80
         pumpkin:    0:05 `work_phase` target trainer ended"#]],
     );
 }
@@ -1011,32 +1011,32 @@ fn follows_milestones() {
         &expect![[r#"
             $ pumpkin wait 20261110-100000-0000000a --runs runs
             pumpkin: run 20261110-100000-0000000a: 1 part of its log can't be read by this pumpkin, the first at line 74, its action 1: missing field `lease`
-            pumpkin:    0:05 solver started on aws/judge
-            pumpkin:    0:40 train job 0 of agent 0 asked on modal/a100_80
+            pumpkin:    0:05 solver started on cloud/judge
+            pumpkin:    0:40 train job 0 of agent 0 asked on gpus/a100_80
             pumpkin:    0:46 train job 0 of agent 0 started with unknown GPUs
-            pumpkin:    0:50 box lease 0 of job 0 asked on aws/box
+            pumpkin:    0:50 box lease 0 of job 0 asked on cloud/box
             pumpkin:    0:55 box lease 0 of job 0 ready
             pumpkin:    1:40 train job 0 of agent 0 ended: score=49.53
             pumpkin:    1:42 box lease 0 of job 0 ended: closed as its call ended
-            pumpkin:    2:00 gpu lease 1 of agent 0 asked on modal/a100_80
-            pumpkin:    2:00 cpu lease 2 of agent 0 asked on aws/judge
+            pumpkin:    2:00 gpu lease 1 of agent 0 asked on gpus/a100_80
+            pumpkin:    2:00 cpu lease 2 of agent 0 asked on cloud/judge
             pumpkin:    2:06 gpu lease 1 of agent 0 ready with NVIDIA A100-SXM4-80GB
             pumpkin:    2:25 gpu lease 1 of agent 0 ended: closed by its holder
             pumpkin:    2:30 cpu lease 2 of agent 0 ready
-            pumpkin:    3:20 train job 1 of agent 0 asked on modal/a100_80
-            pumpkin:    4:20 train job 1 of agent 0 ended: failed: the job's sandbox didn't start: Modal refused the helper's `create`: ResourceExhaustedError: Insufficient capacity to create sandbox: fix what Modal reports
-            pumpkin:    5:00 train job 2 of agent 0 asked on modal/a100_80
+            pumpkin:    3:20 train job 1 of agent 0 asked on gpus/a100_80
+            pumpkin:    4:20 train job 1 of agent 0 ended: failed: the job's sandbox didn't start: `pumpkin-cloud` made no sandbox: it has no GPU left: ask for more
+            pumpkin:    5:00 train job 2 of agent 0 asked on gpus/a100_80
             pumpkin:    5:10 train job 2 of agent 0 started with NVIDIA A100-SXM4-80GB
             pumpkin:    5:30 train job 2 of agent 0 ended: failed: the call was stopped; 1 model request barred by trainer's model budget
-            pumpkin:    6:40 train job 3 of agent 0 asked on modal/a100_80
+            pumpkin:    6:40 train job 3 of agent 0 asked on gpus/a100_80
             pumpkin:    6:45 train job 3 of agent 0 started with unknown GPUs
             pumpkin:    6:55 train job 3 of agent 0 ended: a result
-            pumpkin:    8:20 gpu lease 3 of agent 0 asked on modal/a100_80
+            pumpkin:    8:20 gpu lease 3 of agent 0 asked on gpus/a100_80
             pumpkin:    8:25 gpu lease 3 of agent 0 ready with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB)
             pumpkin:    9:30 gpu lease 3 of agent 0 ended: expired
             pumpkin:   16:40 the work phase ended
             pumpkin:   16:45 cpu lease 2 of agent 0 ended: closed as the work phase ended
-            pumpkin:   16:46 final call job 4 asked on modal/a100_80
+            pumpkin:   16:46 final call job 4 asked on gpus/a100_80
             pumpkin:   16:50 final call job 4 started with NVIDIA A100-SXM4-80GB
             pumpkin:   18:20 final call job 4 ended: score=49.36 metrics={"solved":3}
                 1 part of its log can't be read by this pumpkin, the first at line 74, its action 1: missing field `lease`"#]],
@@ -1226,15 +1226,35 @@ fn reads_a_deep_result_and_a_log_cut_short() {
             $ pumpkin wait --runs runs 20261113-123335-0000000a
             exit status: Some(0)
             pumpkin: run 20261113-123335-0000000a started 0s after it was asked for, and ran 2s:
-                   0:00 solver on aws/judge, started at 0:00, exited 0 at 0:01; its work ended at 0:01
+                   0:00 solver on cloud/judge, started at 0:00, exited 0 at 0:01; its work ended at 0:01
                           model: 0 requests
-                   0:00 train job 0 of agent 0 on modal/a100_80 with unknown GPUs, started after 0s, ran 1s: deep=[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]…
-                   0:01 final call job 1 on modal/a100_80 with unknown GPUs, started after 0s, ran 1s: whole={"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d"…
+                   0:00 train job 0 of agent 0 on gpus/a100_80 with unknown GPUs, started after 0s, ran 1s: deep=[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]…
+                   0:01 final call job 1 on gpus/a100_80 with unknown GPUs, started after 0s, ran 1s: whole={"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d"…
                 model: 0 requests
-                sandboxes: 1 on aws/judge, 2s in all, 1 created, all deleted; 2 on modal/a100_80, 2s in all, 2 created, all deleted
+                sandboxes: 1 on cloud/judge, 2s in all, 1 created, all deleted; 2 on gpus/a100_80, 2s in all, 2 created, all deleted
             pumpkin: run 20261113-123335-0000000a finished with a result (whole={"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d":{"d"…); its record is <scratch>/runs/20261113-123335-0000000a
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star"#]],
     );
+}
+
+#[test]
+fn says_that_a_delete_found_nothing() {
+    let scratch = Scratch::new();
+    let id = "20261113-123336-0000000b";
+    let (log, places) = (whole_log(), lease_places(Prices::Nothing));
+    write_run(
+        &scratch,
+        id,
+        asked(id, 0),
+        &log,
+        Some(returned(6.0)),
+        &places,
+    );
+    let missed = json!({ "state": "deleted", "found": null });
+    let missed = json!({ "provider": "cloud", "id": "box", "delete": missed });
+    scratch.write(&format!("runs/{id}/leases/0/sandbox.json"), &missed);
+    let said = waited(&scratch, id);
+    assert!(said.contains("1 created, 0 deleted, and nothing was found to delete of 1"));
 }
 
 /// The log of call 0 of `train`, from 0:00 to 0:01, whose body's return, its dict included, nests
@@ -1293,12 +1313,12 @@ fn summarizes_an_interrupted_run() {
             $ pumpkin wait --runs runs 20261113-123335-5ea1ea5f
             exit status: Some(1)
             pumpkin: run 20261113-123335-5ea1ea5f started 0s after it was asked for, and ran 1m20s:
-                   0:00 solver on aws/judge, started at 0:05
+                   0:00 solver on cloud/judge, started at 0:05
                           model: 3 requests, all answered 200; tokens 3000 in (2600 cached, 150 written to the cache), 300 out (40 reasoning), as 2 responses reported them; $0.66 at the models' prices, but for 1 response's unreported tokens; of 3 good answers, by the median, 1.38s to the first token (of 2) and 5.00s to the end
-                   0:40 train job 0 of agent 0 on modal/a100_80 with unknown GPUs, started after 6s, ran 26s: deleted as the run stopped
-                   0:50   box lease 0 of job 0 on aws/box, 21s: charged 16s, 5s of it busy, 2 commands, the last `sh -c set -e\nprint 7` exited 0; deleted as the run stopped
+                   0:40 train job 0 of agent 0 on gpus/a100_80 with unknown GPUs, started after 6s, ran 26s: deleted as the run stopped
+                   0:50   box lease 0 of job 0 on cloud/box, 21s: charged 16s, 5s of it busy, 2 commands, the last `sh -c set -e\nprint 7` exited 0; deleted as the run stopped
                 model: 3 requests, all answered 200; tokens 3000 in (2600 cached, 150 written to the cache), 300 out (40 reasoning), as 2 responses reported them; $0.66 at the models' prices, but for 1 response's unreported tokens; of 3 good answers, by the median, 1.38s to the first token (of 2) and 5.00s to the end
-                sandboxes: 1 on aws/box, 21s in all, leases charged 16s, 5s of it busy, 1 created, all deleted; 1 on aws/judge, 1m20s in all, $0.01 at $0.3672 an hour, 1 created, all deleted; 1 on modal/a100_80, 32s in all, $0.02 at $2.5 an hour, 1 created, all deleted
+                sandboxes: 1 on cloud/box, 21s in all, leases charged 16s, 5s of it busy, 1 created, all deleted; 1 on cloud/judge, 1m20s in all, $0.01 at $0.3672 an hour, 1 created, all deleted; 1 on gpus/a100_80, 32s in all, $0.02 at $2.5 an hour, 1 created, all deleted
                 cost: $0.69, $0.66 of it for tokens and $0.03 for sandboxes, and more without a price, and for 1 response's unreported tokens
             pumpkin: run 20261113-123335-5ea1ea5f was interrupted by SIGTERM; its record is <scratch>/runs/20261113-123335-5ea1ea5f
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star"#]],
@@ -1362,20 +1382,20 @@ fn summarizes_a_record_in_the_old_order() {
             $ pumpkin wait --runs runs 20261110-100000-0000000a
             exit status: Some(0)
             pumpkin: run 20261110-100000-0000000a started 30s after it was asked for, and ran 18m20s:
-                   0:00 solver on aws/judge, started at 0:05, exited 0 at 16:40; its work ended at 16:40
+                   0:00 solver on cloud/judge, started at 0:05, exited 0 at 16:40; its work ended at 16:40
                           model: 3 requests, all answered 200; tokens 3000 in (2600 cached, 150 written to the cache), 300 out (40 reasoning), as 2 responses reported them; $0.66 at the models' prices, but for 1 response's unreported tokens; of 3 good answers, by the median, 1.38s to the first token (of 2) and 5.00s to the end
-                   0:40 train job 0 of agent 0 on modal/a100_80 with unknown GPUs, started after 6s, ran 54s: score=49.53
-                   0:50   box lease 0 of job 0 on aws/box, 52s: charged 45s, 5s of it busy, 2 commands, the last `sh -c set -e\nprint 7` exited 0; closed as its call ended
-                   2:00 gpu lease 1 of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, 25s: charged 14s, 2s of it busy, 1 command, the last `nvidia-smi` exited 0; closed by its holder
-                   2:00 cpu lease 2 of agent 0 on aws/judge, 14m45s: charged 14m10s, 30s of it busy, 1 command, the last `sleep 60` timed out; closed as the work phase ended
-                   3:20 train job 1 of agent 0 on modal/a100_80, never started, ended after 1m: failed: the job's sandbox didn't start: Modal refused the helper's `create`: ResourceExhaustedError: Insufficient capacity to create sandbox: fix what Modal reports
-                   5:00 train job 2 of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, started after 10s, ran 20s: failed: the call was stopped (stopped)
-                   6:40 train job 3 of agent 0 on modal/a100_80 with unknown GPUs, started after 5s, ran 10s: a result (timed out)
-                   8:20 gpu lease 3 of agent 0 on modal/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), 1m10s: charged 1m, 1s of it busy, 1 command, the last `true` exited 0; expired
-                  16:46 final call job 4 on modal/a100_80 with NVIDIA A100-SXM4-80GB, started after 4s, ran 1m30s: score=49.36 metrics={"solved":3}
+                   0:40 train job 0 of agent 0 on gpus/a100_80 with unknown GPUs, started after 6s, ran 54s: score=49.53
+                   0:50   box lease 0 of job 0 on cloud/box, 52s: charged 45s, 5s of it busy, 2 commands, the last `sh -c set -e\nprint 7` exited 0; closed as its call ended
+                   2:00 gpu lease 1 of agent 0 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, 25s: charged 14s, 2s of it busy, 1 command, the last `nvidia-smi` exited 0; closed by its holder
+                   2:00 cpu lease 2 of agent 0 on cloud/judge, 14m45s: charged 14m10s, 30s of it busy, 1 command, the last `sleep 60` timed out; closed as the work phase ended
+                   3:20 train job 1 of agent 0 on gpus/a100_80, never started, ended after 1m: failed: the job's sandbox didn't start: `pumpkin-cloud` made no sandbox: it has no GPU left: ask for more
+                   5:00 train job 2 of agent 0 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, started after 10s, ran 20s: failed: the call was stopped (stopped)
+                   6:40 train job 3 of agent 0 on gpus/a100_80 with unknown GPUs, started after 5s, ran 10s: a result (timed out)
+                   8:20 gpu lease 3 of agent 0 on gpus/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), 1m10s: charged 1m, 1s of it busy, 1 command, the last `true` exited 0; expired
+                  16:46 final call job 4 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, started after 4s, ran 1m30s: score=49.36 metrics={"solved":3}
                           model: 1 request, all answered 200; 1 failed upstream: rate_limit_exceeded; dropped request headers: x-stainless-lang, x-title; tokens 500 in, 50 out; model-b's tokens lack a price
                 model: 4 requests, all answered 200; 1 failed upstream: rate_limit_exceeded; dropped request headers: x-stainless-lang, x-title; tokens 3500 in (2600 cached, 150 written to the cache), 350 out (40 reasoning), as 3 responses reported them; $0.66 at the models' prices, but for model-b's tokens, which lack a price, and 1 response's unreported tokens; of 3 good answers, by the median, 1.38s to the first token (of 2) and 5.00s to the end
-                sandboxes: 1 on aws/box, 52s in all, leases charged 45s, 5s of it busy, 1 created, all deleted; 2 on aws/judge, 31m27s in all, leases charged 14m10s, 30s of it busy, $0.19 at $0.3672 an hour, 2 created, all deleted; 7 on modal/a100_80, 5m54s in all, leases charged 1m14s, 3s of it busy, $0.25 at $2.5 an hour, 6 created, all deleted
+                sandboxes: 1 on cloud/box, 52s in all, leases charged 45s, 5s of it busy, 1 created, all deleted; 2 on cloud/judge, 31m27s in all, leases charged 14m10s, 30s of it busy, $0.19 at $0.3672 an hour, 2 created, all deleted; 7 on gpus/a100_80, 5m54s in all, leases charged 1m14s, 3s of it busy, $0.25 at $2.5 an hour, 6 created, all deleted
                 cost: $1.10, $0.66 of it for tokens and $0.44 for sandboxes, and more without a price, and for 1 response's unreported tokens
             pumpkin: run 20261110-100000-0000000a finished with a result (score=49.36 metrics={"solved":3}); its record is <scratch>/runs/20261110-100000-0000000a
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star"#]],

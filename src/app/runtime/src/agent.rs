@@ -82,12 +82,9 @@ impl<C: Clock> Agent<C> {
         Some(Event::AgentExited { agent, status })
     }
 
-    /// The event that its session's end, for `reason`, brings the core, if the core still waits
-    /// on the agent's command: [`Event::AgentFailed`], reported once, as [`Agent::exited`] says.
-    pub fn ended(&mut self, agent: AgentId, reason: &str) -> Option<Event> {
+    pub fn ended(&mut self, reason: &str) -> Option<String> {
         self.process.take()?;
-        let reason = format!("the agent's session ended: {reason}");
-        Some(Event::AgentFailed { agent, reason })
+        Some(format!("the agent's session ended: {reason}"))
     }
 
     pub fn record_start(&mut self) -> bool {
@@ -113,18 +110,24 @@ impl<C: Clock> Agent<C> {
         by: Duration,
         role: &str,
         log: impl Fn(Entry),
-    ) {
+    ) -> Option<String> {
         let session = &mut self.sandbox.sessions.main;
+        let mut incomplete = None;
         if let Err(error) = session.freeze(by) {
             log(Entry::Note(format!(
                 "freezing the agent's sandbox failed: {error}"
             )));
+            incomplete = Some(format!("its sandbox wasn't frozen: {error}"));
         }
         let parts = parts.map(|part| {
             let name = part.path();
             let entries = match files.collect_part(session, &part, by) {
                 Ok(entries) => entries,
-                Err(error) => return format!("{name} is incomplete: {error}"),
+                Err(error) => {
+                    let said = format!("{name} is incomplete: {error}");
+                    incomplete.get_or_insert(said.clone());
+                    return said;
+                }
             };
             let (mut files, mut bytes) = (0, 0);
             for entry in entries {
@@ -140,6 +143,7 @@ impl<C: Clock> Agent<C> {
             "collected from agent `{role}`'s sandbox: {}",
             parts.join("; ")
         )));
+        incomplete
     }
 }
 
@@ -166,7 +170,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         if self.starting.remove(&id) == Some(true)
             && let Some(scope) = scope
         {
-            self.finish_agent(scope, id, [Part::Out, Part::Log])?;
+            self.finish_agent(scope, id)?;
         }
         Ok(())
     }
@@ -180,25 +184,21 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             *starting = true;
             return Ok(());
         }
-        self.finish_agent(scope, id, [Part::Out, Part::Log])
+        self.finish_agent(scope, id)
     }
 
     pub fn stop_agents<'s>(&mut self, scope: &'s Scope<'s, 'r>) -> Result<(), String> {
-        let soon = self.clock.now().saturating_add(STOP_COLLECT);
-        self.teardown_due = self.teardown_due.min(soon);
-        let agents: Vec<AgentId> = self.agents.keys().copied().collect();
-        // The log first, as there may not be time for both.
-        (agents.into_iter())
-            .try_for_each(|agent| self.finish_agent(scope, agent, [Part::Log, Part::Out]))
+        let by = self.clock.now().saturating_add(STOP_COLLECT);
+        let by = by.min(self.teardown_due);
+        for (id, agent) in self.take_agents() {
+            // The log first, as there may not be time for both.
+            self.collect(scope, (id, agent), [Part::Log, Part::Out], by, drop)?;
+        }
+        Ok(())
     }
 
-    fn finish_agent<'s>(
-        &mut self,
-        scope: &'s Scope<'s, 'r>,
-        id: AgentId,
-        parts: [Part; 2],
-    ) -> Result<(), String> {
-        let Some(mut agent) = self.agents.remove(&id) else {
+    fn finish_agent<'s>(&mut self, scope: &'s Scope<'s, 'r>, id: AgentId) -> Result<(), String> {
+        let Some(agent) = self.agents.remove(&id) else {
             let _ = self.inbox.sender().send(Input::Child(Report::Event(
                 self.clock.now(),
                 Event::AgentTornDown { agent: id },
@@ -207,31 +207,71 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 "the agent's sandbox never started: nothing was collected".to_owned(),
             ));
         };
+        let (sandboxes, sender, clock) = (self.sandboxes, self.inbox.sender(), self.clock.clone());
+        let delete = move |sandbox| {
+            let (logged, result) = sandboxes.delete(sandbox);
+            for entry in logged {
+                let _ = sender.send(Input::Logged(entry));
+            }
+            let report = match result {
+                Ok(_) => Report::Event(clock.now(), Event::AgentTornDown { agent: id }),
+                Err(error) => Report::Undeleted(error),
+            };
+            let _ = sender.send(Input::Child(report));
+        };
+        let parts = [Part::Out, Part::Log];
+        self.collect(scope, (id, agent), parts, self.teardown_due, delete)
+    }
+
+    fn collect<'s>(
+        &self,
+        scope: &'s Scope<'s, 'r>,
+        (id, mut agent): (AgentId, Agent<H::Clock>),
+        parts: [Part; 2],
+        by: Duration,
+        then: impl FnOnce(Started<H::Clock>) + Send + 's,
+    ) -> Result<(), String> {
         let files = self.record.sandbox(Which::Agent(id), self.workflow());
-        let by = self.teardown_due;
-        let sandboxes = self.sandboxes;
+        let role = &self.workflow().sandbox(id.role()).name;
         let sender = self.inbox.sender();
-        let clock = self.clock.clone();
-        thread::Builder::new()
-            .spawn_scoped(scope, move || {
-                let log = |entry| {
-                    let _ = sender.send(Input::Logged(entry));
-                };
-                let role = &sandboxes.workflow().sandbox(id.role()).name;
-                agent.freeze_and_collect(&files, parts, by, role.as_str(), log);
-                log(Entry::AgentCollected(id));
-                let (logged, result) = sandboxes.delete(agent.sandbox);
-                for entry in logged {
-                    log(entry);
+        let collect = move || {
+            let log = |entry| {
+                let _ = sender.send(Input::Logged(entry));
+            };
+            let incomplete = agent.freeze_and_collect(&files, parts, by, role.as_str(), log);
+            log(Entry::AgentCollected(id, incomplete));
+            then(agent.sandbox);
+        };
+        let thread = thread::Builder::new().spawn_scoped(scope, collect);
+        thread
+            .map(drop)
+            .context("starting the agent's teardown thread")
+    }
+
+    /// Deletes the sandbox first, so that the failure can say in what state its provider found it.
+    pub fn lose_agent<'s>(
+        &mut self,
+        scope: &'s Scope<'s, 'r>,
+        id: AgentId,
+        reason: String,
+    ) -> Result<(), String> {
+        let (sandboxes, sender, clock) = (self.sandboxes, self.inbox.sender(), self.clock.clone());
+        let lose = move || {
+            let (logged, deleted) = sandboxes.lost(Which::Agent(id));
+            for entry in logged {
+                let _ = sender.send(Input::Logged(entry));
+            }
+            let report = match deleted {
+                Ok(there) => {
+                    let reason = reason + &there;
+                    Report::Event(clock.now(), Event::AgentFailed { agent: id, reason })
                 }
-                let report = match result {
-                    Ok(()) => Report::Event(clock.now(), Event::AgentTornDown { agent: id }),
-                    Err(error) => Report::Undeleted(error),
-                };
-                let _ = sender.send(Input::Child(report));
-            })
-            .context("starting the agent's teardown thread")?;
-        Ok(())
+                Err(error) => Report::Undeleted(error),
+            };
+            let _ = sender.send(Input::Child(report));
+        };
+        let thread = thread::Builder::new().spawn_scoped(scope, lose);
+        thread.map(drop).context("starting a lost agent's thread")
     }
 
     pub fn start_agents<'s>(&mut self, scope: &'s Scope<'s, 'r>) -> Result<(), String> {
@@ -270,7 +310,16 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 .context("starting the agent's setup thread")?;
             gates.insert(id, release);
         }
-        self.release_agents(startup, gates, &mut ready);
+        self.release_agents(startup, gates, &mut ready)
+    }
+
+    fn log_waits(&mut self) -> Result<(), String> {
+        while let Some(input) = self.inbox.take() {
+            match input {
+                Input::Logged(waits @ Entry::Waits { .. }) => self.log.entry(waits)?,
+                other => self.held.push_back(other),
+            }
+        }
         Ok(())
     }
 
@@ -279,19 +328,22 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         startup: Duration,
         mut gates: BTreeMap<AgentId, Sender<Duration>>,
         ready: &mut impl Inbox<(Duration, Ready)>,
-    ) {
+    ) -> Result<(), String> {
         let mut releases = Vec::new();
         let mut failures = Vec::new();
         let mut waiting: BTreeSet<_> = self.residents.keys().copied().collect();
+        // Those that miss it are heard out, as only they know why.
+        let heard = startup.saturating_add(REASON_WITHIN);
         while !gates.is_empty() || !waiting.is_empty() {
             if super::interruption::signal().is_some() {
-                return;
+                return Ok(());
             }
+            self.log_waits()?;
             // Even after the driver wakes past the bound, take notices already queued.
             let now = self.clock.now();
-            let until = startup.min(now.saturating_add(super::LOOK));
+            let until = heard.min(now.saturating_add(super::LOOK));
             let Some((at, notice)) = ready.wait(until) else {
-                if now >= startup {
+                if now >= heard {
                     break;
                 }
                 continue;
@@ -326,7 +378,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             }
         }
         if super::interruption::signal().is_some() {
-            return;
+            return Ok(());
         }
         let at = self.clock.now();
         self.pending.push_back((at, Event::WorkStarted));
@@ -347,8 +399,11 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         for (id, release) in releases {
             let _ = release.send(end.min(at.saturating_add(self.placed.startup(id.role()))));
         }
+        Ok(())
     }
 }
+
+const REASON_WITHIN: Duration = Duration::from_secs(15);
 
 const SETUP_EXPIRED: &str = "the agent's setup missed the startup deadline";
 

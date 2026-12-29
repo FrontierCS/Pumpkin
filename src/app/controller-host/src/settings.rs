@@ -1,10 +1,7 @@
 mod envelope;
 mod pin;
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-use config::{ClientPartKind, ClientParts, Upstreams};
+use config::Upstreams;
 pub use envelope::{Drain, OLDEST, drained};
 use envelope::{Envelope, NAMED, NEWEST};
 pub use pin::ReleasePin;
@@ -33,30 +30,18 @@ pub fn read(text: &str) -> Result<Settings, String> {
     })
 }
 
-pub struct Sent {
-    pub parts: ClientParts,
-    pub credentials: BTreeMap<ClientPartKind, PathBuf>,
-    pub upstreams: Upstreams,
-}
-
-pub fn configuration(settings: Settings, sent: Sent) -> Result<String, String> {
+pub fn configuration(settings: Settings, upstreams: Upstreams) -> Result<String, String> {
     let Settings {
         envelope,
         mut tables,
         ..
     } = settings;
-    let Sent {
-        parts,
-        credentials,
-        upstreams,
-    } = sent;
     if tables.contains_key("upstreams") {
         return Err(format!(
             "{NAMED} hold `[upstreams]`, which each job sets: remove it from them"
         ));
     }
     let upstreams = toml::Value::try_from(upstreams).map_err(|error| written(&error))?;
-    parts.complete(&mut tables, &credentials, NAMED)?;
     tables.insert("upstreams".to_owned(), upstreams);
     remove_unknown(&mut tables, envelope)?;
     toml::to_string(&tables).map_err(|error| written(&error))

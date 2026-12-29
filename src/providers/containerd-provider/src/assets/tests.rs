@@ -2,14 +2,11 @@
 //! stand-in TLS edge ([`test_support::edge`]). The server behind the edge answers plain HTTP/1.1
 //! `GET`, a documented API that the cache speaks as a client, as `docs/dev/testing.md` allows.
 
-use std::cell::Cell;
-use std::fs::{DirBuilder, Permissions};
+use std::fs::{self, DirBuilder, Permissions};
 use std::io::{BufReader, Write as _};
 use std::net::TcpStream;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::{fs, thread};
 
 use expect_test::{Expect, expect};
 use provider::{AssetDigest, Assets as _, PublishError, PublishedAsset, RunTag};
@@ -23,19 +20,9 @@ use super::AssetCache;
 /// Any digest, as the cache only names an entry by it.
 const DIGEST: &str = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
-fn serving(
-    files: Vec<(&'static str, &'static [u8])>,
-    asked: Option<Sender<()>>,
-    gate: Option<Receiver<()>>,
-) -> u16 {
+fn serving(files: Vec<(&'static str, &'static [u8])>) -> u16 {
     edge::front_of(move |stream: TcpStream| {
         let (line, _, _) = http::read_request(&mut BufReader::new(&stream));
-        if let Some(asked) = &asked {
-            asked.send(()).unwrap();
-        }
-        if let Some(gate) = &gate {
-            gate.recv().unwrap();
-        }
         let path = line.split(' ').nth(1).unwrap().trim_start_matches('/');
         let (_, bytes) = files.iter().find(|(served, _)| *served == path).unwrap();
         let mut stream = &stream;
@@ -120,32 +107,6 @@ fn listed(base: &Path, dir: &Path, lines: &mut Vec<String>) {
     }
 }
 
-// The first publish of a digest fetches its files, read-only, into an entry that only the
-// cache's owner reaches. A later publish finds them there.
-#[test]
-fn fetches_each_digest_once() {
-    let dir = TestDir::new();
-    let cache = dir.path().join("assets");
-    let port = serving(vec![(CONFIG.0, CONFIG.1), (SHARD.0, SHARD.1)], None, None);
-    let model = files(port, &[(CONFIG.0, CONFIG.2, 3), (SHARD.0, SHARD.2, 2)]);
-    let outcomes = [published(&cache, &model), published(&cache, &model)];
-    check(
-        &cache,
-        &outcomes,
-        &[],
-        &expect![[r#"
-        fetched: true, at <cache>/<digest>
-        fetched: false, at <cache>/<digest>
-        the cache holds:
-          0700 .
-          0600 .<digest>.lock:
-          0555 <digest>/
-          0444 <digest>/config.json: {}\n
-          0555 <digest>/shards/
-          0444 <digest>/shards/1.bin: 1\n"#]],
-    );
-}
-
 // A file that isn't what its asset pins fails the publish, which keeps none of the asset's files.
 #[test]
 fn refuses_what_isnt_pinned() {
@@ -157,7 +118,7 @@ fn refuses_what_isnt_pinned() {
         ("long", b"bb\n"),
         ("short", b"b"),
     ];
-    let port = serving(served, None, None);
+    let port = serving(served);
     let pinned = |path| files(port, &[(CONFIG.0, CONFIG.2, 3), (path, B.2, 2)]);
     let mut wrong = vec![(CONFIG.0, CONFIG.2, 3), (B.0, B.2, 2)];
     wrong[1].1 = SHARD.2;
@@ -181,52 +142,6 @@ fn refuses_what_isnt_pinned() {
     );
 }
 
-// Two fetches of a digest at once fetch its files once.
-#[test]
-fn fetches_at_once() {
-    let dir = TestDir::new();
-    let cache = dir.path().join("assets");
-    let (asked, first_asked) = mpsc::channel();
-    let (release, gate) = mpsc::channel();
-    let held = serving(vec![(CONFIG.0, CONFIG.1)], Some(asked), Some(gate));
-    let (asked, second_asked) = mpsc::channel();
-    let free = serving(vec![(CONFIG.0, CONFIG.1)], Some(asked), None);
-    let publishing = |port| {
-        let (cache, files) = (cache.clone(), files(port, &[(CONFIG.0, CONFIG.2, 3)]));
-        thread::spawn(move || published(&cache, &files))
-    };
-    let first = publishing(held);
-    first_asked.recv().unwrap();
-    // Cancel a waiter after its first check while the holder is still serving its request.
-    let waited = Cell::new(false);
-    let waiting = files(free, &[(CONFIG.0, CONFIG.2, 3)]);
-    let stopped = publish(&cache, &waiting, &|| waited.replace(true));
-    assert!(matches!(stopped, Err(PublishError::Interrupted)));
-
-    let second = publishing(free);
-    // Whether the second waits for the lock by then or takes it later, it finds the entry.
-    release.send(()).unwrap();
-    let (first, second) = (first.join().unwrap(), second.join().unwrap());
-    let asked = format!(
-        "the second's server was asked {} times",
-        second_asked.try_iter().count()
-    );
-    check(
-        &cache,
-        &[first, second, asked],
-        &[],
-        &expect![[r#"
-        fetched: true, at <cache>/<digest>
-        fetched: false, at <cache>/<digest>
-        the second's server was asked 0 times
-        the cache holds:
-          0700 .
-          0600 .<digest>.lock:
-          0555 <digest>/
-          0444 <digest>/config.json: {}\n"#]],
-    );
-}
-
 // A fetch replaces what a killed fetch of its digest left in its staging directory, though
 // read-only.
 #[test]
@@ -243,7 +158,7 @@ fn replaces_what_a_killed_fetch_left() {
     for read_only in [&shards, &left] {
         fs::set_permissions(read_only, Permissions::from_mode(0o555)).unwrap();
     }
-    let port = serving(vec![(CONFIG.0, CONFIG.1)], None, None);
+    let port = serving(vec![(CONFIG.0, CONFIG.1)]);
     let outcomes = [published(&cache, &files(port, &[(CONFIG.0, CONFIG.2, 3)]))];
     check(
         &cache,

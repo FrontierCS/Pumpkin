@@ -1,5 +1,6 @@
 #!/bin/sh
-# The first boot of docs/examples/aws/controller and the image of deploy/containerd run it as root.
+# The image of deploy/containerd and the first boot of a controller's machine in an example run it
+# as root.
 #
 #   install.sh sources                    configure the pinned Ubuntu archive snapshot and security
 #                                         pocket

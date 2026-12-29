@@ -79,7 +79,7 @@ impl Bodies for NoBodies {
 }
 
 #[test]
-fn keeps_what_its_agent_printed() {
+fn keeps_what_its_agent_printed_and_then_ends_its_sandbox() {
     let dir = TestDir::new();
     let sim = Sim::new().playing(at_work);
     stdx::signal::catch(&[Sent::TERM]).unwrap();
@@ -94,7 +94,7 @@ fn keeps_what_its_agent_printed() {
         };
         let dialer = Dialer::new(test_support::edge::client());
         let sandboxd = Path::new("sandboxd");
-        let ended = run.execute(sandboxd, None, &dialer, &NoBodies, || Ok(()), unused);
+        let ended = run.execute(sandboxd, &dialer, &NoBodies, || Ok(()), unused);
         assert_eq!(ended.unwrap_err(), Stopped::Interrupted(Signal::Term));
         record
     });

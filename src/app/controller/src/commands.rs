@@ -253,20 +253,19 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
     let build = Build::of_this()?;
     let jobs = jobs(&mut reached, &build)?;
     let id = to_cancel(&reached, &jobs, run, any_member)?;
-    let mut body = Vec::new();
     let request = CancelRequest {
         id: id.clone(),
         any_member,
-        credential_bytes: link::append_credentials(client.credentials()?, &mut body),
     };
     let name = &client.controller.name;
     let at = reached.at();
     let ask = Ask::Cancel(request);
     let answer = reached.asked(&build, "cancelling the run", |reached, linked| {
         linked.stream(reached, |link| {
-            link.send(&ask, &body)?;
+            link.send(&ask, &[])?;
             link.read_cancel(|| {
                 say(format_args!("stopping run {id}: {}", reap::STOPPING));
+                voice::advise(reap::WAITS, &next::of_run("wait", &at, id.as_str()));
             })
         })
     })??;
@@ -303,27 +302,21 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
         }
     };
     said_here(&mut reached, &build, &id, None, Printed::Nothing)?;
-    if !reached_all {
-        voice::advise(
-            "remove what it left once its provider can be reached",
-            &next::reap(&at),
-        );
-        return Ok(Exit::Partial);
-    }
-    Ok(Exit::Success)
+    Ok(if reached_all {
+        Exit::Success
+    } else {
+        Exit::Partial
+    })
 }
 
 pub fn reap(client: &config::Client) -> Result<Exit, String> {
     let mut reached = Reached::reach(client);
     let at = reached.at();
     let build = Build::of_this()?;
-    let mut body = Vec::new();
-    let request = Ask::Reap(ReapRequest {
-        credential_bytes: link::append_credentials(client.credentials()?, &mut body),
-    });
+    let request = Ask::Reap(ReapRequest {});
     let reaped = reached.asked(&build, "reaping the runs", |reached, linked| {
         linked.stream(reached, |link| {
-            link.send(&request, &body)?;
+            link.send(&request, &[])?;
             let mut reaped = ReapedRuns::default();
             let read = link.read_reap(|reaping| reaped.said(reaping, &at));
             let read = read.inspect_err(|error| {

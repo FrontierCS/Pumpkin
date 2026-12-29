@@ -91,18 +91,24 @@ impl Progress {
             let Some(place) = &sandbox.place else {
                 continue;
             };
+            // Its create failed, and its delete found nothing.
+            if sandbox.missed && sandbox.start.is_none() && sandbox.started.is_none() {
+                continue;
+            }
             let used = sandboxes.entry(place.clone()).or_insert_with(|| PlaceUse {
                 count: 0,
                 lasted: Duration::ZERO,
                 charged: None,
                 created: 0,
                 deleted: 0,
+                missed: 0,
                 usd_per_hour: self.prices.get(place).copied(),
             });
             used.count += 1;
             used.lasted += sandbox.gone.unwrap_or(now).saturating_sub(sandbox.asked);
             used.created += u64::from(sandbox.deleted.is_some());
-            used.deleted += u64::from(sandbox.deleted == Some(true));
+            used.deleted += u64::from(sandbox.deleted == Some(true) && !sandbox.missed);
+            used.missed += u64::from(sandbox.missed);
         }
         for lease in &self.leases {
             let used = (lease.sandbox.place.as_ref()).and_then(|place| sandboxes.get_mut(place));
@@ -266,6 +272,7 @@ pub struct PlaceUse {
     /// How many have a `sandbox.json`, so were created.
     pub created: u64,
     pub deleted: u64,
+    pub missed: u64,
     /// The class's price an hour, if it has one.
     pub usd_per_hour: Option<f64>,
 }

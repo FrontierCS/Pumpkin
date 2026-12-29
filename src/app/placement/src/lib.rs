@@ -2,37 +2,20 @@
 
 use std::collections::BTreeMap;
 
-use schema::ir::{Gpu, JsonPointer, Name};
+use schema::ir::{JsonPointer, Name};
 use schema::words;
-use schema::workflow::{At, Class, Offers, ParseError, ParseErrors, Resources, Sandbox, Workflow};
+use schema::workflow::{At, Class, Offers, ParseError, ParseErrors, Sandbox, Workflow};
 
 mod misfit;
 mod placed;
 mod policy;
 
 pub use placed::{ByProvider, Placed, Placement, place};
-pub use policy::{Classes, CompanionLimit, Host, Policy};
+pub use policy::{Host, Policy};
 
 pub struct Offer<'a> {
     pub classes: &'a BTreeMap<Name, Class>,
     pub policy: Policy,
-}
-
-impl CompanionLimit {
-    fn exceeded(self, resources: Resources, declared: usize) -> Option<usize> {
-        let held = (self.capacity)(resources);
-        (declared > held).then_some(held)
-    }
-}
-
-impl Policy {
-    fn supports(self, resources: Resources, gpu: Option<&Gpu>, companions: usize) -> bool {
-        self.resources
-            .is_none_or(|check| check(resources, gpu).is_ok())
-            && self
-                .companions
-                .is_none_or(|limit| limit.exceeded(resources, companions).is_none())
-    }
 }
 
 impl Host {
@@ -50,7 +33,7 @@ impl Host {
             .check_roles(|(role, sandbox)| {
                 select(
                     sandbox,
-                    workflow.companions(role),
+                    workflow.companions(role).len(),
                     &candidates,
                     &[(provider, self.policy)],
                 )
@@ -108,8 +91,8 @@ where
     let mut rejected = Vec::new();
     for entry @ (candidate, offer) in candidates {
         let facts = (*offer).into();
-        let unmet = misfit::unmet(&sandbox.needs, facts, candidate.policy);
-        let features = features(sandbox, companions, candidate.policy, facts);
+        let unmet = misfit::unmet(&sandbox.needs, facts);
+        let features = features(sandbox, companions, facts);
         if unmet.is_empty() && features.is_empty() {
             return Ok(entry);
         }
@@ -126,32 +109,21 @@ where
 
 enum Feature {
     NoCompanions,
-    TooManyCompanions { held: usize, limit: CompanionLimit },
     Assets,
-    AssetPath { index: usize, reason: String },
 }
 
 impl Feature {
-    fn reason(self, sandbox: &Sandbox) -> String {
+    fn reason(&self) -> String {
         match self {
             Self::NoCompanions => "holds no companions".to_owned(),
-            Self::TooManyCompanions { held, limit } => {
-                (limit.explain)(sandbox.needs.resources(), held)
-            }
             Self::Assets => "holds no assets".to_owned(),
-            Self::AssetPath { index, reason } => {
-                format!(
-                    "holds no asset at `{}`: {reason}",
-                    sandbox.assets[index].path
-                )
-            }
         }
     }
 
     fn at(&self, sandbox: &Sandbox, companions: usize) -> (JsonPointer, String) {
         let at = sandbox.at();
         match self {
-            Self::NoCompanions | Self::TooManyCompanions { .. } => (
+            Self::NoCompanions => (
                 at.token("runtime").token("runner").token("companions"),
                 words::counted(companions, "companion"),
             ),
@@ -168,42 +140,21 @@ impl Feature {
                 );
                 (at.token("assets"), label)
             }
-            Self::AssetPath { index, .. } => (
-                at.token("assets").token(index).token("path"),
-                sandbox.assets[*index].path.to_string(),
-            ),
         }
     }
 }
 
-fn features(
-    sandbox: &Sandbox,
-    companions: usize,
-    policy: Policy,
-    facts: Facts<'_>,
-) -> Vec<Feature> {
+fn features(sandbox: &Sandbox, companions: usize, facts: Facts<'_>) -> Vec<Feature> {
     let (holds_companions, holds_assets) = match facts {
         Facts::Declared(offers) => (offers.companions, offers.assets),
         Facts::Unmeasured(host) => (host.companions, host.assets),
     };
     let mut missing = Vec::new();
-    if companions > 0 {
-        if !holds_companions {
-            missing.push(Feature::NoCompanions);
-        } else if let Some(limit) = policy.companions
-            && let Some(held) = limit.exceeded(sandbox.needs.resources(), companions)
-        {
-            missing.push(Feature::TooManyCompanions { held, limit });
-        }
+    if companions > 0 && !holds_companions {
+        missing.push(Feature::NoCompanions);
     }
     if !sandbox.assets.is_empty() && !holds_assets {
         missing.push(Feature::Assets);
-    } else if let Some(check) = policy.asset_path {
-        for (index, asset) in sandbox.assets.iter().enumerate() {
-            if let Err(reason) = check(&asset.path) {
-                missing.push(Feature::AssetPath { index, reason });
-            }
-        }
     }
     missing
 }
@@ -218,25 +169,17 @@ fn refusal(
     let fitting: Vec<_> = rejected.iter().filter(|r| r.unmet.is_empty()).collect();
     let mut help = change_features(&fitting);
     help.extend(add_class(sandbox, companions, policies));
-    help.extend(misfit::changes(sandbox, companions, &rejected));
+    help.extend(misfit::changes(sandbox, &rejected));
     if help.is_empty()
         || policies
             .iter()
-            .all(|(_, p)| matches!(p.classes, Classes::Fixed(_)))
+            .all(|(_, policy)| matches!(policy, Policy::Fixed(_)))
     {
         help.push(
             "use a configuration with a provider that meets the role's requirements".to_owned(),
         );
     }
-    // A rejected path gives a more precise location than the whole asset list.
-    let closest = fitting.iter().min_by_key(|r| {
-        (
-            r.features.len(),
-            !r.features
-                .iter()
-                .any(|f| matches!(f, Feature::AssetPath { .. })),
-        )
-    });
+    let closest = fitting.iter().min_by_key(|r| r.features.len());
     let (at, label) = closest.and_then(|r| r.features.first()).map_or_else(
         || (sandbox.at().token("needs"), misfit::stated(needs)),
         |feature| feature.at(sandbox, companions),
@@ -247,10 +190,7 @@ fn refusal(
     }
     for r in rejected {
         let hardware = r.unmet.iter().map(|need| need.offered(needs));
-        let features = r
-            .features
-            .into_iter()
-            .map(|feature| feature.reason(sandbox));
+        let features = r.features.iter().map(Feature::reason);
         let missing: Vec<String> = hardware.chain(features).collect();
         why.push(format!("{}: {}", r.candidate.name(), missing.join(", ")));
     }
@@ -269,26 +209,10 @@ fn refusal(
 fn change_features(fitting: &[&Rejected<'_>]) -> Vec<String> {
     let mut help = Vec::new();
     // Suggest dropping a feature only if that alone would let the role fit.
-    let most = fitting
-        .iter()
-        .filter_map(|r| match r.features.as_slice() {
-            [Feature::NoCompanions] => Some(0),
-            [Feature::TooManyCompanions { held, .. }] => Some(*held),
-            _ => None,
-        })
-        .max();
-    if let Some(most) = most {
-        help.push(if most == 0 {
-            "declare no companions".to_owned()
-        } else {
-            format!("declare at most {}", words::counted(most, "companion"))
-        });
+    if (fitting.iter()).any(|r| matches!(r.features.as_slice(), [Feature::NoCompanions])) {
+        help.push("declare no companions".to_owned());
     }
-    if fitting.iter().any(|r| {
-        r.features
-            .iter()
-            .all(|f| matches!(f, Feature::Assets | Feature::AssetPath { .. }))
-    }) {
+    if (fitting.iter()).any(|r| matches!(r.features.as_slice(), [Feature::Assets])) {
         help.push("declare no assets".to_owned());
     }
     help
@@ -297,16 +221,7 @@ fn change_features(fitting: &[&Rejected<'_>]) -> Vec<String> {
 fn add_class(sandbox: &Sandbox, companions: usize, policies: &[(&Name, Policy)]) -> Option<String> {
     let names: Vec<_> = policies
         .iter()
-        .filter(|(_, p)| {
-            matches!(p.classes, Classes::Configurable(can) if can(sandbox, companions))
-                && p.supports(
-                    sandbox.needs.resources(),
-                    sandbox.needs.gpu.as_ref(),
-                    companions,
-                )
-                && p.asset_path
-                    .is_none_or(|check| sandbox.assets.iter().all(|a| check(&a.path).is_ok()))
-        })
+        .filter(|(_, policy)| matches!(policy, Policy::Configurable))
         .map(|(name, _)| format!("`{name}`"))
         .collect();
     if names.is_empty() {

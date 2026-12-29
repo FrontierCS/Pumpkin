@@ -47,6 +47,8 @@ fn lists() {
         "examples/codex",
         json!({ "state": "failed", "reason": "r" }),
     );
+    let left = json!({ "provider": "cloud", "id": "box", "delete": { "state": "failed" } });
+    scratch.write("runs/20261107-120200-3d0c0002/jobs/0/sandbox.json", &left);
     ended(
         "20261107-120300-4e1d0003",
         "examples/codex",
@@ -84,7 +86,7 @@ fn lists() {
               ended
                 20261107-120500-602f0005  -               lost              -  -
                 20261107-120300-4e1d0003  examples/codex  interrupted       -  -
-                20261107-120200-3d0c0002  examples/codex  failed            -  -
+                20261107-120200-3d0c0002  examples/codex  failed            -  -  a sandbox of it may be left: to remove it: pumpkin reap --runs <scratch>/runs
                 20261107-120100-2c9b0001  examples/hello  finished          -  -
                 20261107-120000-1b8a6389  examples/hello  finished          -  -  score=7 +1
               +n counts the values of a result left out: to see them: pumpkin wait --outcome --runs <scratch>/runs <run>
@@ -439,15 +441,15 @@ fn lists_phases() {
                 20261111-090000-0000000f  example/lease  publishing     <t>                 -
                 20261111-090000-0000000e  example/lease  work           <t> of 30m      <usd>  1 agent working; model request 2 in flight for <t>; it is past its bound, which is a bug: to stop it: pumpkin cancel --runs <scratch>/runs 20261111-090000-0000000e
                   solver       <t> of 30m     2 model requests, the last answered <t> ago; model request 2 in flight for <t>; it is past its bound, which is a bug: to stop it: pumpkin cancel --runs <scratch>/runs 20261111-090000-0000000e
-                20261111-090000-0000000d  example/lease  final call     <t> of 15m04s  <usd>+  job 4 on modal/a100_80 with NVIDIA A100-SXM4-80GB; model request 3 in flight for <t>
+                20261111-090000-0000000d  example/lease  final call     <t> of 15m04s  <usd>+  job 4 on gpus/a100_80 with NVIDIA A100-SXM4-80GB; model request 3 in flight for <t>
                 20261111-090000-0000000c  example/lease  work           <t> of 30m     <usd>+  1 agent working
                   solver       <t> of 30m     3 model requests, the last answered <t> ago
-                  job 0        <t> of 10m06s  train call on modal/a100_80 with unknown GPUs for agent 0
-                  lease 0      <t> of 1m      box of job 0 on aws/box, ready, 5s busy; `sh -c set -e\nprint 7` exited 0
+                  job 0        <t> of 10m06s  train call on gpus/a100_80 with unknown GPUs for agent 0
+                  lease 0      <t> of 1m      box of job 0 on cloud/box, ready, 5s busy; `sh -c set -e\nprint 7` exited 0
                 20261111-090000-0000000b  example/lease  work           <t> of 30m      <usd>  1 agent working; model request 2 in flight for <t>
                   solver       <t> of 30m     2 model requests, the last answered <t> ago; model request 2 in flight for <t>
                 20261111-090000-0000000a  example/lease  starting       <t> of 2m       <usd>  1 agent
-                  starting     <t> of 2m      solver on aws/judge
+                  starting     <t> of 2m      solver on cloud/judge
 
               ended
                 20261110-100000-0000000a  example/lease  finished  18m20s  $1.11+  score=49.36 +1
@@ -492,38 +494,38 @@ fn lists_leases() {
             printed:
               live
                 20261114-090000-00000009  example/lease  ending     <t> of 1h43m  <usd>+  the end of lease 2
-                  lease 2     <t>            cpu of agent 0 on aws/judge, closed as the work phase ended; its sandbox isn't gone yet; `sleep 60` timed out
+                  lease 2     <t>            cpu of agent 0 on cloud/judge, closed as the work phase ended; its sandbox isn't gone yet; `sleep 60` timed out
                 20261114-090000-00000008  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
-                  lease 2     <t> of 30m     cpu of agent 0 on aws/judge, ready, 30s busy; `sleep 60` timed out
-                  lease 3     <t>            gpu of agent 0 on modal/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), expired; its sandbox isn't gone yet; `true` in `scheduler` exited 0
+                  lease 2     <t> of 30m     cpu of agent 0 on cloud/judge, ready, 30s busy; `sleep 60` timed out
+                  lease 3     <t>            gpu of agent 0 on gpus/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), expired; its sandbox isn't gone yet; `true` in `scheduler` exited 0
                 20261114-090000-00000007  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
-                  lease 2     <t> of 30m     cpu of agent 0 on aws/judge, ready, 2s busy; `sleep 60` running
+                  lease 2     <t> of 30m     cpu of agent 0 on cloud/judge, ready, 2s busy; `sleep 60` running
                 20261114-090000-00000006  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
-                  lease 1     <t>            gpu of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, closed by its holder; its sandbox isn't gone yet; `nvidia-smi` exited 0
-                  lease 2     <t> of 2m      cpu of agent 0 on aws/judge, starting
+                  lease 1     <t>            gpu of agent 0 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, closed by its holder; its sandbox isn't gone yet; `nvidia-smi` exited 0
+                  lease 2     <t> of 2m      cpu of agent 0 on cloud/judge, starting
                 20261114-090000-00000005  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
-                  lease 1     <t> of 1m      gpu of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, ready, 2s busy; `nvidia-smi` exited 0
-                  lease 2     <t> of 2m      cpu of agent 0 on aws/judge, starting
+                  lease 1     <t> of 1m      gpu of agent 0 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, ready, 2s busy; `nvidia-smi` exited 0
+                  lease 2     <t> of 2m      cpu of agent 0 on cloud/judge, starting
                 20261114-090000-00000004  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
-                  lease 1     <t> of 30m     gpu of agent 0 on modal/a100_80, starting
-                  lease 2     <t> of 2m      cpu of agent 0 on aws/judge, starting
+                  lease 1     <t> of 30m     gpu of agent 0 on gpus/a100_80, starting
+                  lease 2     <t> of 2m      cpu of agent 0 on cloud/judge, starting
                 20261114-090000-00000003  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
-                  job 0       <t>            train call on modal/a100_80 with unknown GPUs for agent 0, ended: score=49.53; its sandbox isn't gone yet
-                  lease 0     <t>            box of job 0 on aws/box, closed as its call ended; its sandbox isn't gone yet; `sh -c set -e\nprint 7` exited 0
+                  job 0       <t>            train call on gpus/a100_80 with unknown GPUs for agent 0, ended: score=49.53; its sandbox isn't gone yet
+                  lease 0     <t>            box of job 0 on cloud/box, closed as its call ended; its sandbox isn't gone yet; `sh -c set -e\nprint 7` exited 0
                 20261114-090000-00000002  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
-                  job 0       <t> of 10m06s  train call on modal/a100_80 with unknown GPUs for agent 0
-                  lease 0     <t> of 1m      box of job 0 on aws/box, ready, 5s busy; `sh -c set -e\nprint 7` exited 0
+                  job 0       <t> of 10m06s  train call on gpus/a100_80 with unknown GPUs for agent 0
+                  lease 0     <t> of 1m      box of job 0 on cloud/box, ready, 5s busy; `sh -c set -e\nprint 7` exited 0
                 20261114-090000-00000001  example/lease  work       <t> of 30m    <usd>+  1 agent working
                   solver      <t> of 30m     3 model requests, the last answered <t> ago
-                  job 0       <t> of 10m06s  train call on modal/a100_80 with unknown GPUs for agent 0
-                  lease 0     <t> of 1m      box of job 0 on aws/box, ready, 1s busy; put /pumpkin/in/payload to /work/in in `scheduler` moved 1 entry, 1 byte
+                  job 0       <t> of 10m06s  train call on gpus/a100_80 with unknown GPUs for agent 0
+                  lease 0     <t> of 1m      box of job 0 on cloud/box, ready, 1s busy; put /pumpkin/in/payload to /work/in in `scheduler` moved 1 entry, 1 byte
 
               9 runs: 9 live · <usd>+"#]],
     );
@@ -573,17 +575,17 @@ fn lists_a_work_target() {
         false,
         &[],
         &expect![[r#"
-        $ pumpkin ls --runs runs
-        exit status: Some(0)
-        printed:
-          live
-            20261115-090000-00000002  example/lease  ending     <t> of 1h59m  <usd>  the end of trainer's sandbox
-              trainer     <t>         `work_phase` target trainer on modal/a100_80 with unknown GPUs: running
-            20261115-090000-00000001  example/lease  work       <t> of 30m    <usd>  1 agent working
-              solver      <t> of 30m  no model request answered yet
-              trainer     <t>         `work_phase` target trainer on modal/a100_80 with unknown GPUs: running
+            $ pumpkin ls --runs runs
+            exit status: Some(0)
+            printed:
+              live
+                20261115-090000-00000002  example/lease  ending     <t> of 1h59m  <usd>  the end of trainer's sandbox
+                  trainer     <t>         `work_phase` target trainer on gpus/a100_80 with unknown GPUs: running
+                20261115-090000-00000001  example/lease  work       <t> of 30m    <usd>  1 agent working
+                  solver      <t> of 30m  no model request answered yet
+                  trainer     <t>         `work_phase` target trainer on gpus/a100_80 with unknown GPUs: running
 
-          2 runs: 2 live · <usd>"#]],
+              2 runs: 2 live · <usd>"#]],
     );
 }
 
@@ -668,10 +670,10 @@ fn says_unread_lines() {
             $ pumpkin wait --runs runs 20261110-110000-0000000b
             exit status: Some(3)
             pumpkin: run 20261110-110000-0000000b started <t> after it was asked for, and ran <t>:
-                   <t> solver on aws/judge, started at <t>; its work ended at <t>
+                   <t> solver on cloud/judge, started at <t>; its work ended at <t>
                           model: 0 requests
                 model: 0 requests
-                sandboxes: 1 on aws/judge, <t> in all, 1 created, all deleted
+                sandboxes: 1 on cloud/judge, <t> in all, 1 created, all deleted
                 4 parts of its log can't be read by this pumpkin, the first at line 5, its event: missing field `status`
             pumpkin: run 20261110-110000-0000000b finished without a result: the final call gave none (error: solver submitted nothing); its commands' logs can't be found: <scratch>/runs/20261110-110000-0000000b/log.jsonl names no final call: expected a `start_final_call`, among the parts that this pumpkin can read; 4 of its parts can't be read, the first at line 5, its event: missing field `status`; its record is <scratch>/runs/20261110-110000-0000000b
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star
@@ -916,14 +918,14 @@ fn prints_json() {
                 },
                 {
                   "bound_seconds": 606,
-                  "doing": "train call on modal/a100_80 with unknown GPUs for agent 0",
+                  "doing": "train call on gpus/a100_80 with unknown GPUs for agent 0",
                   "name": "job 0",
                   "past_bound": false,
                   "seconds": "<t>"
                 },
                 {
                   "bound_seconds": 60,
-                  "doing": "box of job 0 on aws/box, ready, 5s busy; `sh -c set -e\\nprint 7` exited 0",
+                  "doing": "box of job 0 on cloud/box, ready, 5s busy; `sh -c set -e\\nprint 7` exited 0",
                   "name": "lease 0",
                   "past_bound": false,
                   "seconds": "<t>"

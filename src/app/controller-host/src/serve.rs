@@ -99,11 +99,11 @@ fn requests(
                 },
             },
             Ask::Start(request) => link::answer(output, request, |request| {
-                let (start, secrets) = request.decode(&body)?;
-                crate::job::start(home, start, &secrets, member)
+                let (start, keys) = request.decode(&body)?;
+                crate::job::start(home, start, &keys, member)
             }),
-            Ask::Reap(request) => reaping::reap(output, home, &request, &body),
-            Ask::Cancel(request) => reaping::cancel(output, home, &request, &body, member),
+            Ask::Reap(_) => reaping::reap(output, home),
+            Ask::Cancel(request) => reaping::cancel(output, home, &request, member),
             Ask::Follow {
                 id,
                 log_from_bytes,

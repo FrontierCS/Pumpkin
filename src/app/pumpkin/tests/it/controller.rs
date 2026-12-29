@@ -482,28 +482,31 @@ fn start_with_large_arguments_and_model_catalog() {
     assert!(argv.lines().any(|line| line == word));
 }
 
-fn start_head(body_bytes: usize, credential_bytes: usize) -> serde_json::Value {
-    json!({ "type": "start", "body_bytes": body_bytes, "secret_bytes": credential_bytes })
+fn start_head(body_bytes: usize, key_bytes: usize) -> serde_json::Value {
+    json!({ "type": "start", "body_bytes": body_bytes, "secret_bytes": key_bytes })
 }
 
-fn start_job(id: &str, modal_bytes: usize) -> serde_json::Value {
+fn start_job(id: &str, key_bytes: usize) -> serde_json::Value {
+    let gateway = json!({
+        "url": "https://gateway.example/v1", "key_file": "gateway.key", "models": [],
+    });
     json!({
         "id": id, "project": "tasks", "operator_args": ["/tasks/task.star"],
         "tree": format!("sha256:{EMPTY_TREE}"), "install": format!("sha256:{EMPTY_TREE}"),
         "words": ["--", "task.star"],
-        "sent": { "controller": "alice", "parts": { "modal": { "profile": "alice", "classes": {} } } },
-        "key_bytes": [], "credential_bytes": { "modal": modal_bytes },
+        "sent": { "controller": "alice", "upstreams": { "gateway": gateway } },
+        "key_bytes": [key_bytes],
     })
 }
 
 fn ask_start(scratch: &Scratch, key: &str, path: &str, id: &str, body: &[u8]) -> serde_json::Value {
     let mut request = Vec::new();
-    let credential_bytes = body.len();
-    let mut start = start_job(id, credential_bytes);
+    let key_bytes = body.len();
+    let mut start = start_job(id, key_bytes);
     start["install"] = json!(format!("sha256:{key}"));
     let mut body = body.to_vec();
     serde_json::to_writer(&mut body, &start).unwrap();
-    schema::frame::write(&mut request, &start_head(body.len(), credential_bytes), &[]).unwrap();
+    schema::frame::write(&mut request, &start_head(body.len(), key_bytes), &[]).unwrap();
     for part in body.chunks(schema::frame::MAX_BODY_BYTES) {
         schema::frame::write(&mut request, &(), part).unwrap();
     }
@@ -568,10 +571,10 @@ fn retry_start() {
     ] {
         assert!(!path.exists(), "{}", path.display());
     }
-    let modal = vec![b'm'; schema::frame::MAX_BODY_BYTES + 1];
-    assert_eq!(ask(&modal)["type"], "started");
+    let sent = vec![b'k'; schema::frame::MAX_BODY_BYTES + 1];
+    assert_eq!(ask(&sent)["type"], "started");
     assert_eq!(ask(b"repeated")["type"], "already_started");
-    assert_eq!(fs::read(tmpfs.join("modal.credentials")).unwrap(), modal);
+    assert_eq!(fs::read(tmpfs.join("gateway.key")).unwrap(), sent);
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     assert_eq!(
         argv.lines()
@@ -1385,7 +1388,7 @@ fn cancel_leaves_what_another_builds_run_left_to_that_build() {
     let made = json!({ "record_version": "pumpkin.record/v1", "pumpkin": { "version": "1.2.3" }, "args": [] });
     let record = format!("home/.pumpkin/runs/{id}");
     scratch.write(&format!("{record}/record.json"), &made);
-    let sandbox = json!({ "provider": "aws", "id": "i-1", "delete": { "state": "failed" } });
+    let sandbox = json!({ "provider": "cloud", "id": "i-1", "delete": { "state": "failed" } });
     scratch.write(&format!("{record}/agents/agent/sandbox.json"), &sandbox);
     let cancel = on_client(&scratch, &client, &["cancel", &id]).output();
     let cancel = cancel.unwrap();
@@ -1421,10 +1424,12 @@ fn reap_by_writer() {
         scratch.write(&format!("{made}/{id}/record.json"), &record);
     }
     let unreached = id_ago(0, "0e000004");
-    let gone = scratch.0.join("gone.toml");
-    let recorded = super::ec2_report("us-west-1", "123456789012", "pumpkin");
-    let aws = json!({ "aws": { "report": recorded } });
-    lost(&unreached, json!(["--config", gone]), aws);
+    let gone = super::containerd_report(Path::new("/nonexistent/containerd.sock"), "pumpkin");
+    lost(
+        &unreached,
+        json!([]),
+        json!({ "local": { "report": gone } }),
+    );
     let mut lines = Vec::new();
     for _ in 0..2 {
         let mut reap = on_client(&scratch, &client, &["reap"]);
@@ -1445,24 +1450,24 @@ fn reap_by_writer() {
         ],
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin reap
-            exit status: Some(1)
+            exit status: Some(3)
             pumpkin: run <own> was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            pumpkin: run <unreached>'s sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran
+            pumpkin: run <unreached>'s sandboxes on provider `local`, if it left any, can't be removed, as it can't be reached: connecting to containerd at /nonexistent/containerd.sock failed: No such file or directory (os error 2): check that containerd is running and that this user can access its socket; once it can be, `pumpkin reap --controller alice` removes them, and if it is gone for good, remove the record, <scratch>/home/.pumpkin/runs/<unreached>, to stop reaping it
             pumpkin: run <unreached> was lost, as its driver ended without an outcome.json: it is now recorded as failed
             pumpkin: to reap runs made by an older pumpkin, use that build: <old>
             pumpkin: to reap runs made by pumpkin 1.2.3, use that build: <other>
-            pumpkin: 1 run can't be reaped, as said above: fix what each says, and reap again
-            pumpkin: to reap again: pumpkin reap --controller alice
+            pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
+            pumpkin: to reap again once it can be reached: pumpkin reap --controller alice
             printed:
               <own>
               <unreached>
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin reap
-            exit status: Some(1)
-            pumpkin: run <unreached>'s sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran
+            exit status: Some(3)
+            pumpkin: run <unreached>'s sandboxes on provider `local`, if it left any, can't be removed, as it can't be reached: connecting to containerd at /nonexistent/containerd.sock failed: No such file or directory (os error 2): check that containerd is running and that this user can access its socket; once it can be, `pumpkin reap --controller alice` removes them, and if it is gone for good, remove the record, <scratch>/home/.pumpkin/runs/<unreached>, to stop reaping it
             pumpkin: to reap runs made by an older pumpkin, use that build: <old>
             pumpkin: to reap runs made by pumpkin 1.2.3, use that build: <other>
-            pumpkin: 1 run can't be reaped, as said above: fix what each says, and reap again
-            pumpkin: to reap again: pumpkin reap --controller alice"#]],
+            pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
+            pumpkin: to reap again once it can be reached: pumpkin reap --controller alice"#]],
     );
 }
 
@@ -1619,7 +1624,7 @@ fn follow_repeats_no_milestone() {
     let hello = frame_bytes(&json!({ "type": "serving" }), &[]);
     let first = format!("following run {id}: ending this command does not stop it");
     let _ = calls(&scratch);
-    let started = "   0:01 solver started on aws/judge";
+    let started = "   0:01 solver started on cloud/judge";
     let cut = hello + named_bytes(&id) + said_bytes(&first) + said_bytes(started) + 3;
     let root = scratch.0.display();
     scratch.write(
@@ -1659,7 +1664,7 @@ fn follow_repeats_no_milestone() {
         &[(&id, "<id>")],
         &expect![[r#"
             pumpkin: following run <id>: ending this command does not stop it
-            pumpkin:    0:01 solver started on aws/judge
+            pumpkin:    0:01 solver started on cloud/judge
             pumpkin: controller `alice` didn't answer: ended within the answer: following job <id> again now, attempt 2 of 7
             pumpkin:    0:02 the work phase ended"#]],
     );
@@ -2300,12 +2305,12 @@ fn show_reads_a_run_there_or_from_its_copy() {
     let left = "20261107-140000-3d0c0003";
     ended_job(&scratch, left, "");
     let record = format!("home/.pumpkin/runs/{left}");
-    let sandbox = json!({ "provider": "aws", "id": "i-1", "delete": { "state": "failed" } });
+    let sandbox = json!({ "provider": "cloud", "id": "i-1", "delete": { "state": "failed" } });
     scratch.write(&format!("{record}/agents/agent/sandbox.json"), &sandbox);
     let copying = on_client(&scratch, &client, &["wait", left]).output();
     assert!(copying.unwrap().status.success());
     assert!(show(&[left]).contains("Clean up"));
-    let receipt = json!({ "provider": "aws", "id": "i-1", "reaped": "removed" });
+    let receipt = json!({ "provider": "cloud", "id": "i-1", "reaped": "removed" });
     scratch.write(&format!("{record}/reaps.jsonl"), &receipt);
     assert!(!show(&[left]).contains("Clean up"));
     let copied = format!("repo/.pumpkin/runs/alice/{left}/agents/agent/sandbox.json");
@@ -2442,7 +2447,7 @@ fn cancel_full_id_refused() {
     scratch.write_executable("bin/systemctl", SYSTEMCTL_NOTED.as_bytes());
     let args = ["cancel", &id];
     let by_bob = ran_by(&scratch, on_repo(&scratch, "repo-bob", &bob, &args), &args);
-    let cancel = json!({ "type": "cancel", "id": id, "any_member": false, "credential_bytes": {} });
+    let cancel = json!({ "type": "cancel", "id": id, "any_member": false });
     let mut asked = Vec::new();
     schema::frame::write(&mut asked, &cancel, &[]).unwrap();
     let served = serve_fed_for(&scratch, &["--member", "bob"], &asked);
@@ -2552,8 +2557,7 @@ fn member_unread() {
         on_repo(&scratch, "repo-bob", &bob, &args),
         &args,
     ));
-    let cancel =
-        json!({ "type": "cancel", "id": unread, "any_member": false, "credential_bytes": {} });
+    let cancel = json!({ "type": "cancel", "id": unread, "any_member": false });
     let mut asked = Vec::new();
     schema::frame::write(&mut asked, &cancel, &[]).unwrap();
     lines.push(serve_fed_for(&scratch, &["--member", "bob"], &asked));
@@ -2717,7 +2721,7 @@ fn serve_refusals() {
     let mut bad_lengths = Vec::new();
     schema::frame::write(&mut bad_lengths, &start_head(body.len(), 0), &[]).unwrap();
     schema::frame::write(&mut bad_lengths, &(), &body).unwrap();
-    steps.push("credential lengths that overflow:".to_owned());
+    steps.push("lengths of keys that overflow:".to_owned());
     steps.push(serve_fed(&scratch, &bad_lengths));
     check(
         &scratch,
@@ -2747,10 +2751,10 @@ fn serve_refusals() {
             exit status: 1
               {"type":"serving"}, and a body of 0 bytes
               {"message":"a request's body holds at most 16 MiB: expected a request of this pumpkin","type":"refused"}, and a body of 0 bytes
-            credential lengths that overflow:
+            lengths of keys that overflow:
             exit status: 0
               {"type":"serving"}, and a body of 0 bytes
-              {"message":"the job gives a different length for its keys and credentials","type":"refused"}, and a body of 0 bytes"#]],
+              {"message":"the job gives a different length for its keys","type":"refused"}, and a body of 0 bytes"#]],
     );
 }
 

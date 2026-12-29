@@ -1,3 +1,7 @@
+locals {
+  modal_secret = "${local.prefix}-registry"
+}
+
 output "client_config" {
   description = "The `[controllers.<name>]` table of the `pumpkin.toml` of a member's machine in the VPC, beside its `[upstreams]`. A machine that `ssh_from` lists takes the public address instead."
   value       = <<-EOT
@@ -31,8 +35,18 @@ output "client_policy_arn" {
   value       = aws_iam_policy.client.arn
 }
 
+output "driver" {
+  description = "What a provider on AWS needs to know of the machine that runs the team's drivers, and of the repository that they push the sandboxes' images to."
+  value = {
+    role_name         = aws_iam_role.controller.name
+    role_arn          = aws_iam_role.controller.arn
+    security_group_id = aws_security_group.controller.id
+    repository_arn    = aws_ecr_repository.images["roles"].arn
+  }
+}
+
 output "modal_secret_command" {
-  description = "One-time command each Modal workspace runs to create the ECR pull secret."
+  description = "The command by which each Modal workspace makes the secret that it pulls the roles' images with, once."
   value = length(aws_iam_role.modal_pull) > 0 ? join(" ", [
     "modal secret create",
     local.modal_secret,

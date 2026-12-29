@@ -2,11 +2,9 @@ pub mod copy;
 mod health;
 pub mod store;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::time::SystemTime;
 
-use config::ClientPartKind;
 use controller_link::cancel;
 use controller_link::stream::{self, Head, Unanswered, write_parts};
 use members::Member;
@@ -75,11 +73,6 @@ impl Ask {
         let bytes = match self {
             Self::Copy(copy) => copy.held_bytes,
             Self::Start(start) => start.body_bytes,
-            Self::Cancel(CancelRequest {
-                credential_bytes, ..
-            })
-            | Self::Reap(ReapRequest { credential_bytes }) => (credential_bytes.values())
-                .fold(0, |total: usize, bytes| total.saturating_add(*bytes)),
             Self::Lacks(request) => request.body_bytes,
             _ => 0,
         };
@@ -202,11 +195,6 @@ pub struct StartRequest {
     secret_bytes: usize,
 }
 
-pub struct Secrets<'b> {
-    pub keys: Vec<&'b [u8]>,
-    pub credentials: BTreeMap<ClientPartKind, &'b [u8]>,
-}
-
 #[derive(Serialize, Deserialize)]
 pub struct JobStart {
     pub id: RunTag,
@@ -217,7 +205,6 @@ pub struct JobStart {
     pub words: Vec<String>,
     pub sent: config::Sent,
     pub key_bytes: Vec<usize>,
-    pub credential_bytes: BTreeMap<ClientPartKind, usize>,
 }
 
 impl StartRequest {
@@ -231,70 +218,27 @@ impl StartRequest {
         })
     }
 
-    pub fn decode(self, body: &[u8]) -> Result<(JobStart, Secrets<'_>), String> {
-        let (secrets, job) = body
+    pub fn decode(self, body: &[u8]) -> Result<(JobStart, Vec<&[u8]>), String> {
+        let (keys, job) = body
             .split_at_checked(self.secret_bytes)
-            .ok_or("the job's keys and credentials exceed its request body")?;
+            .ok_or("the job's keys exceed its request body")?;
         let start: JobStart = serde_json::from_slice(job)
             .map_err(|error| format!("reading the job's start: {error}"))?;
-        let lengths = (start.key_bytes.iter()).chain(start.credential_bytes.values());
-        let Some((mut keys, [])) = split(lengths.copied(), secrets) else {
-            return Err("the job gives a different length for its keys and credentials".to_owned());
-        };
-        let brought: BTreeSet<ClientPartKind> = start.sent.parts.kinds().collect();
-        let unbrought = (start.credential_bytes.keys()).find(|kind| !brought.contains(kind));
-        if let Some(kind) = unbrought {
-            return Err(format!(
-                "the job sends credentials of `{}`, a kind of part of a provider's settings that it \
-                 doesn't bring",
-                kind.name()
-            ));
-        }
-        let credentials = by_kind(
-            &start.credential_bytes,
-            keys.split_off(start.key_bytes.len()),
-        );
-        let secrets = Secrets { keys, credentials };
-        Ok((start, secrets))
+        let keys =
+            split(&start.key_bytes, keys).ok_or("the job gives a different length for its keys")?;
+        Ok((start, keys))
     }
 }
 
-pub fn append_credentials(
-    credentials: BTreeMap<ClientPartKind, Vec<u8>>,
-    body: &mut Vec<u8>,
-) -> BTreeMap<ClientPartKind, usize> {
-    let bytes = (credentials.iter())
-        .map(|(kind, read)| (*kind, read.len()))
-        .collect();
-    body.extend(credentials.into_values().flatten());
-    bytes
-}
-
-fn whole_credentials<'b>(
-    credential_bytes: &BTreeMap<ClientPartKind, usize>,
-    body: &'b [u8],
-) -> Result<BTreeMap<ClientPartKind, &'b [u8]>, String> {
-    match split(credential_bytes.values().copied(), body) {
-        Some((credentials, [])) => Ok(by_kind(credential_bytes, credentials)),
-        _ => Err("the request gives a different length for its credentials".to_owned()),
-    }
-}
-
-fn by_kind<'b>(
-    credential_bytes: &BTreeMap<ClientPartKind, usize>,
-    credentials: Vec<&'b [u8]>,
-) -> BTreeMap<ClientPartKind, &'b [u8]> {
-    credential_bytes.keys().copied().zip(credentials).collect()
-}
-
-fn split(lengths: impl IntoIterator<Item = usize>, mut body: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
+/// `body` in parts of `lengths`, if they are all of it.
+fn split<'b>(lengths: &[usize], mut body: &'b [u8]) -> Option<Vec<&'b [u8]>> {
     let mut parts = Vec::new();
-    for bytes in lengths {
+    for &bytes in lengths {
         let (part, rest) = body.split_at_checked(bytes)?;
         parts.push(part);
         body = rest;
     }
-    Some((parts, body))
+    body.is_empty().then_some(parts)
 }
 
 pub enum StartAnswer {
@@ -342,22 +286,10 @@ impl Request for StartRequest {
 pub struct CancelRequest {
     pub id: RunTag,
     pub any_member: bool,
-    pub credential_bytes: BTreeMap<ClientPartKind, usize>,
-}
-
-impl CancelRequest {
-    pub fn credentials<'b>(
-        &self,
-        body: &'b [u8],
-    ) -> Result<BTreeMap<ClientPartKind, &'b [u8]>, String> {
-        whole_credentials(&self.credential_bytes, body)
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct ReapRequest {
-    pub credential_bytes: BTreeMap<ClientPartKind, usize>,
-}
+pub struct ReapRequest {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -367,13 +299,6 @@ pub enum ReapHead {
 }
 
 impl ReapRequest {
-    pub fn credentials<'b>(
-        &self,
-        body: &'b [u8],
-    ) -> Result<BTreeMap<ClientPartKind, &'b [u8]>, String> {
-        whole_credentials(&self.credential_bytes, body)
-    }
-
     pub fn write_run(output: &mut impl Write, reaping: &Reaping) -> io::Result<()> {
         stream::json::write(output, |body_bytes| ReapHead::Run { body_bytes }, reaping)
     }

@@ -1,5 +1,7 @@
 //! Arguments for the contributor commands behind Cargo's xtask alias.
 
+use std::path::PathBuf;
+
 xflags::xflags! {
     cmd xtask {
         /// Format the checkout's Rust and Markdown files.
@@ -40,7 +42,11 @@ xflags::xflags! {
                 /// Run the tests whose names contain this.
                 optional filter: String
             }
-            /// Run src/tools/xtask/src/live/smoke on a controller that deploy/containerd makes.
+            /// Try what a provider's program has to do on the providers of a configuration.
+            cmd provider {
+                required config: PathBuf
+            }
+            /// Run docs/examples/probe on a controller that deploy/containerd makes.
             cmd controller {}
         }
         /// Make the archive, launcher and pin of a release from HEAD, in

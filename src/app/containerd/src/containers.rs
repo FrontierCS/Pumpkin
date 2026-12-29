@@ -414,7 +414,7 @@ pub fn remove_checked(
     namespace: &str,
     id: &str,
     log_if_owned: impl FnOnce(&BTreeMap<String, String>) -> Result<Option<PathBuf>, String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     use crate::proto::{GetContainerRequest, GetContainerResponse};
     let by = Deadline::after(REMOVE_TIMEOUT);
     let op = format!("inspecting container `{id}`");
@@ -436,7 +436,7 @@ pub fn remove_checked(
                     "snapshot `{id}` remains without container metadata identifying its owner"
                 ));
             }
-            return Ok(());
+            return Ok(false);
         }
         Err(why) => return Err(format_status(&op, &why)),
     };
@@ -448,7 +448,8 @@ pub fn remove_checked(
         &entry.snapshot_key,
         log.as_deref(),
         by,
-    )
+    )?;
+    Ok(true)
 }
 
 pub fn list_containers(

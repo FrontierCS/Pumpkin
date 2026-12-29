@@ -288,7 +288,7 @@ pub fn write_served(scratch: &Scratch) -> File {
     outcome["usage"] = json!({
         "ran_ns": "1100000000000", "model_requests": 4,
         "tokens": { "responses": 2, "input": 3000, "output": 300, "cached": 2600 },
-        "sandboxes": [{ "provider": "aws", "class": "judge", "count": 2, "lasted_ns": "1",
+        "sandboxes": [{ "provider": "cloud", "class": "judge", "count": 2, "lasted_ns": "1",
             "usd_per_hour": 0.3672, "usd": 0.11 }],
         "usd": 0.77, "unpriced_models": ["model-b"],
     });
@@ -597,7 +597,7 @@ fn serves_runs() {
               {"id":"20261110-125000-00000010","member":null,"note":"made by pumpkin 9.9.9","phase":null,"ran_seconds":null,"requests":null,"result":null,"spent":null,"state":"unread","steps":[],"task":null,"tokens":null,"unread":null}
               {"error":"runs/20261110-124000-00000011/record.json: Permission denied (os error 13)","id":"20261110-124000-00000011"}
               {"id":"20261110-120000-0000000d","member":null,"note":null,"phase":null,"ran_seconds":null,"requests":null,"result":null,"spent":null,"state":"lost","steps":[],"task":null,"tokens":null,"unread":null}
-              {"id":"<live>","member":null,"note":null,"phase":{"bound_seconds":1800,"doing":"# agent working","name":"work","past_bound":false,"seconds":"<t>"},"ran_seconds":null,"requests":3,"result":null,"spent":{"partial":true,"usd":"<usd>"},"state":"running","steps":[{"bound_seconds":1800,"doing":"# model requests, the last answered #m##s ago","name":"solver","past_bound":false,"seconds":"<t>"},{"bound_seconds":60,"doing":"gpu of agent # on modal/a###_## with NVIDIA A###-SXM#-##GB, ready, #m##s busy; `nvidia-smi` running","name":"lease 1","past_bound":false,"seconds":"<t>"},{"bound_seconds":120,"doing":"cpu of agent # on aws/judge, starting","name":"lease 2","past_bound":false,"seconds":"<t>"}],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null}
+              {"id":"<live>","member":null,"note":null,"phase":{"bound_seconds":1800,"doing":"# agent working","name":"work","past_bound":false,"seconds":"<t>"},"ran_seconds":null,"requests":3,"result":null,"spent":{"partial":true,"usd":"<usd>"},"state":"running","steps":[{"bound_seconds":1800,"doing":"# model requests, the last answered #m##s ago","name":"solver","past_bound":false,"seconds":"<t>"},{"bound_seconds":60,"doing":"gpu of agent # on gpus/a###_## with NVIDIA A###-SXM#-##GB, ready, #m##s busy; `nvidia-smi` running","name":"lease 1","past_bound":false,"seconds":"<t>"},{"bound_seconds":120,"doing":"cpu of agent # on cloud/judge, starting","name":"lease 2","past_bound":false,"seconds":"<t>"}],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null}
               {"id":"20261110-100000-0000000b","member":null,"note":null,"phase":null,"ran_seconds":130,"requests":3,"result":null,"spent":{"partial":true,"usd":0.7290855555555555},"state":"lost","steps":[],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null}
               {"id":"<ended>","member":null,"note":null,"phase":null,"ran_seconds":1100,"requests":4,"result":[{"name":"score","value":49.36},{"name":"metrics","value":{"solved":3}}],"spent":{"partial":true,"usd":0.77},"state":"finished","steps":[],"task":"example/lease","tokens":{"cached":2600,"input":3000,"output":300},"unread":null}
               {"id":"20261110-083000-0000000c","member":null,"note":null,"phase":null,"ran_seconds":60,"requests":2,"result":null,"spent":{"partial":true,"usd":0.45},"state":"finished","steps":[],"task":null,"tokens":{"cached":null,"input":1000,"output":100},"unread":null}
@@ -614,22 +614,22 @@ fn serves_runs() {
             cancel: null
             cost: {"said":"$1.11, $0.66 of it for tokens and $0.45 for sandboxes, and more without a price, and for 1 response's unreported tokens","shown":"$1.11+"}
             driver: {"rows":[["CPU","41.20s"],["children's CPU","3.10s"],["peak memory","212.0 MiB"],["job's CPU","unread"],["job's peak memory","690.0 MiB"],["job's peak tasks","1204"]],"shown":"41.20s"}
-            end: 10332
+            end: 10273
             failure: null
-            failures: [{"at":260.0,"evidence":[],"mark":{"at":260.0,"between":["solver","trainer"],"lane":"job 1","record":5592,"role":"trainer"},"reason":"the job's sandbox didn't start: Modal refused the helper's `create`: ResourceExhaustedError: Insufficient capacity to create sandbox: fix what Modal reports","state":"failed","subject":{"job":1,"kind":"call"}},{"at":1020.0,"evidence":[],"mark":{"at":1020.0,"between":["scorer","model"],"lane":"job 4","record":9561,"role":"scorer"},"reason":null,"state":"failed","subject":{"caller":"job-4","kind":"request","request":3,"upstream":null}}]
+            failures: [{"at":260.0,"evidence":[],"mark":{"at":260.0,"between":["solver","trainer"],"lane":"job 1","record":5592,"role":"trainer"},"reason":"the job's sandbox didn't start: `pumpkin-cloud` made no sandbox: it has no GPU left: ask for more","state":"failed","subject":{"job":1,"kind":"call"}},{"at":1020.0,"evidence":[],"mark":{"at":1020.0,"between":["scorer","model"],"lane":"job 4","record":9502,"role":"scorer"},"reason":null,"state":"failed","subject":{"caller":"job-4","kind":"request","request":3,"upstream":null}}]
             has_result: true
             id: "<ended>"
             lanes:
-              {"answered":[10.0,20.0,31.0],"answers":{"count":3,"failed":0},"caller":"agent-0","failed":[],"kind":"agent","lane":"agent 0","model":{"dropped_headers":[],"failed":[],"first_token":{"count":2,"median":1.375},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":3,"tokens":{"cached":2600,"input":3000,"output":300},"took":{"count":3,"median":5.0}},"role":"solver","said":"solver on aws/judge, started at 0:05, exited 0 at 16:40; its work ended at 16:40","sandbox":{"asked":0.0,"deleted":true,"gone":1002.0,"place":"aws/judge","started":5.0}}
-              {"answered":[],"answers":{"count":0,"failed":0},"caller":"job-0","failed":[],"holder":"agent 0","kind":"target","lane":"job 0","model":{"dropped_headers":[],"failed":[],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":0,"tokens":{"cached":null,"input":0,"output":0},"took":{"count":0,"median":null}},"of":{"function":"train"},"role":"trainer","said":"train job 0 of agent 0 on modal/a100_80 with unknown GPUs, started after 6s, ran 54s: score=49.53","sandbox":{"asked":40.0,"deleted":true,"gone":110.0,"place":"modal/a100_80 with unknown GPUs","started":46.0}}
-              {"grant":"box","holder":"job 0","kind":"runner","lane":"lease 0","role":"box","said":"box lease 0 of job 0 on aws/box, 52s: charged 45s, 5s of it busy, 2 commands, the last `sh -c set -e\\nprint 7` exited 0; closed as its call ended","sandbox":{"asked":50.0,"deleted":true,"gone":102.0,"place":"aws/box","started":55.0},"work":[{"end":null,"from":56.0,"kind":"put","label":"/pumpkin/in/payload → /work/in","to":null},{"end":{"exited":{"code":0}},"from":58.0,"kind":"command","label":"sh -c set -e\nprint 7","to":62.0}]}
-              {"grant":"gpu","holder":"agent 0","kind":"runner","lane":"lease 1","role":"gpu","said":"gpu lease 1 of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, 25s: charged 14s, 2s of it busy, 1 command, the last `nvidia-smi` exited 0; closed by its holder","sandbox":{"asked":120.0,"deleted":true,"gone":145.0,"place":"modal/a100_80 with NVIDIA A100-SXM4-80GB","started":126.0},"work":[{"end":{"exited":{"code":0}},"from":130.0,"kind":"command","label":"nvidia-smi","to":132.0}]}
-              {"grant":"cpu","holder":"agent 0","kind":"runner","lane":"lease 2","role":"cpu","said":"cpu lease 2 of agent 0 on aws/judge, 14m45s: charged 14m10s, 30s of it busy, 1 command, the last `sleep 60` timed out; closed as the work phase ended","sandbox":{"asked":120.0,"deleted":true,"gone":1005.0,"place":"aws/judge","started":150.0},"work":[{"end":"timed_out","from":151.0,"kind":"command","label":"sleep 60","to":181.0}]}
-              {"answered":[],"answers":{"count":0,"failed":0},"caller":"job-1","failed":[],"failure":{"at":260.0,"evidence":[],"mark":{"at":260.0,"between":["solver","trainer"],"lane":"job 1","record":5592,"role":"trainer"},"reason":"the job's sandbox didn't start: Modal refused the helper's `create`: ResourceExhaustedError: Insufficient capacity to create sandbox: fix what Modal reports","state":"failed","subject":{"job":1,"kind":"call"}},"holder":"agent 0","kind":"target","lane":"job 1","model":{"dropped_headers":[],"failed":[],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":0,"tokens":{"cached":null,"input":0,"output":0},"took":{"count":0,"median":null}},"of":{"function":"train"},"role":"trainer","said":"train job 1 of agent 0 on modal/a100_80, never started, ended after 1m: failed: the job's sandbox didn't start: Modal refused the helper's `create`: ResourceExhaustedError: Insufficient capacity to create sandbox: fix what Modal reports","sandbox":{"asked":200.0,"deleted":null,"gone":260.0,"place":"modal/a100_80","started":null}}
-              {"answered":[],"answers":{"count":0,"failed":0},"caller":"job-2","failed":[],"holder":"agent 0","kind":"target","lane":"job 2","model":{"dropped_headers":[],"failed":[],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":0,"tokens":{"cached":null,"input":0,"output":0},"took":{"count":0,"median":null}},"of":{"function":"train"},"role":"trainer","said":"train job 2 of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, started after 10s, ran 20s: failed: the call was stopped (stopped)","sandbox":{"asked":300.0,"deleted":true,"gone":335.0,"place":"modal/a100_80 with NVIDIA A100-SXM4-80GB","started":310.0}}
-              {"answered":[],"answers":{"count":0,"failed":0},"caller":"job-3","failed":[],"holder":"agent 0","kind":"target","lane":"job 3","model":{"dropped_headers":[],"failed":[],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":0,"tokens":{"cached":null,"input":0,"output":0},"took":{"count":0,"median":null}},"of":{"function":"train"},"role":"trainer","said":"train job 3 of agent 0 on modal/a100_80 with unknown GPUs, started after 5s, ran 10s: a result (timed out)","sandbox":{"asked":400.0,"deleted":true,"gone":415.0,"place":"modal/a100_80 with unknown GPUs","started":405.0}}
-              {"grant":"gpu","holder":"agent 0","kind":"runner","lane":"lease 3","role":"gpu","said":"gpu lease 3 of agent 0 on modal/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), 1m10s: charged 1m, 1s of it busy, 1 command, the last `true` exited 0; expired","sandbox":{"asked":500.0,"deleted":true,"gone":570.0,"place":"modal/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB)","started":505.0},"work":[{"end":{"exited":{"code":0}},"from":506.0,"kind":"command","label":"true","to":507.0}]}
-              {"answered":[1020.0],"answers":{"count":1,"failed":1},"caller":"job-4","failed":[1020.0],"kind":"target","lane":"job 4","model":{"dropped_headers":["x-stainless-lang","x-title"],"failed":[{"code":"rate_limit_exceeded","count":1}],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":1,"tokens":{"cached":null,"input":500,"output":50},"took":{"count":0,"median":null}},"of":"final","role":"scorer","said":"final call job 4 on modal/a100_80 with NVIDIA A100-SXM4-80GB, started after 4s, ran 1m30s: score=49.36 metrics={\"solved\":3}","sandbox":{"asked":1006.0,"deleted":true,"gone":1100.0,"place":"modal/a100_80 with NVIDIA A100-SXM4-80GB","started":1010.0}}
+              {"answered":[10.0,20.0,31.0],"answers":{"count":3,"failed":0},"caller":"agent-0","failed":[],"kind":"agent","lane":"agent 0","model":{"dropped_headers":[],"failed":[],"first_token":{"count":2,"median":1.375},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":3,"tokens":{"cached":2600,"input":3000,"output":300},"took":{"count":3,"median":5.0}},"role":"solver","said":"solver on cloud/judge, started at 0:05, exited 0 at 16:40; its work ended at 16:40","sandbox":{"asked":0.0,"deleted":true,"gone":1002.0,"place":"cloud/judge","started":5.0}}
+              {"answered":[],"answers":{"count":0,"failed":0},"caller":"job-0","failed":[],"holder":"agent 0","kind":"target","lane":"job 0","model":{"dropped_headers":[],"failed":[],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":0,"tokens":{"cached":null,"input":0,"output":0},"took":{"count":0,"median":null}},"of":{"function":"train"},"role":"trainer","said":"train job 0 of agent 0 on gpus/a100_80 with unknown GPUs, started after 6s, ran 54s: score=49.53","sandbox":{"asked":40.0,"deleted":true,"gone":110.0,"place":"gpus/a100_80 with unknown GPUs","started":46.0}}
+              {"grant":"box","holder":"job 0","kind":"runner","lane":"lease 0","role":"box","said":"box lease 0 of job 0 on cloud/box, 52s: charged 45s, 5s of it busy, 2 commands, the last `sh -c set -e\\nprint 7` exited 0; closed as its call ended","sandbox":{"asked":50.0,"deleted":true,"gone":102.0,"place":"cloud/box","started":55.0},"work":[{"end":null,"from":56.0,"kind":"put","label":"/pumpkin/in/payload → /work/in","to":null},{"end":{"exited":{"code":0}},"from":58.0,"kind":"command","label":"sh -c set -e\nprint 7","to":62.0}]}
+              {"grant":"gpu","holder":"agent 0","kind":"runner","lane":"lease 1","role":"gpu","said":"gpu lease 1 of agent 0 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, 25s: charged 14s, 2s of it busy, 1 command, the last `nvidia-smi` exited 0; closed by its holder","sandbox":{"asked":120.0,"deleted":true,"gone":145.0,"place":"gpus/a100_80 with NVIDIA A100-SXM4-80GB","started":126.0},"work":[{"end":{"exited":{"code":0}},"from":130.0,"kind":"command","label":"nvidia-smi","to":132.0}]}
+              {"grant":"cpu","holder":"agent 0","kind":"runner","lane":"lease 2","role":"cpu","said":"cpu lease 2 of agent 0 on cloud/judge, 14m45s: charged 14m10s, 30s of it busy, 1 command, the last `sleep 60` timed out; closed as the work phase ended","sandbox":{"asked":120.0,"deleted":true,"gone":1005.0,"place":"cloud/judge","started":150.0},"work":[{"end":"timed_out","from":151.0,"kind":"command","label":"sleep 60","to":181.0}]}
+              {"answered":[],"answers":{"count":0,"failed":0},"caller":"job-1","failed":[],"failure":{"at":260.0,"evidence":[],"mark":{"at":260.0,"between":["solver","trainer"],"lane":"job 1","record":5592,"role":"trainer"},"reason":"the job's sandbox didn't start: `pumpkin-cloud` made no sandbox: it has no GPU left: ask for more","state":"failed","subject":{"job":1,"kind":"call"}},"holder":"agent 0","kind":"target","lane":"job 1","model":{"dropped_headers":[],"failed":[],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":0,"tokens":{"cached":null,"input":0,"output":0},"took":{"count":0,"median":null}},"of":{"function":"train"},"role":"trainer","said":"train job 1 of agent 0 on gpus/a100_80, never started, ended after 1m: failed: the job's sandbox didn't start: `pumpkin-cloud` made no sandbox: it has no GPU left: ask for more","sandbox":{"asked":200.0,"deleted":null,"gone":260.0,"place":"gpus/a100_80","started":null}}
+              {"answered":[],"answers":{"count":0,"failed":0},"caller":"job-2","failed":[],"holder":"agent 0","kind":"target","lane":"job 2","model":{"dropped_headers":[],"failed":[],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":0,"tokens":{"cached":null,"input":0,"output":0},"took":{"count":0,"median":null}},"of":{"function":"train"},"role":"trainer","said":"train job 2 of agent 0 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, started after 10s, ran 20s: failed: the call was stopped (stopped)","sandbox":{"asked":300.0,"deleted":true,"gone":335.0,"place":"gpus/a100_80 with NVIDIA A100-SXM4-80GB","started":310.0}}
+              {"answered":[],"answers":{"count":0,"failed":0},"caller":"job-3","failed":[],"holder":"agent 0","kind":"target","lane":"job 3","model":{"dropped_headers":[],"failed":[],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":0,"tokens":{"cached":null,"input":0,"output":0},"took":{"count":0,"median":null}},"of":{"function":"train"},"role":"trainer","said":"train job 3 of agent 0 on gpus/a100_80 with unknown GPUs, started after 5s, ran 10s: a result (timed out)","sandbox":{"asked":400.0,"deleted":true,"gone":415.0,"place":"gpus/a100_80 with unknown GPUs","started":405.0}}
+              {"grant":"gpu","holder":"agent 0","kind":"runner","lane":"lease 3","role":"gpu","said":"gpu lease 3 of agent 0 on gpus/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), 1m10s: charged 1m, 1s of it busy, 1 command, the last `true` exited 0; expired","sandbox":{"asked":500.0,"deleted":true,"gone":570.0,"place":"gpus/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB)","started":505.0},"work":[{"end":{"exited":{"code":0}},"from":506.0,"kind":"command","label":"true","to":507.0}]}
+              {"answered":[1020.0],"answers":{"count":1,"failed":1},"caller":"job-4","failed":[1020.0],"kind":"target","lane":"job 4","model":{"dropped_headers":["x-stainless-lang","x-title"],"failed":[{"code":"rate_limit_exceeded","count":1}],"first_token":{"count":0,"median":null},"in_flight":[],"more_dropped_headers":false,"not_2xx":0,"requests":1,"tokens":{"cached":null,"input":500,"output":50},"took":{"count":0,"median":null}},"of":"final","role":"scorer","said":"final call job 4 on gpus/a100_80 with NVIDIA A100-SXM4-80GB, started after 4s, ran 1m30s: score=49.36 metrics={\"solved\":3}","sandbox":{"asked":1006.0,"deleted":true,"gone":1100.0,"place":"gpus/a100_80 with NVIDIA A100-SXM4-80GB","started":1010.0}}
             live: false
             log_epoch: 0
             member: null
@@ -639,7 +639,7 @@ fn serves_runs() {
             stage: null
             state: "finished"
             summary: "<as `wait` says it>"
-            talk: {"edges":[{"back_bytes":null,"bytes":null,"count":1,"from":"scorer","kind":"model request","to":"model"},{"back_bytes":null,"bytes":null,"count":1,"from":"solver","kind":"command","to":"cpu"},{"back_bytes":null,"bytes":null,"count":1,"from":"solver","kind":"lease","to":"cpu"},{"back_bytes":null,"bytes":null,"count":2,"from":"solver","kind":"command","to":"gpu"},{"back_bytes":null,"bytes":null,"count":2,"from":"solver","kind":"lease","to":"gpu"},{"back_bytes":null,"bytes":null,"count":3,"from":"solver","kind":"model request","to":"model"},{"back_bytes":null,"bytes":3,"count":1,"from":"solver","kind":"final call","to":"scorer"},{"back_bytes":null,"bytes":12,"count":4,"from":"solver","kind":"job call","to":"trainer"},{"back_bytes":null,"bytes":null,"count":1,"from":"trainer","kind":"command","to":"box"},{"back_bytes":null,"bytes":null,"count":1,"from":"trainer","kind":"lease","to":"box"},{"back_bytes":null,"bytes":1,"count":1,"from":"trainer","kind":"tree","to":"box"}],"grants":[{"from":"solver","kind":"job","to":"trainer"},{"from":"solver","kind":"lease","to":"gpu"},{"from":"solver","kind":"lease","to":"cpu"},{"from":"trainer","kind":"lease","to":"box"},{"from":"solver","kind":"final","to":"scorer"}],"roles":[{"final_target":false,"kind":"agent","name":"solver","place":"aws/judge","routed":true,"routes":[{"api":"responses","models":{"model-a":"vendor/model-a"},"upstream":"gateway"}]},{"final_target":false,"kind":"target","lifetime":"per_call","name":"trainer","place":"modal/a100_80","routed":false,"routes":[]},{"final_target":true,"kind":"target","lifetime":"per_call","name":"scorer","place":"modal/a100_80","routed":true,"routes":[{"api":"responses","models":{"model-b":"vendor/model-b"},"upstream":"gateway"}]},{"final_target":false,"kind":"runner","name":"gpu","place":"modal/a100_80","routed":false,"routes":[]},{"final_target":false,"kind":"runner","name":"cpu","place":"aws/judge","routed":false,"routes":[]},{"final_target":false,"kind":"runner","name":"box","place":"aws/box","routed":false,"routes":[]}]}
+            talk: {"edges":[{"back_bytes":null,"bytes":null,"count":1,"from":"scorer","kind":"model request","to":"model"},{"back_bytes":null,"bytes":null,"count":1,"from":"solver","kind":"command","to":"cpu"},{"back_bytes":null,"bytes":null,"count":1,"from":"solver","kind":"lease","to":"cpu"},{"back_bytes":null,"bytes":null,"count":2,"from":"solver","kind":"command","to":"gpu"},{"back_bytes":null,"bytes":null,"count":2,"from":"solver","kind":"lease","to":"gpu"},{"back_bytes":null,"bytes":null,"count":3,"from":"solver","kind":"model request","to":"model"},{"back_bytes":null,"bytes":3,"count":1,"from":"solver","kind":"final call","to":"scorer"},{"back_bytes":null,"bytes":12,"count":4,"from":"solver","kind":"job call","to":"trainer"},{"back_bytes":null,"bytes":null,"count":1,"from":"trainer","kind":"command","to":"box"},{"back_bytes":null,"bytes":null,"count":1,"from":"trainer","kind":"lease","to":"box"},{"back_bytes":null,"bytes":1,"count":1,"from":"trainer","kind":"tree","to":"box"}],"grants":[{"from":"solver","kind":"job","to":"trainer"},{"from":"solver","kind":"lease","to":"gpu"},{"from":"solver","kind":"lease","to":"cpu"},{"from":"trainer","kind":"lease","to":"box"},{"from":"solver","kind":"final","to":"scorer"}],"roles":[{"final_target":false,"kind":"agent","name":"solver","place":"cloud/judge","routed":true,"routes":[{"api":"responses","models":{"model-a":"vendor/model-a"},"upstream":"gateway"}]},{"final_target":false,"kind":"target","lifetime":"per_call","name":"trainer","place":"gpus/a100_80","routed":false,"routes":[]},{"final_target":true,"kind":"target","lifetime":"per_call","name":"scorer","place":"gpus/a100_80","routed":true,"routes":[{"api":"responses","models":{"model-b":"vendor/model-b"},"upstream":"gateway"}]},{"final_target":false,"kind":"runner","name":"gpu","place":"gpus/a100_80","routed":false,"routes":[]},{"final_target":false,"kind":"runner","name":"cpu","place":"cloud/judge","routed":false,"routes":[]},{"final_target":false,"kind":"runner","name":"box","place":"cloud/box","routed":false,"routes":[]}]}
             task: "example/lease"
             times: {"end":1100.0,"hard_end":7200.0,"last":1100.0,"now":null,"started_unix":1794301230.0}
             unread: null
@@ -649,11 +649,11 @@ fn serves_runs() {
             GET /api/runs/20261110-050000-00000006: its cost: {"said":"$0.45 for sandboxes, and more for tokens, which lack a price","shown":"$0.45+"}
             GET /api/runs/20261110-040000-00000007: its cost: null
             GET /api/runs/<ended>/since?log=<end>
-            {"end":10332,"live":false}
+            {"end":10273,"live":false}
             GET /api/runs/<ended>/since?log=0
-            end 10332, live false, next 10332, run "<ended>", 69 records, the first {"actions":[{"kind":"start_agents"}],"at_ns":"0","byte":0,"event":{"hard_end_ns":"7200000000000","kind":"run_started","unix_ns":"1794301230000000000"},"seq":0,"when":0.0}
-            GET /api/runs/<ended>/log?at=7566
-            next 10332, end 10332, bytes [Number(7566), Number(7655), Number(7843), Number(7975), Number(8063), Number(8241), Number(8371), Number(8474), Number(8562), Number(8759), Number(8861), Number(8950), Number(9224), Number(9355), Number(9443), Number(9561), Number(9951), Number(10124), Number(10225)], the last's event "call_torn_down"
+            end 10273, live false, next 10273, run "<ended>", 69 records, the first {"actions":[{"kind":"start_agents"}],"at_ns":"0","byte":0,"event":{"hard_end_ns":"7200000000000","kind":"run_started","unix_ns":"1794301230000000000"},"seq":0,"when":0.0}
+            GET /api/runs/<ended>/log?at=7507
+            next 10273, end 10273, bytes [Number(7507), Number(7596), Number(7784), Number(7916), Number(8004), Number(8182), Number(8312), Number(8415), Number(8503), Number(8700), Number(8802), Number(8891), Number(9165), Number(9296), Number(9384), Number(9502), Number(9892), Number(10065), Number(10166)], the last's event "call_torn_down"
             GET /api/runs [("X-Pumpkin-Token", "")]
             HTTP/1.1 401 Unauthorized
             {"error":"the request carries no token in `X-Pumpkin-Token`: give the one in the address that `pumpkin view` printed as it started"}
@@ -683,7 +683,7 @@ fn serves_runs() {
             {"error":"runs/20261110-124000-00000011/record.json: Permission denied (os error 13)"}
             GET /api/runs/<ended>/since?log=7 []
             HTTP/1.1 400 Bad Request
-            {"error":"byte 7 starts no line of run <ended>'s log, which is read to byte 10332: expected 0, or a byte that an answer gave"}"##]],
+            {"error":"byte 7 starts no line of run <ended>'s log, which is read to byte 10273: expected 0, or a byte that an answer gave"}"##]],
     );
 }
 
@@ -1209,6 +1209,7 @@ fn cancels_a_run() {
             {"error":"the page's cancel of run <id> goes on: read what it says: GET /api/runs/<id>/cancelling"}
             GET /api/runs/<id>/cancelling once ended: exit 0
             pumpkin: stopping run <id>, recorded in <scratch>/runs/<id>: it ends once its sandboxes are deleted
+            pumpkin: to see what that waits for: pumpkin wait --runs <scratch>/runs <id>
             pumpkin: run <id> was lost, as its driver ended without an outcome.json: it is now recorded as failed
             pumpkin: run <id> failed: its driver ended without an outcome; its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star
@@ -1426,16 +1427,16 @@ fn shows_a_sandboxs_start() {
         &[],
         &expect![[r#"
             the first poll:
-            "agent 0": {"asked":0.0,"deleted":null,"gone":null,"place":"aws/judge","start":{"began":1.0,"created":3.0,"met":4.5,"more_phases":0,"phases":[]},"started":5.0}
-            "job 0": {"asked":10.0,"deleted":null,"gone":null,"place":"modal/a100_80 with unknown GPUs","start":{"began":11.0,"created":15.0,"met":17.0,"more_phases":0,"phases":[{"from":11.5,"name":"lookup","to":12.0},{"from":12.0,"name":"create","to":14.0}]},"started":19.0}
-            "job 1": {"asked":20.0,"deleted":null,"gone":null,"place":"modal/a100_80","start":{"began":21.0,"created":25.0,"met":null,"more_phases":0,"phases":[]},"started":null}
-            "lease 2": {"asked":30.0,"deleted":null,"gone":null,"place":"aws/judge","start":{"began":30.5,"created":31.0,"met":33.0,"more_phases":0,"phases":[]},"started":35.0}
-            "job 2": {"asked":40.0,"deleted":null,"gone":null,"place":"modal/a100_80","started":null}
-            "job 3": {"asked":50.0,"deleted":null,"gone":null,"place":"modal/a100_80","started":null}
-            "job 4": {"asked":60.0,"deleted":null,"gone":70.0,"place":"modal/a100_80","start":{"began":61.0,"created":63.0,"met":null,"more_phases":0,"phases":[]},"started":null}
+            "agent 0": {"asked":0.0,"deleted":null,"gone":null,"place":"cloud/judge","start":{"began":1.0,"created":3.0,"met":4.5,"more_phases":0,"phases":[]},"started":5.0}
+            "job 0": {"asked":10.0,"deleted":null,"gone":null,"place":"gpus/a100_80 with unknown GPUs","start":{"began":11.0,"created":15.0,"met":17.0,"more_phases":0,"phases":[{"from":11.5,"name":"lookup","to":12.0},{"from":12.0,"name":"create","to":14.0}]},"started":19.0}
+            "job 1": {"asked":20.0,"deleted":null,"gone":null,"place":"gpus/a100_80","start":{"began":21.0,"created":25.0,"met":null,"more_phases":0,"phases":[]},"started":null}
+            "lease 2": {"asked":30.0,"deleted":null,"gone":null,"place":"cloud/judge","start":{"began":30.5,"created":31.0,"met":33.0,"more_phases":0,"phases":[]},"started":35.0}
+            "job 2": {"asked":40.0,"deleted":null,"gone":null,"place":"gpus/a100_80","started":null}
+            "job 3": {"asked":50.0,"deleted":null,"gone":null,"place":"gpus/a100_80","started":null}
+            "job 4": {"asked":60.0,"deleted":null,"gone":70.0,"place":"gpus/a100_80","start":{"began":61.0,"created":63.0,"met":null,"more_phases":0,"phases":[]},"started":null}
             job 5's first phase: `xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`, 8215 bytes, ending `xxx… [8193 bytes in all]`
-            "job 5": {"asked":80.0,"deleted":null,"gone":null,"place":"modal/a100_80","start":{"began":81.0,"created":85.0,"met":null,"more_phases":1,"phases":"<16 phases, the last \"p15\">"},"started":null}
-            the next poll: "job 1": {"asked":20.0,"deleted":null,"gone":null,"place":"modal/a100_80","start":{"began":21.0,"created":25.0,"met":27.0,"more_phases":0,"phases":[]},"started":null}"#]],
+            "job 5": {"asked":80.0,"deleted":null,"gone":null,"place":"gpus/a100_80","start":{"began":81.0,"created":85.0,"met":null,"more_phases":1,"phases":"<16 phases, the last \"p15\">"},"started":null}
+            the next poll: "job 1": {"asked":20.0,"deleted":null,"gone":null,"place":"gpus/a100_80","start":{"began":21.0,"created":25.0,"met":27.0,"more_phases":0,"phases":[]},"started":null}"#]],
     );
 }
 
@@ -1682,14 +1683,14 @@ fn starts_over_a_shortened_log() {
         false,
         &[(id, "<id>")],
         &expect![[r#"
-            GET /api/runs/<id>: end 10332, log_epoch 0, a build that kept no routes: ["\"solver\" \"unknown\"", "\"trainer\" \"unknown\"", "\"scorer\" \"unknown\"", "\"gpu\" \"unknown\"", "\"cpu\" \"unknown\"", "\"box\" \"unknown\""]
+            GET /api/runs/<id>: end 10273, log_epoch 0, a build that kept no routes: ["\"solver\" \"unknown\"", "\"trainer\" \"unknown\"", "\"scorer\" \"unknown\"", "\"gpu\" \"unknown\"", "\"cpu\" \"unknown\"", "\"box\" \"unknown\""]
             GET /api/runs/<id>/since?log=3294&log_epoch=0
             HTTP/1.1 409 Conflict
             {"error":"run <id>'s log started over since the reply that gave byte 3294: read the run again, and its log from byte 0","log_epoch":1}
             GET /api/runs/<id>/log?at=3294&log_epoch=0
             HTTP/1.1 409 Conflict
             {"error":"run <id>'s log started over since the reply that gave byte 3294: read the run again, and its log from byte 0","log_epoch":1}
-            then GET /api/runs/<id>: end 4645, log_epoch 1; its row's started_over: "run <id>: its log is 4645 bytes, shorter than the 10332 bytes read of it before: reading it again from its start"
+            then GET /api/runs/<id>: end 4645, log_epoch 1; its row's started_over: "run <id>: its log is 4645 bytes, shorter than the 10273 bytes read of it before: reading it again from its start"
             GET /api/runs/<id>/since?log=3294&log_epoch=1
             end 4645, log_epoch 1, 10 records"#]],
     );
@@ -1739,7 +1740,7 @@ fn windows_a_log_by_its_bytes() {
         &expect![[r#"
             from byte 0: 10001 records, next 709045
             from byte 709045: 1 records, next 1757702
-            from byte 1757702: 10068 records, next 2488096"#]],
+            from byte 1757702: 10068 records, next 2488037"#]],
     );
 }
 
@@ -2000,10 +2001,10 @@ fn deflates_what_the_request_accepts() {
             /api/runs/<id>/log?at=0 "gzip": Content-Encoding none, Vary Accept-Encoding
             /api/runs/<id>/log?at=0 "gzip, deflate;q=0": Content-Encoding none, Vary Accept-Encoding
             /api/runs/<id>/log?at=0 "deflate;q=0.5": Content-Encoding deflate, Vary Accept-Encoding
-            /api/runs/<id>/since?log=10332 "gzip, deflate, br, zstd": Content-Encoding none, Vary Accept-Encoding
-            /api/runs/<id>/since?log=10332 "gzip": Content-Encoding none, Vary Accept-Encoding
-            /api/runs/<id>/since?log=10332 "gzip, deflate;q=0": Content-Encoding none, Vary Accept-Encoding
-            /api/runs/<id>/since?log=10332 "deflate;q=0.5": Content-Encoding none, Vary Accept-Encoding"#]],
+            /api/runs/<id>/since?log=10273 "gzip, deflate, br, zstd": Content-Encoding none, Vary Accept-Encoding
+            /api/runs/<id>/since?log=10273 "gzip": Content-Encoding none, Vary Accept-Encoding
+            /api/runs/<id>/since?log=10273 "gzip, deflate;q=0": Content-Encoding none, Vary Accept-Encoding
+            /api/runs/<id>/since?log=10273 "deflate;q=0.5": Content-Encoding none, Vary Accept-Encoding"#]],
     );
 }
 
@@ -3718,11 +3719,11 @@ fn cuts_a_long_call_end_short() {
         false,
         &[],
         &expect![[r#"
-            summary: `0:01 train job 0 of agent 0 on modal/a100_80 wit`, 233 bytes, ending `aaaaaaaaaaaaaaaaaaaaaaa…`
-            job 0: `train job 0 of agent 0 on modal/a100_80 with unk`, 228 bytes, ending `aaaaaaaaaaaaaaaaaaaaaaa…`
+            summary: `0:01 train job 0 of agent 0 on gpus/a100_80 with`, 232 bytes, ending `aaaaaaaaaaaaaaaaaaaaaaa…`
+            job 0: `train job 0 of agent 0 on gpus/a100_80 with unkn`, 227 bytes, ending `aaaaaaaaaaaaaaaaaaaaaaa…`
             op: `returned output="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, 152 bytes, ending `aaaaaaaaaaaaaaaaaaaaaaa…`
-            summary: `0:01 train job 1 of agent 0 on modal/a100_80 wit`, 8293 bytes, ending `t\na line of stdout\na …`
-            job 1: `train job 1 of agent 0 on modal/a100_80 with unk`, 8288 bytes, ending `t\na line of stdout\na …`
+            summary: `0:01 train job 1 of agent 0 on gpus/a100_80 with`, 8292 bytes, ending `t\na line of stdout\na …`
+            job 1: `train job 1 of agent 0 on gpus/a100_80 with unkn`, 8287 bytes, ending `t\na line of stdout\na …`
             op: `failed: a line of stdout\na line of stdout\na li`, 8203 bytes, ending `t\na line of stdout\na …`
             failure: `a line of stdout
             a line of stdout

@@ -129,12 +129,17 @@ pub fn tag_digest(
 }
 
 impl Registry {
-    /// Creates an HTTPS registry client using `SSL_CERT_FILE` or the host's root certificates.
+    /// One on this machine is reached over plain HTTP, as Docker and BuildKit reach it.
     pub fn new(config: RegistryConfig) -> Result<Self, String> {
+        let (client, scheme) = if config.address.is_loopback() {
+            (Client::web_pki(), Scheme::Http)
+        } else {
+            (system_roots()?, Scheme::Https)
+        };
         Ok(Self {
             config,
-            client: system_roots()?,
-            scheme: Scheme::Https,
+            client,
+            scheme,
         })
     }
 
@@ -144,21 +149,6 @@ impl Registry {
             config,
             client: Client::trusting_der([root_der.to_vec()])?,
             scheme: Scheme::Https,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn loopback_http(config: RegistryConfig) -> Result<Self, String> {
-        if !config.address.is_loopback() {
-            return Err(format!(
-                "plain HTTP is allowed only for loopback registries, not `{}`",
-                config.address
-            ));
-        }
-        Ok(Self {
-            config,
-            client: Client::web_pki(),
-            scheme: Scheme::Http,
         })
     }
 

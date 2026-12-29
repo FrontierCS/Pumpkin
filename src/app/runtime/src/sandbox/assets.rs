@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
-use placement::{ByProvider, Placed, Placement};
+use placement::{ByProvider, Placed};
 use provider::{AssetDigest, AssetRef, Assets, HeldAsset, Provider, PublishedAsset, RunTag};
 use schema::ir::{Asset, AssetFiles, Name, Sha256Digest};
 use schema::workflow::{At, ParseError, RoleId};
@@ -15,34 +15,20 @@ use crate::{Stopped, interruption};
 
 pub type Held = BTreeMap<RoleId, Vec<HeldAsset>>;
 
-/// Each role that declares assets, with the [`Assets`] of the provider that it is placed on.
 pub struct Holding<'p>(BTreeMap<RoleId, &'p dyn Assets>);
 
-pub fn holding<'p>(
-    placed: &Placed,
-    providers: &ByProvider<&'p dyn Provider>,
-) -> Result<Holding<'p>, String> {
+pub fn holding<'p>(placed: &Placed, providers: &ByProvider<&'p dyn Provider>) -> Holding<'p> {
     let mut holding = BTreeMap::new();
     for (role, sandbox) in placed.workflow().roles() {
         if sandbox.assets.is_empty() {
             continue;
         }
-        let Placement {
-            provider: on,
-            class,
-            startup: _,
-        } = placed.placement(role);
-        let provider: &'p dyn Provider = *providers.get(on);
-        // Placing put the role in a class that holds assets, so the provider is at fault.
-        let Some(assets) = provider.assets() else {
-            return Err(format!(
-                "provider `{on}`'s class `{class}` holds assets, and the provider publishes none: \
-                 expected only a provider that publishes assets to offer a class that holds them"
-            ));
-        };
-        holding.insert(role, assets);
+        let provider: &'p dyn Provider = *providers.get(&placed.placement(role).provider);
+        if let Some(assets) = provider.assets() {
+            holding.insert(role, assets);
+        }
     }
-    Ok(Holding(holding))
+    Holding(holding)
 }
 
 pub fn unheld(placed: &Placed, holding: &Holding<'_>) -> Vec<ParseError> {

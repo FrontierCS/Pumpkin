@@ -12,11 +12,11 @@ use containerd::{
     Platform, RunConfig, TaskState, Version, check_cgroup_v2, check_seccomp,
 };
 use provider::{
-    Assets, Console, Create, Created, Creator, HeldAsset, ImageRef, Listed, Meeting, Provider,
-    PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
+    Assets, Console, Create, Created, Creator, Each, Found, HeldAsset, ImageRef, Listed, Meeting,
+    Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Tell,
     Unusable,
 };
-use schema::ir::{AbsolutePath, Argv, Image, Name};
+use schema::ir::{AbsolutePath, Argv, Asset, Image, Name, User};
 use schema::sandbox::{RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
 use schema::workflow::{Class, Offers, StartupSeconds};
 use serde::{Deserialize, Serialize};
@@ -30,14 +30,9 @@ mod cpus;
 
 pub const HOST: placement::Host = placement::Host {
     class: Name::from_static("container"),
-    policy: placement::Policy {
-        classes: placement::Classes::Fixed(
-            "run on a containerd host with enough CPU and memory for this role",
-        ),
-        resources: None,
-        companions: None,
-        asset_path: None,
-    },
+    policy: placement::Policy::Fixed(
+        "run on a containerd host with enough CPU and memory for this role",
+    ),
     companions: false,
     assets: true,
 };
@@ -97,8 +92,8 @@ pub struct Reached {
 }
 
 impl Sweep for Reached {
-    fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
-        delete(&self.client, run, ids)
+    fn delete(&self, run: &RunTag, ids: &[SandboxId], _tell: &Tell<'_>, each: &mut Each<'_>) {
+        delete(&self.client, run, ids, each);
     }
 
     fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String> {
@@ -107,8 +102,8 @@ impl Sweep for Reached {
 }
 
 impl Sweep for Containerd {
-    fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
-        delete(&self.client, run, ids)
+    fn delete(&self, run: &RunTag, ids: &[SandboxId], _tell: &Tell<'_>, each: &mut Each<'_>) {
+        delete(&self.client, run, ids, each);
     }
 
     fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String> {
@@ -132,6 +127,9 @@ impl Provider for Containerd {
     fn publish_image(
         &self,
         image: &Image,
+        _user: User,
+        _sandboxd: &SandboxdRef,
+        _assets: &[Asset],
         interrupted: &dyn Fn() -> bool,
     ) -> Result<ImageRef, PublishError> {
         if interrupted() {
@@ -413,8 +411,8 @@ fn of_run(client: &Client, run: &RunTag) -> Result<Vec<Listed>, String> {
     Ok(listed)
 }
 
-fn delete(client: &Client, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
-    let failures = ids.iter().filter_map(|sandbox| {
+fn delete(client: &Client, run: &RunTag, ids: &[SandboxId], each: &mut Each<'_>) {
+    for sandbox in ids {
         let id = sandbox.as_str();
         let removed = client.remove_checked(id, |labels| {
             if labels.get(RUN_LABEL).map(String::as_str) != Some(run.as_str()) {
@@ -426,12 +424,10 @@ fn delete(client: &Client, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undele
             }
             Ok(labels.get(LOG_LABEL).map(PathBuf::from))
         });
-        removed
-            .context(format_args!("container {id} is left"))
-            .err()
-            .map(|why| (sandbox.clone(), why))
-    });
-    Undeleted::of(failures.collect())
+        let removed = removed.context(format_args!("container {id} is left"));
+        let found = removed.map(|found| if found { Found::Unsaid } else { Found::Nothing });
+        each(sandbox, found);
+    }
 }
 
 fn host_memory_bytes() -> Result<NonZeroU64, String> {

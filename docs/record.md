@@ -37,7 +37,7 @@ If the driver exits without writing `outcome.json`, the run is lost, and a later
 - `record.json`, written first, holds `record_version`, which a Pumpkin build refuses if it isn't its own, the arguments that run the task again, and the build that made the record.
 - `driver.pid` is locked while the driver lives, and holds its process ID.
 - `provider.json`, written before the log, holds the providers and classes the run uses, each role's placement, and the model routes with the prices in effect.
-- The directory of each sandbox that the run created, among `agents/<role>/`, `shared/<role>/`, `jobs/<n>/` and `leases/<n>/`, holds a `sandbox.json` that names the sandbox and says whether the run confirmed its deletion. A reap adds a line to `reaps.jsonl` for each sandbox that it deletes.
+- The directory of each sandbox that the run created, among `agents/<role>/`, `shared/<role>/`, `jobs/<n>/` and `leases/<n>/`, holds a `sandbox.json` that names the sandbox and says whether the run confirmed its deletion. If its provider says so, it also holds the state that the deletion `found` the sandbox in, or `null` if nothing of it was there. A reap adds a line to `reaps.jsonl` for each sandbox that it deletes.
 - `sockets/` is where private sandboxes meet the gateway, which a reap removes.
 
 `log.jsonl` is one JSON object a line, appended as the run goes and never changed; a line counts once its newline is there. A line is either a `note`, a sentence for the operator, or an `event`, whose `kind` names it, with the `actions` that the runtime took on it, in order. A line's `at_ns` never decreases, but an event's `observed_ns` may be before an earlier line's `at_ns`, because a thread that observed it hands it over to be written.

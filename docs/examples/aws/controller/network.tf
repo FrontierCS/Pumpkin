@@ -1,48 +1,8 @@
-# Sandboxes dial the controller's gateway on a per-run ephemeral port and pull from ECR over
-# HTTPS. DNS, time and metadata are link-local, which security groups don't filter.
-
-locals {
-  gateway_ports = jsondecode(file("${path.module}/gateway_ports.json"))
-}
-
-resource "aws_security_group" "sandbox" {
-  name        = "${local.prefix}-sandbox"
-  description = "Pumpkin sandboxes: no inbound; out to HTTPS and the gateway on the controller"
-  vpc_id      = var.vpc_id
-}
-
-resource "aws_vpc_security_group_egress_rule" "sandbox_https" {
-  security_group_id = aws_security_group.sandbox.id
-  description       = "Image pulls from ECR"
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  cidr_ipv4         = "0.0.0.0/0"
-}
-
-resource "aws_vpc_security_group_egress_rule" "sandbox_gateway" {
-  security_group_id            = aws_security_group.sandbox.id
-  description                  = "Sessions to the gateway on the controller"
-  ip_protocol                  = "tcp"
-  from_port                    = local.gateway_ports.from
-  to_port                      = local.gateway_ports.to
-  referenced_security_group_id = aws_security_group.controller.id
-}
-
-# Don't change the description: that replaces the group and every rule in it.
+# Its description is out of date, but changing it would replace the group and every rule in it.
 resource "aws_security_group" "controller" {
   name        = "${local.prefix}-controller"
   description = "Pumpkin controller: in from its sandboxes alone; out to HTTPS"
   vpc_id      = var.vpc_id
-}
-
-resource "aws_vpc_security_group_ingress_rule" "controller_gateway" {
-  security_group_id            = aws_security_group.controller.id
-  description                  = "Sessions from the sandboxes"
-  ip_protocol                  = "tcp"
-  from_port                    = local.gateway_ports.from
-  to_port                      = local.gateway_ports.to
-  referenced_security_group_id = aws_security_group.sandbox.id
 }
 
 data "aws_vpc" "this" {

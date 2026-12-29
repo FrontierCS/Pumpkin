@@ -20,12 +20,13 @@ pub enum Bound {
 
 /// How [`run`] runs a command.
 #[must_use]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Run<'a> {
     bound: Bound,
     input: Option<&'a [u8]>,
     name: Option<&'a str>,
     interruptible: bool,
+    watched: &'a dyn Fn(&[u8]),
 }
 
 impl<'a> Run<'a> {
@@ -36,6 +37,7 @@ impl<'a> Run<'a> {
             input: None,
             name: None,
             interruptible: false,
+            watched: &|_| {},
         }
     }
 
@@ -53,6 +55,10 @@ impl<'a> Run<'a> {
             interruptible: true,
             ..self
         }
+    }
+
+    pub fn watched(self, watched: &'a dyn Fn(&[u8])) -> Self {
+        Self { watched, ..self }
     }
 
     /// Named `name` by its [`Failure`], in place of the command's program and the words after it,
@@ -80,6 +86,7 @@ pub fn run(command: &mut Command, how: Run<'_>) -> Result<Output, Failure> {
         input,
         name,
         interruptible,
+        watched,
     } = how;
     let name = name.map_or_else(|| command::name(command), str::to_owned);
     let by = match bound {
@@ -109,7 +116,7 @@ pub fn run(command: &mut Command, how: Run<'_>) -> Result<Output, Failure> {
         Err(error) => return Err(failure::unstarted(command, name, error)),
     };
     let given_up = || by.remaining().is_none() || interruptible && stdx::signal::caught().is_some();
-    match watch::to_end(child, given_up, input.unwrap_or_default()) {
+    match watch::to_end(child, given_up, input.unwrap_or_default(), watched) {
         Ok(Some(output)) if output.status.success() => Ok(output),
         Ok(Some(output)) => Err(Failure::Exited { name, output }),
         Ok(None) => Err(Failure::Unended {

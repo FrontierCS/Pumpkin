@@ -4,7 +4,7 @@ runner and its companions without a model.
 The final call leases a runner whose sandbox holds `companions` companions beside `main`, at
 least 1, on the needs that `cpu_millis` and `memory_mib` give. The defaults give 8 companions far
 more than the least needs that hold them. `docs/providers.md` says why for each provider that
-offers companions. The task needs a provider whose classes offer companions, as only Modal's do.
+offers companions. The task needs a provider whose classes offer companions.
 """
 
 load("//companions/final.star", "final_call")

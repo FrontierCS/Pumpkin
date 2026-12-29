@@ -16,7 +16,7 @@ use std::{fs, io};
 
 use carrier::{Carried, Pending, Sockets, Wait};
 use gateway::{Arrival, Session};
-use placement::{Classes, Offer, Policy};
+use placement::{Offer, Policy};
 use process::Environment;
 use schema::ir::Name;
 use schema::sandbox::{SOCKET_NAME, command_stdout, log_dir};
@@ -46,12 +46,7 @@ pub fn encoded(message: &impl Serialize, body: &[u8]) -> io::Result<Vec<u8>> {
 pub fn declared(classes: &BTreeMap<Name, Class>) -> Offer<'_> {
     Offer {
         classes,
-        policy: Policy {
-            classes: Classes::Configurable(|_, _| true),
-            resources: None,
-            companions: None,
-            asset_path: None,
-        },
+        policy: Policy::Configurable,
     }
 }
 

@@ -5,59 +5,34 @@ Configure providers, controllers and model upstreams in `pumpkin.toml`.
 A configuration takes one of three forms, and each may add `[upstreams.<name>]`:
 
 - For local runs, `[buildkit]` with one provider, of kind `containerd`, alone, and no `[registries]`. To use local and remote providers on one machine, keep a file for each and choose with `--config`.
-- For remote providers, `[buildkit]` with `[registries.<name>]`, providers of kinds `ec2` and `modal`, and `[gateway]` for `ec2`.
+- For remote providers, `[buildkit]` with `[registries.<name>]` and providers of kind `program`.
 - For a controller's runs, `[controllers.<name>]`.
 
 ## Examples
 
 The [example containerd configuration](examples/containerd.toml) runs workflows on local containerd and BuildKit.
 
-A machine whose runs go to EC2 and Modal:
+A machine whose runs go to a cloud, by [a program for it](provider-programs.md):
 
 ```toml
 [buildkit]
 host = "unix:///run/buildkit/buildkitd.sock"
 
-[registries.aws]
-address = "123456789012.dkr.ecr.us-west-1.amazonaws.com"
-credential_helper = "ecr-login"
+[registries.team]
+address = "registry.example"
+credential_helper = "example-login"
 
-[providers.aws.ec2]
-region = "us-west-1"
+[providers.cloud.program]
+program = "https://example.org/pumpkin-cloud-1.2 7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+images = { registry = "team", repository = "pumpkin/roles" }
+settings = { zone = "b" }
 
-[providers.aws.ec2.images]
-registry = "aws"
-roles = "pumpkin/roles"
-sandboxd = "pumpkin/sandboxd"
-
-[providers.aws.ec2.timer]
-group = "pumpkin"
-role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer"
-
-[providers.aws.ec2.classes.cpu]
-template = "lt-0123456789abcdef0"
-version = 1
-vcpus = 8
-memory_mib = 16384
-cpu_features = ["avx2"]
-
-[providers.gpus.modal]
-profile = "pumpkin"
-dials_from = "203.0.113.7"
-
-[providers.gpus.modal.images]
-registry = "aws"
-repository = "pumpkin/roles"
-secret = "pumpkin-registry"
-
-[providers.gpus.modal.classes.a100]
-gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }
+[providers.cloud.program.classes.cpu]
 cpu_millis = 8000
-memory_bytes = 68719476736
-startup_seconds = 1800
-
-[gateway]
-private = "172.31.0.10:7433"
+memory_bytes = 14000000000
+startup_seconds = 600
+cpu_features = ["avx2"]
+settings = { size = "large" }
 
 [upstreams.gateway]
 url = "https://gateway.example/v1"
@@ -69,21 +44,12 @@ upstream_name = "provider/model-a"
 usd_per_mtok = { input = 1.25, cached = 0.125, cache_write = 1.5625, output = 10 }
 ```
 
-A machine whose runs go to the person's controllers, one of which stops itself when idle and runs roles on Modal:
+A machine whose runs go to the person's controllers, one of which stops itself when idle:
 
 ```toml
 [controllers.alice]
 address = "ssh://pumpkin@192.168.1.10"
 start = ["wakeonlan", "01:23:45:67:89:ab"]
-
-[controllers.alice.modal]
-profile = "pumpkin"
-
-[controllers.alice.modal.classes.a100]
-gpu = { name = "A100-80GB", model = "NVIDIA A100-SXM4-80GB" }
-cpu_millis = 8000
-memory_bytes = 68719476736
-startup_seconds = 1800
 
 [controllers.lab]
 address = "ssh://pumpkin@lab.example.org:2222"
@@ -102,61 +68,30 @@ A key's path joins the names of the tables that hold it with `.`, and `[]` stand
 | `buildkit.host` | yes | The daemon's address: `unix://<absolute-path>`, such as `unix:///run/buildkit/buildkitd.sock`, or `tcp://<host>:<port>`. |
 | `controllers` |  | The person's controllers, by a name that the person chooses. |
 | `controllers.<name>.address` | yes | The address of its sshd. `ssh://[user@]host[:port]`, as `ssh` takes it. Your `ssh` configuration applies, so the host may be one that it names. |
-| `controllers.<name>.modal` |  | The Modal provider that the controller's runs may place roles on, whose other settings the controller gives. |
-| `controllers.<name>.modal.profile` | yes | The profile in Modal's configuration file, ~/.modal.toml, whose section each run is sent if the file has it. Its workspace is one that the controller's deployment admits. |
-| `controllers.<name>.modal.classes` | yes | As a Modal provider's `classes`. |
-| `controllers.<name>.modal.classes.<name>.cpu_millis` | yes | The most CPU that a role placed in the class may need, in thousandths of a CPU. |
-| `controllers.<name>.modal.classes.<name>.memory_bytes` | yes | The most memory that a role placed in the class may need, in bytes. |
-| `controllers.<name>.modal.classes.<name>.startup_seconds` | yes | How long a sandbox's start may take. A leased runner has as long again to be frozen and collected once its lease ends. In whole seconds. |
-| `controllers.<name>.modal.classes.<name>.gpu` |  | The GPUs of each sandbox. A class with GPUs is offered only to roles that need them. |
-| `controllers.<name>.modal.classes.<name>.gpu.name` | yes | The GPU as Modal names it, such as `A100-80GB:2` for two. |
-| `controllers.<name>.modal.classes.<name>.gpu.model` | yes | The GPU's model. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
-| `controllers.<name>.modal.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
 | `controllers.<name>.start` |  | The command that starts its machine, if that is off at times. While the address doesn't answer, every command but `ls` and `show` runs it again and again, so it has to succeed, and change nothing, while the machine runs or still stops. It gets no terminal, and is killed after a minute. A command's program and arguments. The program is not empty, and nothing holds a NUL byte. |
-| `gateway` |  | Where the gateway meets the sandboxes that dial it over a network. |
-| `gateway.private` |  | This machine's address on the envelope's network, with a port that the envelope's security group allows, which EC2 sandboxes dial. A run that places a role on EC2 needs it. An IP address and a port, `ip:port`, which a run's gateway binds and its sandboxes dial. It is any address but an unspecified one, such as `0.0.0.0`, or its IPv4-mapped form, which a listener binds but no sandbox can dial. Port 0 has the kernel pick one as the gateway binds, which suits the loopback, or a network that admits the kernel's ephemeral range. |
 | `providers` |  | The providers that the machine's runs may place roles on, by name, each under the key of its kind. |
 | `providers.<name>.containerd` |  | Either: Sandboxes on the machine's containerd daemon. Its one class, `container`, offers the machine's online CPUs and its memory, the CPU flags that /proc/cpuinfo lists for every CPU, no CPU model, and no GPU. |
 | `providers.<name>.containerd.namespace` |  | The containerd namespace, which BuildKit's containerd worker shares. Defaults to `pumpkin`. |
 | `providers.<name>.containerd.socket` |  | The absolute path of the daemon's Unix socket. Defaults to `/run/containerd/containerd.sock`. |
-| `providers.<name>.ec2` |  | Or: Sandboxes on EC2 instances of their own, in the envelope that its settings name, which dial the private address of `[gateway]`. The provider runs AWS CLI v2 as `aws` from `PATH`, with the credentials that `aws` finds, such as the instance's role. |
-| `providers.<name>.ec2.region` | yes | The envelope's AWS region, which every call names. An AWS region, such as `us-west-1`. |
-| `providers.<name>.ec2.classes` | yes | The classes of sandbox that the provider offers roles, by name. |
-| `providers.<name>.ec2.classes.<name>.template` | yes | The launch template of the class's instances. |
-| `providers.<name>.ec2.classes.<name>.version` | yes | The launch template's version. |
-| `providers.<name>.ec2.classes.<name>.vcpus` | yes | The instance's CPU count, all of which the class offers. |
-| `providers.<name>.ec2.classes.<name>.memory_mib` | yes | The instance's memory in MiB, of which the class keeps some for the instance. |
-| `providers.<name>.ec2.classes.<name>.cpu_features` |  | Its CPU's flags. Without it, the class states no flag. A CPU's flag, as `/proc/cpuinfo` names it, such as `avx512f`: lowercase ASCII letters, digits and `_`, at least one. |
-| `providers.<name>.ec2.classes.<name>.cpu_model` |  | Its CPU's model. A class that states a model is offered only to roles that need it. Without it, the class states no model. A CPU's model, as `/proc/cpuinfo` names it in `model name`, such as `AMD EPYC 7R13 Processor`: not empty, and with no control character. |
-| `providers.<name>.ec2.classes.<name>.startup_seconds` |  | How long an instance's start may take, its images' pulls included. A leased runner has as long again to be frozen and collected once its lease ends. In whole seconds. Defaults to `1740`, 29 minutes. |
-| `providers.<name>.ec2.classes.<name>.usd_per_hour` |  | What an instance costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
-| `providers.<name>.ec2.images` | yes | Where the envelope's images are. |
-| `providers.<name>.ec2.images.registry` | yes | The `[registries.<name>]` that holds them. A name made of a-z, 0-9, `_` and `-`, starting with a letter. |
-| `providers.<name>.ec2.images.roles` | yes | The repository of role images, such as `pumpkin/roles`. An OCI repository name. |
-| `providers.<name>.ec2.images.sandboxd` | yes | The repository of `sandboxd` images, such as `pumpkin/sandboxd`. An OCI repository name. |
-| `providers.<name>.ec2.timer` | yes | The sandboxes' timer, which terminates each instance at its run's hard end. |
-| `providers.<name>.ec2.timer.group` | yes | The `EventBridge` Scheduler group that holds its schedules. |
-| `providers.<name>.ec2.timer.role_arn` | yes | The ARN of the role that its schedules terminate instances with. The ARN of an IAM role, such as `arn:aws:iam::123456789012:role/pumpkin-timer`. |
-| `providers.<name>.modal` |  | Or: Sandboxes in a Modal workspace, each behind Modal's TLS tunnel. The provider runs pumpkin-modal.py with `uv` from `PATH`. |
-| `providers.<name>.modal.profile` | yes | The profile of Modal's configuration file whose token reaches the workspace. |
-| `providers.<name>.modal.images` | yes | Where Modal imports images from. |
-| `providers.<name>.modal.images.registry` | yes | The `[registries.<name>]` that holds them. A name made of a-z, 0-9, `_` and `-`, starting with a letter. |
-| `providers.<name>.modal.images.repository` | yes | The repository of role images in that registry, such as `pumpkin/roles`. An OCI repository name. |
-| `providers.<name>.modal.images.secret` |  | The Modal secret for a private registry. |
-| `providers.<name>.modal.dials_from` | yes | This machine's public IPv4 address, from which alone the sandboxes' tunnels take connections. |
-| `providers.<name>.modal.classes` | yes | The classes of sandbox that the provider offers roles, by name. |
-| `providers.<name>.modal.classes.<name>.cpu_millis` | yes | The most CPU that a role placed in the class may need, in thousandths of a CPU. |
-| `providers.<name>.modal.classes.<name>.memory_bytes` | yes | The most memory that a role placed in the class may need, in bytes. |
-| `providers.<name>.modal.classes.<name>.startup_seconds` | yes | How long a sandbox's start may take. A leased runner has as long again to be frozen and collected once its lease ends. In whole seconds. |
-| `providers.<name>.modal.classes.<name>.gpu` |  | The GPUs of each sandbox. A class with GPUs is offered only to roles that need them. |
-| `providers.<name>.modal.classes.<name>.gpu.name` | yes | The GPU as Modal names it, such as `A100-80GB:2` for two. |
-| `providers.<name>.modal.classes.<name>.gpu.model` | yes | The GPU's model. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
-| `providers.<name>.modal.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
-| `providers.<name>.modal.config` |  | The absolute path of Modal's configuration file. Absent, Modal reads its own, ~/.modal.toml. |
+| `providers.<name>.program` |  | Or: Sandboxes that a program makes. |
+| `providers.<name>.program.program` | yes | The program: the name of one that Pumpkin holds, an absolute path, or `https://<address> <SHA-256>`, which is fetched once. |
+| `providers.<name>.program.images` | yes | Where the images of the sandboxes are. |
+| `providers.<name>.program.images.registry` | yes | The `[registries.<name>]` that holds them, which the provider's platform pulls them from. A name made of a-z, 0-9, `_` and `-`, starting with a letter. |
+| `providers.<name>.program.images.repository` | yes | The repository of role images, such as `pumpkin/roles`. An OCI repository name. |
+| `providers.<name>.program.classes` | yes | The classes of sandbox that the provider offers roles, by name. |
+| `providers.<name>.program.classes.<name>.cpu_millis` | yes | The most CPU that a role placed in the class may need, in thousandths of a CPU. |
+| `providers.<name>.program.classes.<name>.memory_bytes` | yes | The most memory that a role placed in the class may need, in bytes. |
+| `providers.<name>.program.classes.<name>.startup_seconds` | yes | How long a sandbox's start may take, with the first pull of its image. In whole seconds. |
+| `providers.<name>.program.classes.<name>.cpu_features` |  | Its CPU's flags. Without it, the class states none. A CPU's flag, as `/proc/cpuinfo` names it, such as `avx512f`: lowercase ASCII letters, digits and `_`, at least one. |
+| `providers.<name>.program.classes.<name>.cpu_model` |  | Its CPU's model, if it always has that one. The class then takes only roles that need it. A CPU's model, as `/proc/cpuinfo` names it in `model name`, such as `AMD EPYC 7R13 Processor`: not empty, and with no control character. |
+| `providers.<name>.program.classes.<name>.settings` |  | What the program is told for a sandbox of the class, over the provider's own settings. |
+| `providers.<name>.program.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
+| `providers.<name>.program.environment` |  | The variables of this machine's environment that it gets, beside HOME and PATH. |
+| `providers.<name>.program.settings` |  | What it is told with each call, as its guide says. Any user of the machine can read them, so name a secret only by its file. |
 | `registries` |  | The OCI registries of remote providers' images, by name. |
-| `registries.<name>.address` | yes | Where its images are pushed and pulled. An OCI registry's `host` or `host:port`, with no scheme or path, such as `ghcr.io` or an ECR endpoint. Hostnames are lowercase and IPv6 literals are canonicalized. |
+| `registries.<name>.address` | yes | Where its images are pushed and pulled, over HTTPS, or HTTP to one on this machine. An OCI registry's `host` or `host:port`, with no scheme or path, such as `ghcr.io`. Hostnames are lowercase and IPv6 literals are canonicalized. |
 | `registries.<name>.cache` |  | A repository for shared build-context images. An OCI repository name. |
-| `registries.<name>.credential_helper` |  | The credential helper that gives its logins. The suffix of a Docker credential helper, `docker-credential-<name>` on `PATH`, such as `ecr-login` or `gcr`. |
+| `registries.<name>.credential_helper` |  | The credential helper that gives its logins. The suffix of a Docker credential helper, `docker-credential-<name>` on `PATH`, such as `pass`. |
 | `upstreams` |  | The upstreams that a workflow's model route may reach, by name. Each entry of a route reaches the one upstream that serves every model it allows. |
 | `upstreams.<name>.url` | yes | The base URL of its API: the URL of the API's endpoint without the endpoint's own path, such as `https://api.anthropic.com/v1` for Anthropic's Messages API. It is https, or http to a loopback IP address, such as 127.0.0.1 but not localhost. It has no query or fragment, and loses a trailing `/`. |
 | `upstreams.<name>.key_file` | yes | The file that holds its key, below this file's directory unless the path is absolute. The route sends the key in the header that its API takes for it. |

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use schema::ir::{AssetPath, CompanionName, Name, Sha256Digest, User};
@@ -288,6 +289,20 @@ pub struct Listened {
     pub relay: Option<Endpoint>,
 }
 
+#[derive(Clone, Debug)]
+pub struct CompanionImage {
+    pub name: CompanionName,
+    pub image: ImageRef,
+    pub user: User,
+}
+
+#[derive(Debug)]
+pub struct Connected {
+    pub main: UnixStream,
+    /// In the order that the create gave them.
+    pub companions: Vec<UnixStream>,
+}
+
 /// A step of a create, timed by the provider's own monotonic clock.
 ///
 /// It lies within the create: it begins no earlier than [`Creator::create`](crate::Creator::create)
@@ -319,39 +334,12 @@ impl From<String> for SandboxId {
     }
 }
 
-/// The sandboxes that a delete failed to delete ([`Sweep::delete`](crate::Sweep::delete)), at
-/// least one, each with why.
-#[derive(Debug)]
-pub struct Undeleted(Vec<(SandboxId, String)>);
-
-impl Undeleted {
-    /// What a delete that failed each of `failed` returns: `Ok` if it failed none.
-    pub fn of(failed: Vec<(SandboxId, String)>) -> Result<(), Self> {
-        if failed.is_empty() {
-            Ok(())
-        } else {
-            Err(Self(failed))
-        }
-    }
-
-    /// Why the delete failed `id`, if it did.
-    pub fn why(&self, id: &SandboxId) -> Option<&str> {
-        let failed = self.0.iter().find(|(failed, _)| failed == id);
-        failed.map(|(_, why)| why.as_str())
-    }
-}
-
-/// Each why once, as a failure of several ids at once is the why of each.
-impl fmt::Display for Undeleted {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut said: Vec<&str> = Vec::new();
-        for (_, why) in &self.0 {
-            if !said.contains(&why.as_str()) {
-                said.push(why);
-            }
-        }
-        f.write_str(&said.join("; "))
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    Something(String),
+    /// It was deleted already, or the provider reached another place than the sandbox's.
+    Nothing,
+    Unsaid,
 }
 
 #[derive(Debug)]

@@ -23,7 +23,6 @@ pub use registry::{CredentialHelper, Registry, RegistryAddress, RegistryConfig, 
 // Bound on short daemon queries such as `buildctl debug workers`.
 const CALL_TIMEOUT: Duration = Duration::from_mins(2);
 
-// Bound on a blocking image build and export (such as `publish_sandboxd`).
 const PUSH_TIMEOUT: Duration = Duration::from_hours(2);
 
 /// Accepted single-platform image manifest media types (OCI and Docker schema 2).

@@ -183,6 +183,7 @@ name = "carrier"
 version = "0.0.0"
 dependencies = [
  "rcgen",
+ "rustix",
  "schema",
  "schemars",
  "serde_json",
@@ -219,10 +220,8 @@ version = "0.0.0"
 dependencies = [
  "carrier",
  "containerd",
- "ec2",
  "engine",
- "expect-test",
- "modal",
+ "provider-programs",
  "route",
  "runtime",
  "schema",
@@ -456,29 +455,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "ec2"
-version = "0.0.0"
-dependencies = [
- "aws",
- "base64",
- "ec2-boot",
- "embedded",
- "engine",
- "expect-test",
- "jiff",
- "placement",
- "provider",
- "ring",
- "schema",
- "schemars",
- "serde",
- "serde_json",
- "stdx",
- "test-support",
- "workspace",
-]
-
-[[package]]
 name = "ec2-boot"
 version = "0.0.0"
 dependencies = [
@@ -504,9 +480,9 @@ version = "0.0.0"
 dependencies = [
  "retention",
  "sha2",
+ "stdx",
  "tempfile",
  "voice",
- "workspace",
 ]
 
 [[package]]
@@ -593,6 +569,7 @@ version = "0.0.0"
 dependencies = [
  "config",
  "expect-test",
+ "provider-calls",
  "schema",
  "schemars",
  "serde_json",
@@ -790,26 +767,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "modal"
-version = "0.0.0"
-dependencies = [
- "embedded",
- "engine",
- "expect-test",
- "placement",
- "process",
- "provider",
- "schema",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "stdx",
- "toml",
- "workspace",
-]
-
-[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -972,11 +929,38 @@ dependencies = [
 name = "provider"
 version = "0.0.0"
 dependencies = [
- "expect-test",
  "schema",
  "serde",
  "serde_json",
  "stdx",
+]
+
+[[package]]
+name = "provider-calls"
+version = "0.0.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "stdx",
+]
+
+[[package]]
+name = "provider-programs"
+version = "0.0.0"
+dependencies = [
+ "embedded",
+ "engine",
+ "process",
+ "provider",
+ "provider-calls",
+ "schema",
+ "schemars",
+ "serde",
+ "serde_json",
+ "stdx",
+ "tempfile",
+ "test-support",
 ]
 
 [[package]]
@@ -991,7 +975,6 @@ dependencies = [
  "containerd-provider",
  "controller",
  "controller-host",
- "ec2",
  "embedded",
  "engine",
  "expect-test",
@@ -1002,11 +985,11 @@ dependencies = [
  "members",
  "mimalloc",
  "miniz_oxide",
- "modal",
  "placement",
  "process",
  "progress",
  "provider",
+ "provider-programs",
  "reap",
  "route",
  "runtime",
@@ -1025,6 +1008,15 @@ dependencies = [
  "webpki-roots",
  "workspace",
  "xflags",
+]
+
+[[package]]
+name = "pumpkin-docker"
+version = "0.0.0"
+dependencies = [
+ "provider-calls",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1053,11 +1045,9 @@ dependencies = [
 name = "reap"
 version = "0.0.0"
 dependencies = [
- "config",
  "containerd-provider",
- "ec2",
- "modal",
  "provider",
+ "provider-programs",
  "runtime",
  "rustix",
  "schema",
@@ -1065,7 +1055,6 @@ dependencies = [
  "serde_json",
  "stdx",
  "voice",
- "workspace",
 ]
 
 [[package]]
@@ -1823,6 +1812,8 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anstream",
+ "provider-calls",
+ "serde_json",
  "stdx",
  "tempfile",
  "xflags",

@@ -128,7 +128,9 @@ impl Fixture {
             }),
             Err(error) => {
                 let console = provider().console(run, &id).unwrap();
-                provider().delete(run, &[id]).unwrap();
+                provider().delete(run, &[id], &|_, _| {}, &mut |_, went| {
+                    went.unwrap();
+                });
                 Err(format!(
                     "{error}; its console ends: {}",
                     console.text.trim()
@@ -148,11 +150,11 @@ impl Fixture {
     ) -> Result<(Create, SocketDial, Pending), String> {
         let name = Name::try_from(role.to_owned()).unwrap();
         let (dial, meeting) = self.sockets.issue(&name).unwrap();
-        let image = provider()
-            .publish_image(image, &|| false)
-            .map_err(|error| error.to_string())?;
         let sandboxd = provider()
             .publish_sandboxd(sandboxd, &|| false)
+            .map_err(|error| error.to_string())?;
+        let image = provider()
+            .publish_image(image, suite_role(role).user, &sandboxd, &[], &|| false)
             .map_err(|error| error.to_string())?;
         let class = provider().ready().classes.keys().next().unwrap().clone();
         let by = from_now(declared_startup());
@@ -192,13 +194,11 @@ impl Drop for Fixture {
                 {
                     eprintln!("the logs of run {} can't be shown: {error}", run.as_str());
                 }
-                let listed = provider.list(run);
-                let deleted = listed.and_then(|listed| {
-                    let deleted = provider.delete(run, &ids(listed));
-                    deleted.map_err(|error| error.to_string())
-                });
-                if let Err(error) = deleted {
-                    eprintln!("run {} can't be cleaned up: {error}", run.as_str());
+                let left = |error| eprintln!("run {} can't be cleaned up: {error}", run.as_str());
+                let mut each = |_: &_, went: Result<_, _>| went.map_or_else(left, |_| ());
+                match provider.list(run) {
+                    Ok(listed) => provider.delete(run, &ids(listed), &|_, _| {}, &mut each),
+                    Err(error) => left(error),
                 }
             }
         }

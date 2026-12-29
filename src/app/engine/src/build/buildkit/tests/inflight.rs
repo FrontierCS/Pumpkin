@@ -109,7 +109,7 @@ fn wait_until(timeout: Duration, check: impl Fn() -> bool, what: &str) {
 }
 
 fn loopback_targets(addr: &str) -> RegistryTargets {
-    let registry = Registry::loopback_http(RegistryConfig {
+    let registry = Registry::new(RegistryConfig {
         address: RegistryAddress::try_from(addr.to_owned()).unwrap(),
         credential_helper: None,
         cache: None,

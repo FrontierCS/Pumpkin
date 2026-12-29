@@ -226,11 +226,18 @@ fn phase(progress: &Progress, at: Duration) -> Phase {
     // Once the work phase has ended, the core ends the run by its hard end.
     if let Some(work_end) = *work_end {
         if let Some(call) = calls.iter().find(|call| call.of == CallOf::Final) {
+            let (since, bound) = match &call.end {
+                // The delete of its sandbox goes on for as long as the provider can't be reached.
+                Some((at, ..)) => (*at, None),
+                None => (
+                    call.sandbox.asked,
+                    call_bound(call).map(|bound| bound.min(*hard_end)),
+                ),
+            };
             return Phase {
                 name: "final call".to_owned(),
-                since: call.sandbox.asked,
-                // The core collects what the final call left by the hard end at the latest.
-                bound: call_bound(call).map(|bound| bound.min(*hard_end)),
+                since,
+                bound,
                 doing: on(call) + &flying,
             };
         }
@@ -255,7 +262,7 @@ fn phase(progress: &Progress, at: Duration) -> Phase {
         return Phase {
             name: "ending".to_owned(),
             since: work_end,
-            bound: Some(*hard_end),
+            bound: (waited.is_empty() || at < *hard_end).then_some(*hard_end),
             doing: doing + &flying,
         };
     }
@@ -718,6 +725,13 @@ fn sandboxes(progress: &Progress) -> String {
                 }
                 (created, deleted) => write!(placed, ", {created} created, {deleted} deleted"),
             };
+            if used.missed > 0 {
+                let _ = write!(
+                    placed,
+                    ", and nothing was found to delete of {} that had run: see whether any still does",
+                    used.missed
+                );
+            }
             placed
         })
         .collect();
@@ -792,6 +806,10 @@ fn milestones(progress: &Progress) -> Vec<String> {
                 format!("{} ended: {ended}{over_budget}", call_name(call)),
             ));
         }
+    }
+    for (at, sandbox, said) in &progress.waits {
+        let said = Text::line(said);
+        milestones.push((*at, format!("waiting for sandbox {sandbox}: {said}")));
     }
     // By time, stably, so that a call asked and ended at once keeps its order.
     milestones.sort_by_key(|(at, _)| *at);

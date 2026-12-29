@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use expect_test::expect;
-use provider::{Listed, RunTag, SandboxId, Sweep, Undeleted};
+use provider::{Each, Found, Listed, RunTag, SandboxId, Sweep, Tell};
 use runtime::{Reaped, Record};
 use schema::ir::Name;
 use serde_json::{Value, json};
@@ -38,10 +38,10 @@ impl Noting {
 }
 
 impl Sweep for Noting {
-    fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
+    fn delete(&self, run: &RunTag, ids: &[SandboxId], tell: &Tell<'_>, each: &mut Each<'_>) {
         let named: Vec<&str> = ids.iter().map(SandboxId::as_str).collect();
         self.deletes.borrow_mut().push(named.join(", "));
-        self.sim.delete(run, ids)
+        self.sim.delete(run, ids, tell, each);
     }
 
     fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String> {
@@ -110,6 +110,23 @@ fn a_malformed_provider_report_prevents_cleanup() {
     let error = record.reap(&[]).unwrap_err();
     assert!(error.contains(PROVIDER), "{error}");
     assert!(record.dir().join("sockets").is_dir());
+}
+
+#[test]
+fn a_sandbox_whose_start_may_go_on_stays_to_be_reaped() {
+    let runs = TestDir::new();
+    let record = lost_run(&runs, &["a"]);
+    let name = Name::from_static(PROVIDER);
+    let provider = Noting::new();
+    for (until, gone) in [(u64::MAX, false), (1, true)] {
+        let until = until.to_string();
+        let held = json!({"provider": PROVIDER, "id": "a", "starting_until_unix_ns": until});
+        let job = record.dir().join("jobs/0/sandbox.json");
+        fs::write(job, held.to_string()).unwrap();
+        let reaped = record.reap(&[(&name, &provider)]).unwrap();
+        assert_eq!(reaped.failed.is_none(), gone, "{:?}", reaped.failed);
+        assert_eq!(provider.deletes.take(), ["a"]);
+    }
 }
 
 #[test]
@@ -182,17 +199,16 @@ impl Sweep for Inventory {
             .collect())
     }
 
-    fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
+    fn delete(&self, run: &RunTag, ids: &[SandboxId], _tell: &Tell<'_>, each: &mut Each<'_>) {
         assert_eq!(run.as_str(), ENDED);
-        let mut failures = Vec::new();
         for id in ids {
             if self.blocked.get() == Some(id.as_str()) {
-                failures.push((id.clone(), "delete unavailable".into()));
+                each(id, Err("delete unavailable".into()));
             } else {
                 self.live.borrow_mut().retain(|held| held != id);
+                each(id, Ok(Found::Unsaid));
             }
         }
-        Undeleted::of(failures)
     }
 }
 
@@ -240,7 +256,7 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     assert_eq!(
         last.ended
             .iter()
-            .map(|(_, id)| id.as_str())
+            .map(|(_, id, _)| id.as_str())
             .collect::<Vec<_>>(),
         ["a", "b"]
     );
@@ -329,7 +345,7 @@ fn reaps_ended() {
             assert!(
                 sandboxes == [(name.clone(), Vec::new())] && sockets.is_none() && failed.is_none()
             );
-            let ended: Vec<&str> = ended.iter().map(|(_, id)| id.as_str()).collect();
+            let ended: Vec<&str> = ended.iter().map(|(_, id, _)| id.as_str()).collect();
             let deletes = noting.deletes.take();
             lines.push(format!(
                 "the {reap} reap of {id}: ended {ended:?}; lost: {lost}; deletes: {deletes:?}"

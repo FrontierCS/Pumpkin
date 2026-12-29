@@ -2,7 +2,7 @@
 
 Install a controller, manage member access and check that a member reaches it.
 
-For setup and upgrades, follow the instructions for your host in the [AWS](examples/aws/controller/README.md) or [containerd](../deploy/containerd/README.md) deployment guide.
+For setup and upgrades, follow the guide for [containerd](../deploy/containerd/README.md), or copy an [example](examples/README.md).
 
 ## Installing
 

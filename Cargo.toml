@@ -6,7 +6,6 @@ resolver = "3"
 edition = "2024"
 
 [workspace.dependencies]
-aws = { path = "src/libs/aws" }
 carrier = { path = "src/app/carrier" }
 config = { path = "src/app/config" }
 containerd = { path = "src/app/containerd" }
@@ -16,8 +15,6 @@ controller-host = { path = "src/app/controller-host" }
 controller-link = { path = "src/app/controller-link" }
 controller-protocol = { path = "src/app/controller-protocol" }
 decision = { path = "src/app/decision" }
-ec2 = { path = "src/providers/ec2" }
-ec2-boot = { path = "src/providers/ec2-boot" }
 embedded = { path = "src/app/embedded" }
 engine = { path = "src/app/engine" }
 gateway = { path = "src/app/gateway" }
@@ -26,11 +23,12 @@ install = { path = "src/app/install" }
 jobs = { path = "src/app/jobs" }
 lang = { path = "src/app/lang" }
 members = { path = "src/app/members" }
-modal = { path = "src/providers/modal" }
 placement = { path = "src/app/placement" }
 process = { path = "src/libs/process" }
 progress = { path = "src/app/progress" }
 provider = { path = "src/app/provider" }
+provider-calls = { path = "src/libs/provider-calls" }
+provider-programs = { path = "src/app/provider-programs" }
 reap = { path = "src/app/reap" }
 recipe = { path = "src/libs/recipe" }
 retention = { path = "src/app/retention" }
@@ -56,7 +54,6 @@ mimalloc = "0.1.52"
 miniz_oxide = "0.9.1"
 prost = "0.14.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring"] }
-ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
 rustix = "1.1.6"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }

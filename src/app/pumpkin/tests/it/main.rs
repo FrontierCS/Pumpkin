@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::fmt::{Display, Write as _};
 use std::fs::Permissions;
 use std::io::Read;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
@@ -43,8 +43,6 @@ mod view;
 mod wait;
 
 const PUMPKIN: &str = env!("CARGO_BIN_EXE_pumpkin");
-
-const AWS_GUARD: &str = "no-aws";
 
 const UNSET: [&str; 3] = ["CLICOLOR_FORCE", "COLUMNS", "NO_COLOR"];
 
@@ -104,9 +102,6 @@ impl Scratch {
         fs::set_permissions(&repo, Permissions::from_mode(0o755)).unwrap();
         let scratch = Self(fs::canonicalize(repo).unwrap(), dir);
         install(&scratch, ".pumpkin/bin");
-        let guard = scratch.0.with_file_name(AWS_GUARD);
-        fs::create_dir(&guard).unwrap();
-        symlink("/bin/false", guard.join("aws")).unwrap();
         scratch
     }
 
@@ -195,10 +190,6 @@ impl Scratch {
         for name in UNSET {
             command.env_remove(name);
         }
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let poisoned =
-            iter::once(self.0.with_file_name(AWS_GUARD)).chain(std::env::split_paths(&path));
-        command.env("PATH", std::env::join_paths(poisoned).unwrap());
         command
     }
 }
@@ -365,14 +356,6 @@ fn invocation(command: &Command) -> String {
         None if UNSET.iter().any(|unset| name == *unset) => None,
         Some(value) if name == "HOME" && Path::new(value).ends_with("home") => None,
         Some(value) if name == "XDG_CACHE_HOME" && Path::new(value) == cache() => None,
-        Some(value)
-            if name == "PATH"
-                && std::env::split_paths(value)
-                    .next()
-                    .is_some_and(|dir| dir.ends_with(AWS_GUARD)) =>
-        {
-            None
-        }
         Some(value) => Some(format!("{}={} ", name.display(), value.display())),
         None => Some(format!("env --unset={} ", name.display())),
     });
@@ -755,16 +738,16 @@ fn lease_places(prices: Prices) -> Value {
     let route = |model: &str, served: Value| json!([{ "api": "responses", "upstream": "gateway", "models": { model: served } }]);
     json!({
         "roles": {
-            "solver": place("aws", "judge"),
-            "cpu": place("aws", "judge"),
-            "box": place("aws", "box"),
-            "trainer": place("modal", "a100_80"),
-            "scorer": place("modal", "a100_80"),
-            "gpu": place("modal", "a100_80"),
+            "solver": place("cloud", "judge"),
+            "cpu": place("cloud", "judge"),
+            "box": place("cloud", "box"),
+            "trainer": place("gpus", "a100_80"),
+            "scorer": place("gpus", "a100_80"),
+            "gpu": place("gpus", "a100_80"),
         },
         "providers": {
-            "aws": { "classes": { "judge": class(120, 0.3672), "box": { "startup_seconds": 60 } } },
-            "modal": { "classes": { "a100_80": class(1800, 2.5) } },
+            "cloud": { "classes": { "judge": class(120, 0.3672), "box": { "startup_seconds": 60 } } },
+            "gpus": { "classes": { "a100_80": class(1800, 2.5) } },
         },
         "routes": {
             "solver": route("model-a", model_a),
@@ -943,9 +926,8 @@ fn whole_log() -> Vec<Value> {
         "end": { "moved": { "bytes": 1, "entries": 1 } },
     });
     let closing = json!({ "kind": "op_arrived", "request": { "kind": "lease_close", "lease": 1 } });
-    let unstarted = "the job's sandbox didn't start: Modal refused the helper's `create`: \
-                     ResourceExhaustedError: Insufficient capacity to create sandbox: fix what \
-                     Modal reports";
+    let unstarted = "the job's sandbox didn't start: `pumpkin-cloud` made no sandbox: it has no \
+                     GPU left: ask for more";
     let final_call = json!([{
         "kind": "start_final_call", "job": 4, "selections": [{"role":"solver","selection":payload()}], "timeout_ns": "900000000000",
     }]);
@@ -1109,7 +1091,7 @@ fn write_run(
         };
         if let Some(sandbox) = sandbox {
             let deleted =
-                json!({ "provider": "aws", "id": sandbox, "delete": { "state": "deleted" } });
+                json!({ "provider": "cloud", "id": sandbox, "delete": { "state": "deleted" } });
             scratch.write(&format!("runs/{id}/{sandbox}/sandbox.json"), &deleted);
         }
     }
@@ -1183,38 +1165,6 @@ fn containerd_report(socket: &Path, namespace: &str) -> Value {
     )
 }
 
-fn ec2_report(region: &str, account: &str, group: &str) -> Value {
-    let registry = format!("{account}.dkr.ecr.{region}.amazonaws.com");
-    written::<ec2::Recorded>(
-        "ec2",
-        json!({
-            "region": region,
-            "account": account,
-            "caller": format!("arn:aws:iam::{account}:user/operator"),
-            "repositories": {
-                "roles": format!("{registry}/pumpkin/roles"),
-                "sandboxd": format!("{registry}/pumpkin/sandboxd"),
-            },
-            "timer_group": group,
-            "timer_role_arn": format!("arn:aws:iam::{account}:role/pumpkin-timer"),
-        }),
-    )
-}
-
-fn modal_report(workspace: &str, name: &str, id: &str) -> Value {
-    written::<modal::Recorded>(
-        "modal",
-        json!({
-            "profile": "sim",
-            "workspace": workspace,
-            "environment": { "name": name, "id": id },
-            "images": { "secret": null },
-            "repository": "registry.example/pumpkin/roles",
-            "dials_from": "192.0.2.1",
-        }),
-    )
-}
-
 fn workflow(image: &str, argv: &[&str]) -> Value {
     let mut ir = test_support::unrouted();
     ir["roles"][0]["runtime"]["agent"]["command"]["argv"] = json!(argv);
@@ -1244,15 +1194,16 @@ const BUILDKIT: &str = "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock
 
 const LOCAL: &str = "[providers.local.containerd]\n";
 
-const EC2: &str = r#"[registries.aws]
-address = "123456789012.dkr.ecr.us-west-1.amazonaws.com"
-credential_helper = "ecr-login"
+const CLOUD: &str = r#"[registries.cloud]
+address = "registry.example"
 
-[providers.aws.ec2]
-region = "us-west-1"
-classes = { agent = { template = "lt-0aaaaaaaaaaaaaaaa", version = 7, vcpus = 32, memory_mib = 262144 }, judge = { template = "lt-0bbbbbbbbbbbbbbbb", version = 2, vcpus = 8, memory_mib = 16384 } }
-images = { registry = "aws", roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }
-timer = { group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
+[providers.cloud.program]
+program = "/nowhere/cloud"
+images = { registry = "cloud", repository = "pumpkin/roles" }
+
+[providers.cloud.program.classes]
+agent = { cpu_millis = 32000, memory_bytes = 262144000000, startup_seconds = 1800 }
+judge = { cpu_millis = 8000, memory_bytes = 16384000000, startup_seconds = 1800 }
 "#;
 
 fn install(scratch: &Scratch, dir: &str) -> PathBuf {

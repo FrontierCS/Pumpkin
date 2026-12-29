@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 
 use process::{Bound, Environment, Run};
 use recipe::Given;
-use schema::ir::{Image, Sha256Digest};
-use schema::sandbox::RelativePath;
+use schema::ir::{Asset, Image, Sha256Digest, User};
+use schema::sandbox::{RelativePath, SANDBOXD_PATH, pumpkin_dir};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, WaitError};
@@ -26,7 +26,7 @@ mod inflight;
 
 pub use inflight::{PendingBuild, TryStarted};
 
-const SANDBOXD_FORM: &str = "pumpkin-sandboxd/2";
+const WHOLE_FORM: &str = "pumpkin-whole/1";
 
 const CONTEXT_LOCAL: &str = "context";
 
@@ -307,19 +307,27 @@ impl BuildKit {
         process::spawn_group(&mut command, Stdio::null(), file.into(), errors.into())
     }
 
-    pub fn publish_sandboxd(
+    pub fn publish_whole(
         &self,
-        binaries: &[(&str, &Path)],
+        image: &Image,
+        user: User,
+        (binaries, assets): (&[(&str, &Path)], &[Asset]),
         target: &RegistryTarget,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<String, WaitError> {
+        let whole = Whole {
+            base: target.registry.reference(&target.repository, image),
+            user,
+            binaries,
+            assets,
+        };
         if interrupted() {
             return Err(WaitError::Interrupted);
         }
         let platform = Platform::sandboxd();
         self.check_platform_supported(&platform)
             .map_err(WaitError::Failed)?;
-        let tag = sandboxd_tag(binaries).map_err(WaitError::Failed)?;
+        let tag = whole.tag().map_err(WaitError::Failed)?;
         if let Some(found) = registry::tag_digest(&target.registry, &target.repository, &tag)
             .map_err(WaitError::Failed)?
         {
@@ -329,12 +337,18 @@ impl BuildKit {
             return Err(WaitError::Interrupted);
         }
         let scratch = Scratch::make(&self.dir, &Staging::InEngineDir).map_err(WaitError::Failed)?;
-        let built = stage_sandboxd(&scratch.context(), binaries)
-            .and_then(|()| self.build_sandboxd_in(&scratch, target, &tag));
-        scratch.remove(built).map_err(WaitError::Failed)
+        let built = (whole.stage(&scratch.context()))
+            .and_then(|()| self.build_whole_in(&scratch, target, &tag));
+        scratch.remove(built).map_err(|error| {
+            if interrupted() {
+                WaitError::Interrupted
+            } else {
+                WaitError::Failed(error)
+            }
+        })
     }
 
-    fn build_sandboxd_in(
+    fn build_whole_in(
         &self,
         scratch: &Scratch,
         target: &RegistryTarget,
@@ -354,7 +368,9 @@ impl BuildKit {
         let mut command = self.build_command(scratch, &launch)?;
         match process::run(
             &mut command,
-            Run::new(Bound::Within(PUSH_TIMEOUT)).named("buildctl build"),
+            Run::new(Bound::Within(PUSH_TIMEOUT))
+                .named("buildctl build")
+                .interruptible(),
         ) {
             Ok(_) => {
                 let bytes = fs::read(&metadata).context(metadata.display())?;
@@ -368,7 +384,7 @@ impl BuildKit {
                     return Ok(target.registry.reference(&target.repository, &found));
                 }
                 Err(format!(
-                    "building and pushing sandboxd image `{target_ref}` failed: {}",
+                    "building and pushing image `{target_ref}` failed: {}",
                     fix_reported(&error)
                 ))
             }
@@ -620,47 +636,119 @@ fn write_docker_config(
     Ok(())
 }
 
-fn sandboxd_tag(binaries: &[(&str, &Path)]) -> Result<Tag, String> {
-    let mut hasher = Sha256::new();
-    hasher.update(SANDBOXD_FORM.as_bytes());
-    hasher.update(b"\n");
-    for &(in_image, path) in binaries {
-        if in_image.is_empty()
-            || !in_image.starts_with('/')
-            || in_image.contains(|c: char| c.is_whitespace() || c.is_control())
-        {
-            return Err(format!(
-                "`{}` is not a valid absolute image path for sandboxd",
-                in_image.escape_debug()
-            ));
-        }
-        let sha = file_sha256(path).context(path.display())?;
-        hasher.update(in_image.as_bytes());
-        hasher.update(b" ");
-        hasher.update(hex(sha).as_bytes());
-        hasher.update(b"\n");
-    }
-    let digest = Sha256Digest::from(<[u8; 32]>::from(hasher.finalize()));
-    Ok(Tag::from(&digest))
+struct Whole<'a> {
+    base: String,
+    user: User,
+    binaries: &'a [(&'a str, &'a Path)],
+    assets: &'a [Asset],
 }
 
-fn stage_sandboxd(stage: &Path, binaries: &[(&str, &Path)]) -> Result<(), String> {
-    fs::create_dir(stage).context(stage.display())?;
-    fs::set_permissions(stage, Permissions::from_mode(0o755)).context(stage.display())?;
-    let mut recipe = String::from("FROM scratch\n");
-    for (index, &(in_image, path)) in binaries.iter().enumerate() {
-        let name = format!("bin{index}");
-        let dst = stage.join(&name);
-        fs::copy(path, &dst).context(format!("{} to {}", path.display(), dst.display()))?;
-        fs::set_permissions(&dst, Permissions::from_mode(0o755)).context(dst.display())?;
-        set_build_time(&dst)?;
-        let _ = writeln!(recipe, "COPY {name} {in_image}");
+// A layer for each file would soon be more than an image may have, or than a build can mount.
+const FILES_IN_LAYER: usize = 100;
+
+impl Whole<'_> {
+    fn tag(&self) -> Result<Tag, String> {
+        let Self {
+            base,
+            user,
+            binaries,
+            assets,
+        } = self;
+        let mut hasher = Sha256::new();
+        let User { uid, gid } = user;
+        hasher.update(format!("{WHOLE_FORM}\n{base} {uid}:{gid}\n").as_bytes());
+        for &(in_image, path) in *binaries {
+            if in_image.is_empty()
+                || !in_image.starts_with('/')
+                || in_image.contains(|c: char| c.is_whitespace() || c.is_control())
+            {
+                return Err(format!(
+                    "`{}` is not a valid absolute image path for sandboxd",
+                    in_image.escape_debug()
+                ));
+            }
+            let sha = file_sha256(path).context(path.display())?;
+            hasher.update(in_image.as_bytes());
+            hasher.update(b" ");
+            hasher.update(hex(sha).as_bytes());
+            hasher.update(b"\n");
+        }
+        for Asset { path: at, files } in *assets {
+            for file in files.as_slice() {
+                hasher.update(format!("{at}\n{}  {}\n", file.sha256.hex(), file.path).as_bytes());
+            }
+        }
+        let digest = Sha256Digest::from(<[u8; 32]>::from(hasher.finalize()));
+        Ok(Tag::from(&digest))
     }
-    let dockerfile = stage.join("Dockerfile");
-    fs::write(&dockerfile, &recipe).context(dockerfile.display())?;
-    set_build_time(&dockerfile)?;
-    set_build_time(stage)?;
-    Ok(())
+
+    fn stage(&self, stage: &Path) -> Result<(), String> {
+        let Self {
+            base,
+            user,
+            binaries,
+            assets,
+        } = self;
+        fs::create_dir(stage).context(stage.display())?;
+        fs::set_permissions(stage, Permissions::from_mode(0o755)).context(stage.display())?;
+        let mut recipe = String::new();
+        let mut held = String::new();
+        let layers = assets.iter().flat_map(|asset| {
+            let layers = asset.files.as_slice().chunks(FILES_IN_LAYER);
+            layers.map(|files| (&asset.path, files))
+        });
+        for (index, (at, files)) in layers.enumerate() {
+            let _ = writeln!(recipe, "FROM scratch AS assets{index}");
+            for file in files {
+                let from = literal(file.url.as_str());
+                let from_to = serde_json::json!([from, literal(&format!("/held/{}", file.path))]);
+                // BuildKit gives the directories in the file's path this mode too.
+                let _ = writeln!(
+                    recipe,
+                    "ADD --checksum={} --chmod=0555 {from_to}",
+                    file.sha256
+                );
+            }
+            let to = serde_json::json!(["/held", literal(at.as_str())]);
+            // Linked, its layer is the same whatever is below it, so that another image or `sandboxd`
+            // doesn't push and pull it again.
+            let _ = writeln!(held, "COPY --link --from=assets{index} {to}");
+        }
+        let _ = writeln!(recipe, "FROM {base}");
+        for (index, &(in_image, path)) in binaries.iter().enumerate() {
+            let name = format!("bin{index}");
+            let dst = stage.join(&name);
+            fs::copy(path, &dst).context(format!("{} to {}", path.display(), dst.display()))?;
+            fs::set_permissions(&dst, Permissions::from_mode(0o755)).context(dst.display())?;
+            set_build_time(&dst)?;
+            let _ = writeln!(recipe, "COPY {name} {in_image}");
+        }
+        let User { uid, gid } = user;
+        let pumpkin = pumpkin_dir();
+        let mut clear = vec![SANDBOXD_PATH.to_owned(), "clear".to_owned()];
+        clear.extend([format!("{uid}:{gid}"), pumpkin.to_string()]);
+        clear.extend(assets.iter().map(|asset| asset.path.to_string()));
+        let clear = serde_json::json!(clear);
+        let _ = writeln!(recipe, "USER 0:0\nRUN --network=none {clear}\n{held}");
+        let empty = stage.join("empty");
+        fs::create_dir(&empty).context(empty.display())?;
+        set_build_time(&empty)?;
+        let _ = writeln!(recipe, "COPY --chown={uid}:{gid} empty {pumpkin}");
+        // Or a platform would make the image's own again, which may be below an asset's path.
+        let _ = writeln!(recipe, "WORKDIR /");
+        // An image's own check would run beside the role's commands.
+        let _ = writeln!(recipe, "USER {uid}:{gid}\nENTRYPOINT []\nHEALTHCHECK NONE");
+        let dockerfile = stage.join("Dockerfile");
+        fs::write(&dockerfile, &recipe).context(dockerfile.display())?;
+        set_build_time(&dockerfile)?;
+        set_build_time(stage)?;
+        Ok(())
+    }
+}
+
+/// BuildKit reads variables and quotes in a path or an address even where JSON gives it.
+fn literal(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]

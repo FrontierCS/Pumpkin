@@ -82,6 +82,10 @@ pub fn line(agent: &AgentSpan) -> String {
     if let Some(work_end) = agent.work_end {
         let _ = write!(line, "; its work ended at {}", clock(work_end));
     }
+    if let Some(why) = &agent.uncollected {
+        let why = Text::line(why);
+        let _ = write!(line, "; not all that it left was collected: {why}");
+    }
     line
 }
 
