@@ -27,7 +27,7 @@ fn ready(transport: &mut Transport, want: Interest, by: Deadline) -> io::Result<
 
 const RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
 
-fn respond(mut peer: impl Read + Write, request: &[u8]) -> io::Result<()> {
+fn respond(peer: &mut (impl Read + Write), request: &[u8]) -> io::Result<()> {
     let mut received = vec![0; request.len()];
     peer.read_exact(&mut received)?;
     assert_eq!(received, request);
@@ -87,7 +87,7 @@ fn http_and_https_on_readiness() -> io::Result<()> {
         b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 32768\r\n\r\n".to_vec();
     request.resize(request.len() + 32768, b'a');
     let bundled = Client::trusting_der([Vec::new(), edge::root()])?;
-    for client in [None, Some(Client::trusting(&edge::root())?), Some(bundled)] {
+    for client in [None, Some(bundled)] {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let secure = client.is_some();
         let transport = Transport::connect(
@@ -95,18 +95,20 @@ fn http_and_https_on_readiness() -> io::Result<()> {
             client.as_ref().map(|client| (client, edge::NAME)),
         )?;
         let (socket, _) = listener.accept()?;
+        let request = &request;
         thread::scope(|scope| {
-            let server = scope.spawn(|| {
+            let mut socket = socket;
+            let server = scope.spawn(move || {
                 if secure {
-                    respond(
-                        edge::server().accept(socket, Deadline::after(HUNG))?,
-                        &request,
-                    )
+                    let mut secured = edge::server().accept(socket)?;
+                    respond(&mut secured, request)?;
+                    secured.conn.send_close_notify();
+                    secured.flush()
                 } else {
-                    respond(socket, &request)
+                    respond(&mut socket, request)
                 }
             });
-            exchange(transport, secure, &request)?;
+            exchange(transport, secure, request)?;
             server.join().unwrap()
         })?;
     }
@@ -141,7 +143,7 @@ fn a_silent_tls_peer_leaves_the_caller_free_to_do_other_io() -> io::Result<()> {
     let address = listener.local_addr()?;
     let mut silent = Transport::connect(
         address,
-        Some((&Client::trusting(&edge::root())?, edge::NAME)),
+        Some((&Client::trusting_der([edge::root()])?, edge::NAME)),
     )?;
     let (peer, _) = listener.accept()?;
     let by = Deadline::after(HUNG);
@@ -178,14 +180,17 @@ fn rejects_untrusted_roots_and_mismatched_names_before_upload() -> io::Result<()
     assert!(Client::trusting_der([vec![0]]).is_err());
     for (client, name) in [
         (Client::web_pki(), edge::NAME),
-        (Client::trusting(&edge::root())?, "not-localhost.example"),
-        (Client::trusting(&edge::root())?, "127.0.0.1"),
+        (
+            Client::trusting_der([edge::root()])?,
+            "not-localhost.example",
+        ),
+        (Client::trusting_der([edge::root()])?, "127.0.0.1"),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let mut transport = Transport::connect(listener.local_addr()?, Some((&client, name)))?;
         let (socket, _) = listener.accept()?;
         let by = Deadline::after(HUNG);
-        let server = thread::spawn(move || edge::server().accept(socket, by));
+        let server = thread::spawn(move || edge::server().accept(socket));
         let error = ready(&mut transport, Interest::Write, by).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
         drop(transport);

@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use placement::{ByProvider, Placed};
-use provider::{AssetDigest, AssetRef, Assets, HeldAsset, Provider, PublishedAsset, RunTag};
+use provider::{AssetDigest, AssetRef, Assets, HeldAsset, Provider, PublishedAsset};
 use schema::ir::{Asset, AssetFiles, Name, Sha256Digest};
-use schema::workflow::{At, ParseError, RoleId};
+use schema::workflow::RoleId;
 use sha2::{Digest as _, Sha256};
 use stdx::time::{Clock as _, Machine};
 
@@ -31,37 +31,7 @@ pub fn holding<'p>(placed: &Placed, providers: &ByProvider<&'p dyn Provider>) ->
     Holding(holding)
 }
 
-pub fn unheld(placed: &Placed, holding: &Holding<'_>) -> Vec<ParseError> {
-    let workflow = placed.workflow();
-    let mut unheld = Vec::new();
-    for (&role, &assets) in &holding.0 {
-        let sandbox = workflow.sandbox(role);
-        let on = &placed.placement(role).provider;
-        for (index, Asset { path, files: _ }) in sandbox.assets.iter().enumerate() {
-            if let Err(why) = assets.holds(path) {
-                let at = sandbox.at().token("assets").token(index).token("path");
-                unheld.push(ParseError {
-                    at: At {
-                        ir: at,
-                        source: None,
-                    },
-                    message: format!(
-                        "role `{}` holds an asset at `{path}`, where provider `{on}` holds none: \
-                         {why}",
-                        sandbox.name
-                    ),
-                    label: None,
-                    why: Vec::new(),
-                    help: Vec::new(),
-                });
-            }
-        }
-    }
-    unheld
-}
-
 pub fn publish(
-    run: &RunTag,
     placed: &Placed,
     holding: &Holding<'_>,
 ) -> Result<(Held, Vec<AssetPublished>), Stopped> {
@@ -79,7 +49,7 @@ pub fn publish(
                     let digest = &entry.key().1;
                     let began = Machine.now();
                     let PublishedAsset { reference, fetched } = interruption::publish(
-                        |interrupted| assets.publish_asset(run, digest, files, interrupted),
+                        |interrupted| assets.publish_asset(digest, files, interrupted),
                         format_args!(
                             "publishing role `{}`'s asset at `{path}`, {digest}, on provider `{on}` \
                              failed",

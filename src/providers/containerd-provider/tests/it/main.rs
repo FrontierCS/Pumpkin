@@ -27,7 +27,7 @@ use engine::{
 };
 use expect_test::{Expect, expect};
 use gateway::{Arrival, IncomingModelRequest, Op, Process, Put, Session};
-use provider::{Create, Created, Creator, Provider, Reservation, Role, RunTag, SandboxId, Sweep};
+use provider::{Create, Creator, Provider, Reservation, Role, RunTag, SandboxId, Sweep};
 use recipe::Given;
 use schema::frame::MAX_MESSAGE_BYTES;
 use schema::ir::{AbsolutePath, Argv, Container, Env, EnvVar, Image, Mode, Name, Resources};
@@ -105,7 +105,7 @@ impl Fixture {
     ) -> Result<Started, String> {
         let run = &create.run;
         let by = startup();
-        let Created { id, phases: _ } = provider().create(create, dial)?;
+        let id = provider().create(create, dial)?;
         let accepted = test_support::open(
             meeting,
             by,
@@ -751,7 +751,7 @@ fn console() {
             let published =
                 fixture.publish(&fixture.run, "stand-in", &stand_in, &image(), false, false);
             let (create, dial, _) = published.unwrap();
-            let Created { id, phases: _ } = provider().create(&create, dial).unwrap();
+            let id = provider().create(&create, dial).unwrap();
             client()
                 .wait_task(id.as_str(), Duration::from_secs(30))
                 .unwrap();

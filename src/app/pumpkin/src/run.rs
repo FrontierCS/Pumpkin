@@ -6,7 +6,6 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use carrier::Dialer;
 use containerd_provider::Containerd;
 use embedded::Embedded;
 use engine::{BuildKit, BuildKitConfig, Registry, RegistryTarget};
@@ -166,11 +165,9 @@ pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     }
     say_publishing(&id, &placed_on);
     driver::locked(&id)?;
-    let dialer = Dialer::new(tls::Client::trusting_roots(webpki_roots::TLS_SERVER_ROOTS));
     let bodies = Bodies::new(&sources, &run.args);
     let executed = prepared.execute(
         &sandboxd,
-        &dialer,
         &bodies,
         || driver::announce(&dir),
         || driver::used(unit.as_deref()),

@@ -49,14 +49,6 @@ const READONLY_PATHS: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NetworkMode {
-    /// Fresh private network namespace with loopback only.
-    None,
-    /// Existing persisted network namespace at this host path (e.g. EC2).
-    Namespace(AbsolutePath),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindMount {
     pub source: AbsolutePath,
     pub destination: AbsolutePath,
@@ -71,7 +63,6 @@ pub struct Confinement {
     pub cpuset: Option<String>,
     pub memory_bytes: NonZeroU64,
     pub pids_limit: NonZeroU32,
-    pub network: NetworkMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,7 +148,7 @@ struct OciMount {
 struct OciLinux<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     cgroups_path: Option<&'a str>,
-    namespaces: Vec<OciNamespace<'a>>,
+    namespaces: Vec<OciNamespace>,
     resources: OciResources<'a>,
     masked_paths: &'static [&'static str],
     readonly_paths: &'static [&'static str],
@@ -165,11 +156,9 @@ struct OciLinux<'a> {
 }
 
 #[derive(Serialize)]
-struct OciNamespace<'a> {
+struct OciNamespace {
     #[serde(rename = "type")]
     kind: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -373,7 +362,10 @@ fn build_linux<'a>(
 
     Ok(OciLinux {
         cgroups_path,
-        namespaces: build_namespaces(&confinement.network),
+        // A network namespace of its own has loopback alone.
+        namespaces: ["pid", "ipc", "uts", "mount", "cgroup", "network"]
+            .map(|kind| OciNamespace { kind })
+            .into(),
         resources: OciResources {
             devices: [OciDeviceCgroup {
                 allow: false,
@@ -398,20 +390,4 @@ fn build_linux<'a>(
         readonly_paths: READONLY_PATHS,
         seccomp: default_seccomp_x86_64(),
     })
-}
-
-fn build_namespaces(network: &NetworkMode) -> Vec<OciNamespace<'_>> {
-    let mut namespaces: Vec<OciNamespace<'_>> = ["pid", "ipc", "uts", "mount", "cgroup"]
-        .into_iter()
-        .map(|kind| OciNamespace { kind, path: None })
-        .collect();
-    let net_path = match network {
-        NetworkMode::None => None,
-        NetworkMode::Namespace(path) => Some(path.as_str()),
-    };
-    namespaces.push(OciNamespace {
-        kind: "network",
-        path: net_path,
-    });
-    namespaces
 }

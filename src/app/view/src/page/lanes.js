@@ -153,12 +153,11 @@ export function drawLanes(node, data, jobs, view, picked, change, pick, pickFail
 // The start of a sandbox whose log timed it: one bar from when the core asked for it until it
 // started, or until `end` while it hasn't. Its parts are shades of the lane's colour: waiting for
 // the create, the create, meeting the gateway and setting up. The lanes have no zoom, so the bar
-// can be a pixel wide, and a phase of the create narrower still: one card for the whole bar lists
-// every part and phase.
+// can be a pixel wide: one card for the whole bar lists every part.
 /** @param {Lane} lane @param {SandboxStart} start @param {number} end @param {Array<[string, string]>} where @param {{ at: (seconds: number) => string, width: (from: number, to: number) => string }} scale @param {string[] | undefined} held */
 function startBar(lane, start, end, where, scale, held) {
   const { asked, started, gone } = lane.sandbox;
-  const { began, created, met, phases, more_phases } = start;
+  const { began, created, met } = start;
   const until = started ?? end;
   // Before it starts, the log gives its last part no end: the part runs to the bar's end, and its
   // row in the card says until when.
@@ -183,8 +182,6 @@ function startBar(lane, start, end, where, scale, held) {
       ["Asked for", clock(asked)],
       ["Waiting", lasted(began - asked)],
       ["Creating", lasted(created - began)],
-      ...phases.map((phase) => /** @type {[string, string]} */ (["· " + phase.name, phaseSaid(phase)])),
-      more_phases ? ["· …", morePhasesSaid(more_phases)] : null,
       ["Meeting", lasted(meeting - created) + (open && met === null ? rest : "")],
       ...containersSaid(start, started !== null || gone !== null, held),
       met === null ? null : ["Setting up", lasted(until - met) + (open ? rest : "")],
@@ -193,13 +190,6 @@ function startBar(lane, start, end, where, scale, held) {
       started === null ? ["", lane.said] : null,
     ]),
   );
-}
-
-// A phase of a start as the card and the inspector both say it: how long it took, and when it
-// began.
-/** @param {SandboxStart["phases"][number]} phase */
-function phaseSaid(phase) {
-  return lasted(phase.to - phase.from) + " from " + clock(phase.from);
 }
 
 // The companions that each sandbox of `lane`'s role holds, as the IR declares them.
@@ -266,8 +256,6 @@ export function inspectLane(lane, inspector, nearest, data, failureOf) {
         ? [
             h("dt", {}, "Create began"),
             at(start.began),
-            ...start.phases.flatMap((phase) => [h("dt", {}, "· " + phase.name), h("dd", {}, phaseSaid(phase))]),
-            ...(start.more_phases ? [h("dt", {}, "· …"), h("dd", {}, morePhasesSaid(start.more_phases))] : []),
             h("dt", {}, "Created"),
             at(start.created, ", " + lasted(start.created - start.began) + " after the create began"),
             h("dt", {}, "Met"),

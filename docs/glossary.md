@@ -204,10 +204,6 @@ The [run](#run)'s directory, holding its log, outputs, and [outcome](#outcome). 
 
 A Dockerfile for an [image](#image) ([roles](workflows.md#roles)).
 
-### Relay
-
-The part of [`main`](#main)'s `sandboxd` that forwards a connection to a [companion](#companion).
-
 ### Result
 
 The named values the [final call](#final-call)'s [body](#body) returns, in the order it returns them.

@@ -24,11 +24,9 @@ sha2.workspace = true
 stdx.workspace = true
 
 [dev-dependencies]
-controller-link.workspace = true
 expect-test.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 test-support.workspace = true
-tls.workspace = true
 
 [lints]
 workspace = true

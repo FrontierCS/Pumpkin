@@ -28,7 +28,6 @@ use stdx::time::{Clock as _, Machine};
 pub mod asset;
 pub mod edge;
 pub mod http;
-pub mod relayed;
 pub mod suite;
 mod test_dir;
 pub mod workflows;

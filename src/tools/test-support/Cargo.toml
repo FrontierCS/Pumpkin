@@ -20,8 +20,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 stdx.workspace = true
-tls.workspace = true
-webpki-roots.workspace = true
 
 [lints]
 workspace = true

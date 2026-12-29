@@ -17,7 +17,11 @@ use schema::sandbox::pumpkin_dir;
 use stdx::{Context as _, Deadline};
 
 use crate::flags::Serve;
-use crate::{UNCLAIMED_SLACK, print_line, session, sys};
+use crate::{print_line, session, sys};
+
+// Past the start's deadline, so that a skew between the clocks doesn't end a sandbox that the
+// gateway still tries to claim.
+const UNCLAIMED_SLACK: Duration = Duration::from_mins(1);
 
 fn meeting() -> io::Result<SocketAddr> {
     SocketAddr::from_abstract_name("pumpkin-session")

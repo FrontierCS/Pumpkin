@@ -15,7 +15,6 @@ use provider::Provider as _;
 use runtime::{ModelRoutes, Recorded, Run, System, new_id};
 use schema::ir;
 use serde_json::{Value, json};
-use test_support::asset::B;
 use test_support::workflows::{accompanied, companion};
 use test_support::{TestDir, files};
 
@@ -75,12 +74,6 @@ fn unprepared(sim: &Sim, ir: Value) -> String {
     format!("fits: {fits}\nprepared: {prepared}; records: {records:?}")
 }
 
-fn asset_file(base: &str, file: (&str, &[u8], &str)) -> Value {
-    let (path, bytes, sha256) = file;
-    let (url, sha256) = (format!("{base}/{path}"), format!("sha256:{sha256}"));
-    json!({ "path": path, "url": url, "size": bytes.len(), "sha256": sha256 })
-}
-
 // A provider whose sandboxes dial and whose class holds companions is refused before any image is
 // built, and no run on it is prepared.
 #[test]
@@ -92,25 +85,15 @@ fn companions_where_sandboxes_dial() {
     .assert_eq(&unprepared(&sim, companions_workflow()));
 }
 
-// Each asset at a path where its provider holds none is refused at that path in the IR. A provider
-// that could never hold the roles at once is refused beside them.
 #[test]
-fn refuses_each_unheld_asset_and_unfit_provider() {
-    let sim = Sim::new().holding_no_asset_at("/tmp").with_cpus(1);
-    let mut ir = test_support::unrouted();
-    let b = json!([asset_file("https://example.com", B)]);
-    let held = |path: &str| json!({ "path": path, "files": b.clone() });
-    ir["roles"][1]["assets"] = json!([held("/opt/b"), held("/tmp")]);
-    ir["roles"][2]["assets"] = json!([held("/tmp")]);
-    let ir = serde_json::from_value(ir).unwrap();
+fn refuses_a_provider_that_could_never_hold_the_roles_at_once() {
+    let sim = Sim::new().with_cpus(1);
+    let ir = serde_json::from_value(test_support::unrouted()).unwrap();
     let placed = placed(&ir, sim.ready()).unwrap();
-    let on = providers_of(&placed, &sim);
-    let fits = runtime::fits(&placed, &on).unwrap().unwrap_err();
-    expect![[r#"
-        error: role `trainer` holds an asset at `/tmp`, where provider `simulated` holds none: its sandboxes hold none at `/tmp`: hold it elsewhere
-          --> roles[1].assets[1].path
-        error: role `final_judge` holds an asset at `/tmp`, where provider `simulated` holds none: its sandboxes hold none at `/tmp`: hold it elsewhere
-          --> roles[2].assets[0].path
-        error: provider `simulated`: the run needs 16 simulated CPUs, and it has 1: need fewer
-          --> roles"#]].assert_eq(&fits.to_string());
+    let fits = runtime::fits(&placed, &providers_of(&placed, &sim)).unwrap();
+    assert!(
+        fits.unwrap_err()
+            .to_string()
+            .contains("16 simulated CPUs, and it has 1")
+    );
 }

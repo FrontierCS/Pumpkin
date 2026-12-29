@@ -1,7 +1,7 @@
 //! The commands `sandboxd` starts, and reaping.
 //!
 //! One thread waits for every child that exits, the orphans that the kernel hands `sandboxd` in
-//! a sandbox ([`sys::gets_orphans`]) included, and reports the exit of each started command on
+//! a sandbox, as its first process, included, and reports the exit of each started command on
 //! the stream that started it. It reaps a child only while holding the lock that starting a
 //! command holds, because starting may reap a child itself: the standard library waits for a
 //! child whose program failed to start, and must find it unreaped.
@@ -135,10 +135,9 @@ impl Commands {
 
     /// Kills every process this sandboxd may kill, refuses further commands, and returns once
     /// no children are left. As a sandbox's first process, that means no process at all but
-    /// `sandboxd`: every other one descends from it. Behind a platform's own first process,
-    /// it means none of the role's user's, which descend from it likewise. Its time is quadratic
-    /// in the sandbox's processes, which the sandbox's process limit bounds, as it kills every
-    /// process again each time a child is reaped.
+    /// `sandboxd`: every other one descends from it. Its time is quadratic in the sandbox's
+    /// processes, which the sandbox's process limit bounds, as it kills every process again each
+    /// time a child is reaped.
     pub fn freeze(&self) -> Result<(), String> {
         let mut state = self.shared.lock();
         state.frozen = true;
@@ -164,15 +163,13 @@ impl Commands {
     }
 }
 
-/// Kills every process this one may signal where the kernel hands it their orphans
-/// ([`sys::gets_orphans`]), so that it sees each of them go: as a sandbox's first process, every
-/// other process in the sandbox, and as the role's user behind a platform's own first process,
-/// every other process of that user. Otherwise, as in tests, it kills the process groups of the
-/// commands still running. A group whose leader has exited may live on there, but its ID may also
-/// have been reused by now. Every group is tried, so that one that can't be killed leaves no
-/// other alive, and the first failure is returned.
+/// Kills every other process in the sandbox, whose first process this is, so that the kernel hands
+/// it their orphans and it sees each of them go. Otherwise, as in tests, it kills the process
+/// groups of the commands still running. A group whose leader has exited may live on there, but its
+/// ID may also have been reused by now. Every group is tried, so that one that can't be killed
+/// leaves no other alive, and the first failure is returned.
 fn kill_everything(state: &State) -> io::Result<()> {
-    if sys::gets_orphans()? {
+    if std::process::id() == 1 {
         return sys::kill_all_others(state.carrier);
     }
     let killed = state.running.keys().copied().map(process::kill_group);

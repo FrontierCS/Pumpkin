@@ -124,15 +124,6 @@ impl ReadBuf {
         &self.buf[range]
     }
 
-    fn has_complete_frame(&self) -> bool {
-        let unread = &self.buf[self.pos..self.end];
-        let Some(length) = FrameHeader::peek_length(unread) else {
-            return false;
-        };
-        let max_len = usize::try_from(LOCAL_MAX_FRAME_SIZE).unwrap_or(1 << 20);
-        length > max_len || unread.len() >= frame::HEADER_LEN + length
-    }
-
     fn take_frame(&mut self) -> Result<Option<(FrameHeader, Range<usize>)>, H2Error> {
         let unread = &self.buf[self.pos..self.end];
         let Some(length) = FrameHeader::peek_length(unread) else {
@@ -275,10 +266,6 @@ impl<S: Stream> H2Conn<S> {
         self.stream.remaining(deadline).ok_or(H2Error::TimedOut)
     }
 
-    pub fn has_buffered_data(&self) -> bool {
-        !self.pending_events.is_empty() || self.read.has_complete_frame()
-    }
-
     pub fn open_stream(
         &mut self,
         header_block: &[u8],
@@ -395,14 +382,6 @@ impl<S: Stream> H2Conn<S> {
 
     pub fn try_fill_read_buf(&mut self) -> Result<ReadProgress, H2Error> {
         self.read.fill(&mut self.stream)
-    }
-
-    pub fn poll_buffered_event_with<E: From<H2Error>>(
-        &mut self,
-        deadline: S::Deadline,
-        on_event: impl FnOnce(StreamEvent<&[u8]>) -> Result<(), E>,
-    ) -> Result<bool, E> {
-        self.dispatch_buffered(deadline, on_event)
     }
 
     fn dispatch_buffered<E: From<H2Error>>(

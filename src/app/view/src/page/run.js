@@ -86,8 +86,6 @@ import { drawLanes, inspectLane } from "./lanes.js";
  * @property {number} began when its provider's create began
  * @property {number} created when the create returned
  * @property {number | null} met when its session met the gateway, once the log says so
- * @property {{ name: string, from: number, to: number }[]} phases the first steps of the create that its provider timed, which may overlap or leave gaps
- * @property {number} more_phases how many more steps it timed, which the reply leaves out
  * @property {Containers} [containers] the meetings of its containers, for a sandbox that holds companions
  * @typedef {object} Containers the meetings of a sandbox's containers, in seconds since the run started
  * @property {number | null} held how many containers it holds, if the IR says

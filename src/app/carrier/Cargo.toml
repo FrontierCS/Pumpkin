@@ -8,15 +8,11 @@ test = false
 doctest = false
 
 [dependencies]
-rcgen.workspace = true
 rustix = { workspace = true, features = ["net"] }
 schema.workspace = true
-schemars = { workspace = true, optional = true }
 stdx.workspace = true
-tls.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 test-support.workspace = true
 
 [lints]

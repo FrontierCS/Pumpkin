@@ -2,56 +2,26 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
-use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use stdx::Deadline;
-
-mod attested;
 mod connected;
 mod socket;
-mod tunnel;
 
-pub use attested::{GatewayAddress, Listener, Unattested, dial as dial_attested};
 pub use socket::{Sockets, dial as dial_socket};
-pub use tunnel::{Dialer, Unreached, listen, relay};
 
 const POLL: Duration = Duration::from_millis(10);
 
 /// A connection bound to one container; supports concurrent `Read` and `Write` via `&Carried`.
 #[derive(Debug)]
-pub struct Carried(Socket);
-
-#[derive(Debug)]
-enum Socket {
-    Unix(UnixStream),
-    Tcp(TcpStream),
-    Tls(tls::Stream),
-}
+pub struct Carried(UnixStream);
 
 impl Carried {
-    fn unix(stream: UnixStream) -> Self {
-        Self(Socket::Unix(stream))
-    }
-
-    fn tcp(stream: TcpStream) -> Self {
-        Self(Socket::Tcp(stream))
-    }
-
-    fn tls(stream: tls::Stream) -> Self {
-        Self(Socket::Tls(stream))
-    }
-
     /// Ends the connection both ways.
     pub fn shutdown(&self) -> io::Result<()> {
-        match &self.0 {
-            Socket::Unix(stream) => stream.shutdown(Shutdown::Both),
-            Socket::Tcp(stream) => stream.shutdown(Shutdown::Both),
-            Socket::Tls(stream) => stream.shutdown(),
-        }
+        self.0.shutdown(Shutdown::Both)
     }
 
     /// Reads from the connection while `next_wait` yields a poll interval and `stopped` is false.
@@ -116,57 +86,33 @@ impl Read for ReadUntil<'_> {
 
 impl AsFd for Carried {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        match &self.0 {
-            Socket::Unix(stream) => stream.as_fd(),
-            Socket::Tcp(stream) => stream.as_fd(),
-            Socket::Tls(stream) => stream.as_fd(),
-        }
+        self.0.as_fd()
     }
 }
 
 impl stdx::net::Socket for Carried {
     fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        match &self.0 {
-            Socket::Unix(stream) => stream.try_read(buf),
-            Socket::Tcp(stream) => stream.try_read(buf),
-            Socket::Tls(stream) => stream.try_read(buf),
-        }
+        self.0.try_read(buf)
     }
 
     fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
-        match &self.0 {
-            Socket::Unix(stream) => stream.try_write(buf),
-            Socket::Tcp(stream) => stream.try_write(buf),
-            Socket::Tls(stream) => stream.try_write(buf),
-        }
+        self.0.try_write(buf)
     }
 }
 
 impl Read for &Carried {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match &self.0 {
-            Socket::Unix(stream) => (&mut &*stream).read(buf),
-            Socket::Tcp(stream) => (&mut &*stream).read(buf),
-            Socket::Tls(stream) => (&mut &*stream).read(buf),
-        }
+        (&self.0).read(buf)
     }
 }
 
 impl Write for &Carried {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &self.0 {
-            Socket::Unix(stream) => (&mut &*stream).write(buf),
-            Socket::Tcp(stream) => (&mut &*stream).write(buf),
-            Socket::Tls(stream) => (&mut &*stream).write(buf),
-        }
+        (&self.0).write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        match &self.0 {
-            Socket::Unix(stream) => (&mut &*stream).flush(),
-            Socket::Tcp(stream) => (&mut &*stream).flush(),
-            Socket::Tls(stream) => (&mut &*stream).flush(),
-        }
+        (&self.0).flush()
     }
 }
 
@@ -194,8 +140,6 @@ pub struct Pending(PendingKind);
 enum PendingKind {
     Connected(UnixStream),
     Socket(socket::SocketListener),
-    Attested(attested::Awaiting),
-    Tunnel(tunnel::Dialed),
 }
 
 impl Pending {
@@ -207,24 +151,14 @@ impl Pending {
         Self(PendingKind::Socket(listener))
     }
 
-    fn attested(awaiting: attested::Awaiting) -> Self {
-        Self(PendingKind::Attested(awaiting))
-    }
-
-    fn tunnel(dialed: tunnel::Dialed) -> Self {
-        Self(PendingKind::Tunnel(dialed))
-    }
-
     /// Waits until the container's `sandboxd` is reached and admitted, before the session's hello.
     ///
     /// Fails with `TimedOut` at `wait`'s deadline, `Other` once stopped, or immediately on a
-    /// non-retryable failure (e.g. an untrusted certificate).
+    /// non-retryable failure.
     pub fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
         match self.0 {
             PendingKind::Connected(stream) => connected::met(stream, wait),
             PendingKind::Socket(listener) => listener.connect(wait),
-            PendingKind::Attested(awaiting) => awaiting.connect(wait),
-            PendingKind::Tunnel(dialed) => dialed.connect(wait),
         }
     }
 }
@@ -237,10 +171,6 @@ pub struct Wait<'a> {
 }
 
 impl Wait<'_> {
-    fn deadline(self) -> Deadline {
-        Deadline::after((self.left)().unwrap_or_default())
-    }
-
     // Use `Other`, not `Interrupted`, because a stop is final and non-retryable.
     fn unstopped(self, awaited: impl fmt::Display, expected: &str) -> io::Result<()> {
         if (self.stopped)() {
@@ -254,14 +184,6 @@ fn stop_error(awaited: impl fmt::Display, expected: &str) -> io::Error {
     io::Error::other(format!(
         "the meeting was stopped before {awaited}: expected {expected} before the stop"
     ))
-}
-
-fn tell(line: impl fmt::Display) {
-    let _ = writeln!(io::stderr(), "{line}");
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    stdx::unpoisoned(mutex.lock())
 }
 
 fn context(what: impl fmt::Display, error: &io::Error) -> io::Error {

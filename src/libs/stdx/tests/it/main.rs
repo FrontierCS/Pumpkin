@@ -5,12 +5,10 @@
 
 use std::fs::File;
 use std::io::Write as _;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::AsFd;
 use std::time::Duration;
 
 use expect_test::expect;
-use rustix::net::sockopt;
 use stdx::Deadline;
 use stdx::terminal::{Relay, Text};
 
@@ -30,22 +28,6 @@ fn unix_deadlines_outside_the_clock_range() {
 )]
 fn scratch() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
-}
-
-#[test]
-fn tcp_options() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    stdx::net::set_options(&stream).unwrap();
-    let read = [
-        format!("nodelay {}", sockopt::tcp_nodelay(&stream).unwrap()),
-        format!("keepalive {}", sockopt::socket_keepalive(&stream).unwrap()),
-        format!("idle {:?}", sockopt::tcp_keepidle(&stream).unwrap()),
-        format!("interval {:?}", sockopt::tcp_keepintvl(&stream).unwrap()),
-        format!("probes {}", sockopt::tcp_keepcnt(&stream).unwrap()),
-    ];
-    expect!["nodelay true, keepalive true, idle 15s, interval 15s, probes 9"]
-        .assert_eq(&read.join(", "));
 }
 
 #[test]

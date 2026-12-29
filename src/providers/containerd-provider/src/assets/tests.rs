@@ -4,12 +4,11 @@
 
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{BufReader, Write as _};
-use std::net::TcpStream;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::Path;
 
 use expect_test::{Expect, expect};
-use provider::{AssetDigest, Assets as _, PublishError, PublishedAsset, RunTag};
+use provider::{AssetDigest, Assets as _, PublishError, PublishedAsset};
 use schema::ir::{AssetFiles, Sha256Digest};
 use serde_json::json;
 use test_support::asset::{B, CONFIG, SHARD};
@@ -21,11 +20,10 @@ use super::AssetCache;
 const DIGEST: &str = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
 fn serving(files: Vec<(&'static str, &'static [u8])>) -> u16 {
-    edge::front_of(move |stream: TcpStream| {
-        let (line, _, _) = http::read_request(&mut BufReader::new(&stream));
+    edge::front_of(move |stream| {
+        let (line, _, _) = http::read_request(&mut BufReader::new(&mut *stream));
         let path = line.split(' ').nth(1).unwrap().trim_start_matches('/');
         let (_, bytes) = files.iter().find(|(served, _)| *served == path).unwrap();
-        let mut stream = &stream;
         let head = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length";
         write!(stream, "{head}: {}\r\n\r\n", bytes.len()).unwrap();
         stream.write_all(bytes).unwrap();
@@ -53,10 +51,9 @@ fn publish(
 ) -> Result<PublishedAsset, PublishError> {
     let cache = AssetCache {
         dir: dir.to_owned(),
-        tls: tls::Client::trusting(&edge::root()).unwrap(),
+        tls: tls::Client::trusting_der([edge::root()]).unwrap(),
     };
-    let run = RunTag::try_from("run-1".to_owned()).unwrap();
-    cache.publish_asset(&run, &digest(), files, cancelled)
+    cache.publish_asset(&digest(), files, cancelled)
 }
 
 fn published(dir: &Path, files: &AssetFiles) -> String {

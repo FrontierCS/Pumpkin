@@ -1,11 +1,8 @@
 //! A session is one connection, which lasts as long as its sandbox. A reply names its request's
 //! stream, a number the gateway uses once, and a sandbox has at most one op in flight.
 
-use std::io::{self, Read, Write};
-use std::net::SocketAddr;
+use std::io::{self, Read};
 use std::path::PathBuf;
-use std::time::Duration;
-use std::{fmt, slice};
 
 use op::{OpCall, OpReply};
 use serde::{Deserialize, Serialize};
@@ -13,8 +10,7 @@ use serde_json::Value;
 
 use crate::decoder::Decoder;
 pub use crate::ir::RelativePath;
-use crate::ir::{AbsolutePath, Argv, CompanionName, Env, GpuModel, MAX_LABEL_BYTES, Mode};
-use crate::{frame, hex};
+use crate::ir::{AbsolutePath, Argv, Env, GpuModel, Mode};
 
 pub mod op;
 pub mod tree;
@@ -104,88 +100,9 @@ pub fn model_url() -> String {
 pub const MAX_HELLO_BYTES: usize = 1024;
 const _: () = assert!(8 * (96 + 3) + 128 <= MAX_HELLO_BYTES);
 
-// Covers 3 TCP retransmissions (1 s + 2 s + 4 s + 8 s) for an immediate peer message.
-pub const PRESENTATION_TIMEOUT: Duration = Duration::from_secs(15);
-
 pub fn read_hello(reader: &mut impl Read) -> io::Result<Option<Hello>> {
     let hello = Decoder::named(MAX_HELLO_BYTES, 0, ["the hello", "a hello"]);
     Ok(hello.read_one(reader)?.map(|(hello, _)| hello))
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum Presented<'a> {
-    Attestation(&'a Attestation),
-    Grant(&'a RegistrationGrant),
-}
-
-pub fn write_presentation(writer: &mut impl Write, presented: Presented<'_>) -> io::Result<()> {
-    let body = match presented {
-        Presented::Attestation(attestation) => attestation.bytes(),
-        Presented::Grant(grant) => grant.bytes(),
-    };
-    frame::write(writer, &PresentationJson {}, body)
-}
-
-pub fn read_attestation(reader: &mut impl Read) -> io::Result<Option<Attestation>> {
-    let read = presentation(MAX_ATTESTATION_BYTES).read_one::<Presentation>(reader)?;
-    read.map(|(_, bytes)| Attestation::try_from(bytes))
-        .transpose()
-        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
-}
-
-pub fn read_grant(reader: &mut impl Read) -> io::Result<Option<RegistrationGrant>> {
-    let Some((Presentation, bytes)) = presentation(REGISTRATION_GRANT_BYTES).read_one(reader)?
-    else {
-        return Ok(None);
-    };
-    let Ok(bytes) = <[u8; REGISTRATION_GRANT_BYTES]>::try_from(bytes.as_slice()) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "the registration grant has the wrong length: expected the sandbox's",
-        ));
-    };
-    Ok(Some(RegistrationGrant::from(bytes)))
-}
-
-fn presentation(max_presented: usize) -> Decoder {
-    let names = ["the presentation", "a presentation"];
-    Decoder::named(MAX_HELLO_BYTES, max_presented, names)
-}
-
-pub fn read_admission(reader: &mut impl Read) -> io::Result<Option<Admission>> {
-    let names = ["the answer to the presentation", "an answer"];
-    let decoder = Decoder::named(frame::MAX_MESSAGE_BYTES, 0, names);
-    Ok(decoder.read_one(reader)?.map(|(answer, _)| answer))
-}
-
-// From a `Value`, whose errors omit byte positions, unlike a reader's.
-#[derive(Deserialize)]
-#[serde(try_from = "Value")]
-struct Presentation;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PresentationJson {}
-
-impl TryFrom<Value> for Presentation {
-    type Error = String;
-
-    fn try_from(json: Value) -> Result<Self, Self::Error> {
-        let PresentationJson {} = PresentationJson::deserialize(json).map_err(|error| {
-            format!(
-                "the presentation isn't of the sandbox protocol's form: {error}: both ends must be \
-                 of one `pumpkin` build"
-            )
-        })?;
-        Ok(Self)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Admission {
-    Admitted,
-    Refused { message: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -224,108 +141,6 @@ impl TryFrom<Value> for Hello {
     }
 }
 
-#[derive(Clone)]
-pub struct Attestation(Vec<u8>);
-
-// An EC2 instance's identity document and its signature take under 1 KiB as JSON; four times that
-// leaves room for the fields that AWS adds to the document.
-const MAX_ATTESTATION_BYTES: usize = 4096;
-
-impl TryFrom<Vec<u8>> for Attestation {
-    type Error = String;
-
-    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
-        if bytes.is_empty() || bytes.len() > MAX_ATTESTATION_BYTES {
-            return Err(format!(
-                "the attestation is {} bytes: expected 1 to {MAX_ATTESTATION_BYTES}",
-                bytes.len()
-            ));
-        }
-        Ok(Self(bytes))
-    }
-}
-
-impl Attestation {
-    pub fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Attestation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Attestation(..)")
-    }
-}
-
-/// Uses constant-time `==`, redacted `Debug`, no `Display`, and never quotes input on parse error.
-#[derive(Clone)]
-pub struct RegistrationGrant([u8; REGISTRATION_GRANT_BYTES]);
-
-pub const REGISTRATION_GRANT_BYTES: usize = 16;
-
-impl From<[u8; REGISTRATION_GRANT_BYTES]> for RegistrationGrant {
-    fn from(bytes: [u8; REGISTRATION_GRANT_BYTES]) -> Self {
-        Self(bytes)
-    }
-}
-
-fn unhex(digits: &str) -> Option<Vec<u8>> {
-    let value = |digit: u8| match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        _ => None,
-    };
-    let (pairs, []) = digits.as_bytes().as_chunks() else {
-        return None;
-    };
-    (pairs.iter())
-        .map(|&[high, low]| Some((value(high)? << 4) | value(low)?))
-        .collect()
-}
-
-impl TryFrom<String> for RegistrationGrant {
-    type Error = String;
-
-    fn try_from(digits: String) -> Result<Self, Self::Error> {
-        // The error quotes none of the digits, which may be a grant's.
-        let refused = || {
-            format!(
-                "the registration grant isn't {} lowercase hexadecimal digits: present the one \
-                 the gateway issued for the sandbox",
-                2 * REGISTRATION_GRANT_BYTES
-            )
-        };
-        let bytes = unhex(&digits).and_then(|bytes| bytes.try_into().ok());
-        bytes.map(Self).ok_or_else(refused)
-    }
-}
-
-impl RegistrationGrant {
-    pub fn digits(&self) -> String {
-        hex(&self.0)
-    }
-
-    fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl PartialEq for RegistrationGrant {
-    fn eq(&self, other: &Self) -> bool {
-        // Accumulate differences across the entire grant.
-        let differ = (self.0.iter().zip(&other.0)).fold(0, |differ, (a, b)| differ | (a ^ b));
-        core::hint::black_box(differ) == 0
-    }
-}
-
-impl Eq for RegistrationGrant {}
-
-impl fmt::Debug for RegistrationGrant {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RegistrationGrant(..)")
-    }
-}
-
 /// Expose `dir` to this sandbox alone (the first connection identifies it; traverse permission
 /// suffices).
 #[derive(Debug)]
@@ -333,185 +148,7 @@ pub struct SocketDial {
     pub dir: PathBuf,
 }
 
-/// Must be on a private network (cleartext) with no role code running before `sandboxd`.
-#[derive(Debug)]
-pub struct PrivateDial {
-    pub gateway: SocketAddr,
-}
-
-#[derive(Debug)]
-pub struct Listening {
-    pub grant: RegistrationGrant,
-}
-
-#[derive(Debug)]
-pub struct Relayed {
-    pub grant: RegistrationGrant,
-    pub identity: TlsIdentity,
-}
-
-pub struct TlsIdentity {
-    certificate: Vec<u8>,
-    key: Vec<u8>,
-}
-
-impl TlsIdentity {
-    pub fn new(certificate: Vec<u8>, key: Vec<u8>) -> Self {
-        Self { certificate, key }
-    }
-
-    pub fn from_digits(certificate: &str, key: &str) -> Result<Self, String> {
-        let bytes = |digits: &str, variable: &str| {
-            unhex(digits).ok_or_else(|| {
-                format!(
-                    "{variable} isn't an even number of lowercase hexadecimal digits: set it to \
-                     the digits of the identity issued for the companion"
-                )
-            })
-        };
-        Ok(Self {
-            certificate: bytes(certificate, SANDBOXD_TLS_CERTIFICATE)?,
-            key: bytes(key, SANDBOXD_TLS_KEY)?,
-        })
-    }
-
-    pub fn certificate(&self) -> &[u8] {
-        &self.certificate
-    }
-
-    pub fn key(&self) -> &[u8] {
-        &self.key
-    }
-
-    pub fn certificate_digits(&self) -> String {
-        hex(&self.certificate)
-    }
-
-    pub fn key_digits(&self) -> String {
-        hex(&self.key)
-    }
-}
-
-impl fmt::Debug for TlsIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Neither, so that no message or log carries the key by accident.
-        f.write_str("TlsIdentity(..)")
-    }
-}
-
-// One port for every container, as each container of a sandbox has an address of its own. IANA's
-// registry assigns none of 7432 to 7436, so no registered service claims it:
-// https://www.iana.org/assignments/service-names-port-numbers
-pub const LISTEN_PORT: u16 = 7434;
-
-const MAX_ROUTE_BYTES: usize = MAX_LABEL_BYTES + 1;
-
-/// A relay answers nothing of its own: it carries what follows to the companion and back, or
-/// closes the connection.
-pub fn route(companion: &CompanionName) -> String {
-    format!("{companion}\n")
-}
-
-pub fn read_route(reader: &mut impl Read) -> io::Result<CompanionName> {
-    let expected = "expected a companion's name and a line feed";
-    let mut name = Vec::with_capacity(MAX_ROUTE_BYTES);
-    while name.len() < MAX_ROUTE_BYTES {
-        // A byte at a time, so that none of what follows the route is taken from the connection.
-        let mut byte = 0;
-        let read = reader.read_exact(slice::from_mut(&mut byte));
-        read.map_err(|error| match error.kind() {
-            io::ErrorKind::UnexpectedEof => io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!("the connection ended before its route's line feed: {expected}"),
-            ),
-            _ => error,
-        })?;
-        if byte == b'\n' {
-            // Bytes that aren't UTF-8 read as characters that no name holds.
-            let name = String::from_utf8_lossy_owned(name);
-            return CompanionName::try_from(name).map_err(|error| {
-                let message = format!("the route names no companion: {error}");
-                io::Error::new(io::ErrorKind::InvalidData, message)
-            });
-        }
-        name.push(byte);
-    }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("the route has no line feed in its first {MAX_ROUTE_BYTES} bytes: {expected}"),
-    ))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Endpoint {
-    host: String,
-    port: u16,
-}
-
-impl Endpoint {
-    pub fn new(host: String, port: u16) -> Result<Self, String> {
-        let label = |label: &str| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        };
-        // A last label of digits alone would make an IPv4 address of the name, which no certificate
-        // for a name is.
-        let numeric = host
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| last.bytes().all(|byte| byte.is_ascii_digit()));
-        if host.len() > 253 || !host.split('.').all(label) || numeric {
-            return Err(format!(
-                "`{}` is not a DNS name: give the name the endpoint's certificate is for, such \
-                 as `ta-1.w.modal.host`",
-                host.escape_debug()
-            ));
-        }
-        if port == 0 {
-            return Err(format!(
-                "port 0 of `{host}` is no endpoint's: give the port it serves"
-            ));
-        }
-        Ok(Self { host, port })
-    }
-
-    pub fn host(&self) -> &str {
-        &self.host
-    }
-
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-}
-
-impl fmt::Display for Endpoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.host, self.port)
-    }
-}
-
 pub const SOCKET_NAME: &str = "s";
-
-pub const SANDBOXD_GRANT: &str = "SANDBOXD_GRANT";
-
-pub const SANDBOXD_TLS_CERTIFICATE: &str = "SANDBOXD_TLS_CERTIFICATE";
-
-pub const SANDBOXD_TLS_KEY: &str = "SANDBOXD_TLS_KEY";
-
-pub const SANDBOXD_ATTESTATION: &str = "SANDBOXD_ATTESTATION";
-
-// Passed via env (not argv, which is world-readable via /proc); safe because sandboxd becomes
-// non-dumpable and runs no role code before opening the session (which spends these secrets).
-pub const SANDBOXD_GIVEN: [&str; 4] = [
-    SANDBOXD_ATTESTATION,
-    SANDBOXD_GRANT,
-    SANDBOXD_TLS_CERTIFICATE,
-    SANDBOXD_TLS_KEY,
-];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -546,7 +183,7 @@ pub enum ToSandbox {
     /// Kills every process that the role's user runs in the sandbox but `sandboxd`, which is every
     /// process but `sandboxd` where `sandboxd` is the sandbox's first process, and refuses to start
     /// more, so that what is collected afterwards can't change. A platform's own first process,
-    /// such as Modal's `dumb-init`, runs on. `sandboxd` replies once they are gone.
+    /// such as an init, runs on. `sandboxd` replies once they are gone.
     Freeze {
         stream: u32,
     },

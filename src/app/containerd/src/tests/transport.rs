@@ -1,28 +1,21 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read as _, Write as _};
 use std::net::Shutdown;
-use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use process::{Bound, Environment, Run};
 use prost::Message as _;
 use schema::ir::AbsolutePath;
 use stdx::Deadline;
 use test_support::TestDir;
 
 use crate::proto::{
-    AUTH_TYPE_CREDENTIALS, Any, AuthRequest, AuthResponse, CreateContainerResponse,
-    CreateLeaseRequest, CreateLeaseResponse, CreateTaskResponse, DeleteLeaseRequest, Descriptor,
-    Empty, GetImageResponse, Image, Lease, ListImagesResponse, Mount, OciRegistry,
-    PrepareSnapshotResponse, ReadContentRequest, ReadContentResponse, StartResponse, StreamInit,
-    TYPE_URL_AUTH_REQUEST, TYPE_URL_AUTH_RESPONSE, TYPE_URL_STREAM_INIT, TransferRequest,
-    VersionResponse,
+    CreateContainerResponse, CreateLeaseRequest, CreateLeaseResponse, CreateTaskResponse,
+    DeleteLeaseRequest, Descriptor, Empty, GetImageResponse, Image, Lease, ListImagesResponse,
+    Mount, PrepareSnapshotResponse, ReadContentResponse, StartResponse, VersionResponse,
 };
-use crate::{Client, NetworkMode, Platform, PullAuth, RunConfig};
+use crate::{Client, RunConfig};
 
 const CLIENT_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -987,424 +980,6 @@ fn an_image_lookup_ends_by_its_deadline() {
     server.join().unwrap();
 }
 
-fn write_executable(path: &Path, script: &str) {
-    fs::write(path, script).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-struct PullServerState {
-    auth_streams: Mutex<BTreeMap<String, UnixStream>>,
-    reply: PullReply,
-    manifest_bytes: Vec<u8>,
-    config_bytes: Vec<u8>,
-}
-
-#[derive(Clone, Copy)]
-enum PullReply {
-    Challenge,
-    ChallengesWithAck,
-    MissingTrailers,
-}
-
-fn handle_pull_connection(mut conn: UnixStream, state: &Arc<PullServerState>) {
-    if read_client_preface(&mut conn).is_err() {
-        return;
-    }
-    loop {
-        let Ok(frame) = read_frame(&mut conn) else {
-            return;
-        };
-        if matches!(
-            frame.frame_type,
-            FRAME_SETTINGS | FRAME_WINDOW_UPDATE | FRAME_PING
-        ) {
-            continue;
-        }
-        assert_eq!(frame.frame_type, FRAME_HEADERS);
-        let stream_id = frame.stream_id;
-        let headers = decode_client_headers(&frame.payload);
-        let path = headers
-            .iter()
-            .find(|(k, _)| k == ":path")
-            .map(|(_, v)| v.as_str())
-            .unwrap()
-            .to_owned();
-
-        if path == "/containerd.services.streaming.v1.Streaming/Stream" {
-            handle_streaming_auth(conn, stream_id, state);
-            return;
-        }
-        let body =
-            read_remaining_unary_body(&mut conn, stream_id, frame.flags & FLAG_END_STREAM != 0);
-        if dispatch_pull_unary(&mut conn, stream_id, &path, &body, state) {
-            finish_conn(conn);
-            return;
-        }
-    }
-}
-
-fn dispatch_pull_unary(
-    conn: &mut UnixStream,
-    stream_id: u32,
-    path: &str,
-    body: &[u8],
-    state: &Arc<PullServerState>,
-) -> bool {
-    match path {
-        "/containerd.services.version.v1.Version/Version" => {
-            send_unary_ok(
-                conn,
-                stream_id,
-                &VersionResponse {
-                    version: "v2.0.0".to_owned(),
-                    revision: "pull".to_owned(),
-                },
-            )
-            .unwrap();
-            true
-        }
-        "/containerd.services.transfer.v1.Transfer/Transfer" => {
-            handle_transfer_call(conn, stream_id, body, state);
-            true
-        }
-        "/containerd.services.images.v1.Images/Get" => {
-            send_unary_ok(
-                conn,
-                stream_id,
-                &GetImageResponse {
-                    image: Some(Image {
-                        name: "registry-1.docker.io/org/app:v1".to_owned(),
-                        labels: BTreeMap::new(),
-                        target: Some(Descriptor {
-                            media_type: OCI_MANIFEST.to_owned(),
-                            digest: "sha256:man".to_owned(),
-                            size: i64::try_from(state.manifest_bytes.len()).unwrap(),
-                            annotations: BTreeMap::new(),
-                        }),
-                        created_at: None,
-                        updated_at: None,
-                    }),
-                },
-            )
-            .unwrap();
-            false
-        }
-        "/containerd.services.content.v1.Content/Read" => {
-            let req = ReadContentRequest::decode(body).unwrap();
-            let blob = if req.digest == "sha256:man" {
-                &state.manifest_bytes
-            } else {
-                &state.config_bytes
-            };
-            send_chunked_content(conn, stream_id, blob, false);
-            false
-        }
-        other => panic!("unexpected RPC path {other}"),
-    }
-}
-
-fn read_remaining_unary_body(conn: &mut UnixStream, stream_id: u32, ended: bool) -> Vec<u8> {
-    let mut body = Vec::new();
-    if !ended {
-        loop {
-            let f = read_frame(conn).unwrap();
-            if f.frame_type == FRAME_DATA && f.stream_id == stream_id {
-                body.extend_from_slice(&f.payload);
-                if f.flags & FLAG_END_STREAM != 0 {
-                    break;
-                }
-            }
-        }
-    }
-    if body.len() >= 5 {
-        body[5..].to_vec()
-    } else {
-        Vec::new()
-    }
-}
-
-fn make_auth_challenge(host: &str) -> Vec<u8> {
-    grpc_frame(&Any::pack(
-        TYPE_URL_AUTH_REQUEST,
-        &AuthRequest {
-            host: host.to_owned(),
-            reference: "org/app:v1".to_owned(),
-            wwwauthenticate: Vec::new(),
-        },
-    ))
-}
-
-fn handle_streaming_auth(mut conn: UnixStream, stream_id: u32, state: &Arc<PullServerState>) {
-    let init_frame = loop {
-        let f = read_frame(&mut conn).unwrap();
-        if f.frame_type == FRAME_DATA && f.stream_id == stream_id {
-            break f;
-        }
-    };
-    let any = Any::decode(&init_frame.payload[5..]).unwrap();
-    assert_eq!(any.type_url, TYPE_URL_STREAM_INIT);
-    let init = StreamInit::decode(any.value.as_slice()).unwrap();
-
-    // The client can issue Transfer on the other socket as soon as it reads the ack.
-    let auth = conn.try_clone().unwrap();
-    state.auth_streams.lock().unwrap().insert(init.id, auth);
-
-    if matches!(state.reply, PullReply::ChallengesWithAck) {
-        let mut batch = Vec::new();
-        append_frame(
-            &mut batch,
-            FRAME_HEADERS,
-            FLAG_END_HEADERS,
-            stream_id,
-            &ok_response_headers(),
-        );
-        append_frame(
-            &mut batch,
-            FRAME_DATA,
-            0,
-            stream_id,
-            &grpc_frame(&Any::default()),
-        );
-        let mut two_challenges = make_auth_challenge("registry-1.docker.io");
-        two_challenges.extend_from_slice(&make_auth_challenge("ghcr.io"));
-        append_frame(&mut batch, FRAME_DATA, 0, stream_id, &two_challenges);
-        conn.write_all(&batch).unwrap();
-    } else {
-        write_frame(
-            &mut conn,
-            FRAME_HEADERS,
-            FLAG_END_HEADERS,
-            stream_id,
-            &ok_response_headers(),
-        )
-        .unwrap();
-        write_frame(
-            &mut conn,
-            FRAME_DATA,
-            0,
-            stream_id,
-            &grpc_frame(&Any::default()),
-        )
-        .unwrap();
-    }
-}
-
-fn read_auth_reply(auth_conn: &mut UnixStream) -> Option<AuthResponse> {
-    let payload = loop {
-        match read_frame(auth_conn) {
-            Ok(f) if f.frame_type == FRAME_DATA && !f.payload.is_empty() => break f.payload,
-            Ok(_) => {}
-            Err(_) => return None,
-        }
-    };
-    let any = Any::decode(&payload[5..]).unwrap();
-    assert_eq!(any.type_url, TYPE_URL_AUTH_RESPONSE);
-    Some(AuthResponse::decode(any.value.as_slice()).unwrap())
-}
-
-fn handle_transfer_call(
-    conn: &mut UnixStream,
-    stream_id: u32,
-    body: &[u8],
-    state: &Arc<PullServerState>,
-) {
-    let req = TransferRequest::decode(body).unwrap();
-    let oci = OciRegistry::decode(req.source.unwrap().value.as_slice()).unwrap();
-    let auth_id = oci.resolver.unwrap().auth_stream;
-
-    if auth_id.is_empty() {
-        let mut trailers_only = vec![0x88];
-        encode_plain_hpack_field(&mut trailers_only, "grpc-status", "12");
-        encode_plain_hpack_field(
-            &mut trailers_only,
-            "grpc-message",
-            "unknown service Transfer",
-        );
-        send_trailers_only(conn, stream_id, &trailers_only);
-        return;
-    }
-
-    let mut auth_conn = state.auth_streams.lock().unwrap().remove(&auth_id).unwrap();
-    let expected_replies = match state.reply {
-        PullReply::ChallengesWithAck => 2,
-        PullReply::Challenge => {
-            let challenge = make_auth_challenge("registry-1.docker.io");
-            write_frame(&mut auth_conn, FRAME_DATA, 0, 1, &challenge).unwrap();
-            1
-        }
-        PullReply::MissingTrailers => {
-            write_frame(
-                conn,
-                FRAME_HEADERS,
-                FLAG_END_HEADERS,
-                stream_id,
-                &ok_response_headers(),
-            )
-            .unwrap();
-            write_frame(conn, FRAME_DATA, 0, stream_id, &grpc_frame(&Empty {})).unwrap();
-            return;
-        }
-    };
-
-    let mut ok = true;
-    for _ in 0..expected_replies {
-        let Some(resp) = read_auth_reply(&mut auth_conn) else {
-            ok = false;
-            break;
-        };
-        assert_eq!(resp.auth_type, AUTH_TYPE_CREDENTIALS);
-        assert_eq!(resp.username, "robot");
-        assert_eq!(resp.secret, "s3cr3t");
-    }
-
-    if ok {
-        let _ = write_frame(
-            &mut auth_conn,
-            FRAME_HEADERS,
-            FLAG_END_HEADERS | FLAG_END_STREAM,
-            1,
-            &grpc_trailers(0, None),
-        );
-        send_unary_ok(conn, stream_id, &Empty {}).unwrap();
-    } else {
-        let mut trailers_only = vec![0x88];
-        encode_plain_hpack_field(&mut trailers_only, "grpc-status", "16");
-        encode_plain_hpack_field(&mut trailers_only, "grpc-message", "auth stream closed");
-        send_trailers_only(conn, stream_id, &trailers_only);
-    }
-}
-
-fn pull_client(socket: &Path, reply: PullReply) -> Client {
-    let listener = UnixListener::bind(socket).unwrap();
-    let (manifest_bytes, config_bytes) = sample_manifest_and_config(64);
-    let state = Arc::new(PullServerState {
-        auth_streams: Mutex::new(BTreeMap::new()),
-        reply,
-        manifest_bytes,
-        config_bytes,
-    });
-    let _accept = thread::spawn(move || {
-        for conn in listener.incoming().flatten() {
-            let st = Arc::clone(&state);
-            thread::spawn(move || handle_pull_connection(conn, &st));
-        }
-    });
-    Client::connect(socket, "ns-pull").unwrap()
-}
-
-fn run_pull_test_in_dir(base_dir: &Path) {
-    let client = pull_client(&base_dir.join("pull.sock"), PullReply::Challenge);
-    let platform = Platform::linux_amd64();
-
-    let info = client
-        .pull_image(
-            "registry-1.docker.io/org/app:v1",
-            &platform,
-            Some(&PullAuth::CredentialHelper("testfake".to_owned())),
-            false,
-            Duration::from_secs(10),
-        )
-        .unwrap();
-    assert_eq!(info.name, "registry-1.docker.io/org/app:v1");
-    let captured_host = fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
-    assert_eq!(captured_host.trim(), "https://index.docker.io/v1/");
-
-    let unimpl = client
-        .pull_image(
-            "registry-1.docker.io/org/app:v1",
-            &platform,
-            None,
-            true,
-            Duration::from_secs(10),
-        )
-        .unwrap_err();
-    assert!(unimpl.contains("1.7"), "got: {unimpl}");
-
-    let coalesced = pull_client(&base_dir.join("batch.sock"), PullReply::ChallengesWithAck)
-        .pull_image(
-            "registry-1.docker.io/org/app:v1",
-            &platform,
-            Some(&PullAuth::CredentialHelper("testfake".to_owned())),
-            false,
-            Duration::from_secs(2),
-        )
-        .unwrap();
-    assert_eq!(coalesced.name, "registry-1.docker.io/org/app:v1");
-    let captured_last = fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
-    assert_eq!(captured_last.trim(), "ghcr.io");
-
-    let cred_err = client
-        .pull_image(
-            "registry-1.docker.io/org/app:v1",
-            &platform,
-            Some(&PullAuth::CredentialHelper("testfail".to_owned())),
-            false,
-            Duration::from_secs(10),
-        )
-        .unwrap_err();
-    assert!(cred_err.contains("credential error:"), "got: {cred_err}");
-    assert!(cred_err.contains("no credentials found"), "got: {cred_err}");
-}
-
-#[test]
-fn a_transfer_message_without_trailers_is_not_a_successful_pull() {
-    let dir = TestDir::new();
-    let client = pull_client(&dir.path().join("pull.sock"), PullReply::MissingTrailers);
-    let error = client
-        .pull_image(
-            "registry-1.docker.io/org/app:v1",
-            &Platform::linux_amd64(),
-            Some(&PullAuth::CredentialHelper("unused".to_owned())),
-            false,
-            Duration::from_secs(5),
-        )
-        .unwrap_err();
-    assert!(error.contains("before END_STREAM"), "got: {error}");
-}
-
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "it puts a stand-in on the PATH of its own process, started again"
-)]
-fn pull_image_two_socket_poll_with_auth_and_errors() {
-    if let Some(dir) = std::env::var_os("PUMPKIN_TEST_PULL_DIR") {
-        run_pull_test_in_dir(&PathBuf::from(dir));
-        return;
-    }
-
-    let dir = TestDir::new();
-    let captured = dir.path().join("captured-host.txt");
-    write_executable(
-        &dir.path().join("docker-credential-testfake"),
-        &format!(
-            "#!/bin/sh\ncat > '{}'\nprintf '{{\"Username\":\"robot\",\"Secret\":\"s3cr3t\"}}'\n",
-            captured.display()
-        ),
-    );
-    write_executable(
-        &dir.path().join("docker-credential-testfail"),
-        "#!/bin/sh\nprintf 'no credentials found\\n'\nexit 1\n",
-    );
-
-    let existing_path = std::env::var_os("PATH").unwrap_or_default();
-    let joined_path = std::env::join_paths(
-        std::iter::once(dir.path().to_path_buf()).chain(std::env::split_paths(&existing_path)),
-    )
-    .unwrap();
-    let exe = std::env::current_exe().unwrap();
-    let mut cmd = process::command(&exe, Environment::Inherited("a test's child"));
-    cmd.args([
-        "--exact",
-        "transport::pull_image_two_socket_poll_with_auth_and_errors",
-        "--nocapture",
-    ])
-    .env("PATH", joined_path)
-    .env("PUMPKIN_TEST_PULL_DIR", dir.path());
-    let output = process::run(&mut cmd, Run::new(Bound::Within(Duration::from_secs(30))));
-    assert!(output.is_ok(), "subprocess failed: {output:?}");
-}
-
 fn serve_image(conn: &mut UnixStream, manifest: &[u8], config: &[u8]) {
     let sid = read_unary_request(conn).unwrap();
     let image = Image {
@@ -1510,6 +1085,26 @@ struct CapturedUnary {
     body: Vec<u8>,
 }
 
+fn read_remaining_unary_body(conn: &mut UnixStream, stream_id: u32, ended: bool) -> Vec<u8> {
+    let mut body = Vec::new();
+    if !ended {
+        loop {
+            let f = read_frame(conn).unwrap();
+            if f.frame_type == FRAME_DATA && f.stream_id == stream_id {
+                body.extend_from_slice(&f.payload);
+                if f.flags & FLAG_END_STREAM != 0 {
+                    break;
+                }
+            }
+        }
+    }
+    if body.len() >= 5 {
+        body[5..].to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
 fn read_captured_unary(stream: &mut UnixStream) -> io::Result<CapturedUnary> {
     let (stream_id, header_block, ended) = loop {
         let frame = read_frame(stream)?;
@@ -1584,7 +1179,7 @@ fn sample_run_config(id: &str) -> RunConfig {
         image: "example.invalid/app:v1".to_owned(),
         parent_chain_id: "sha256:parent".to_owned(),
         labels: BTreeMap::new(),
-        spec: super::sample_spec(NetworkMode::None),
+        spec: super::sample_spec(),
         log_path: AbsolutePath::from_static("/tmp/sandbox.log"),
         deadline: Deadline::after(Duration::from_secs(10)),
     }

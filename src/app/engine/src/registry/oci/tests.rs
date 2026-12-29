@@ -2,15 +2,13 @@ use std::io::{BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::time::Duration;
 use std::{fs, thread};
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use schema::ir::{Image, Sha256Digest};
 use sha2::{Digest as _, Sha256};
-use stdx::Deadline;
-use test_support::TestDir;
 use test_support::http::read_request;
+use test_support::{TestDir, edge};
 
 use crate::registry::Tag;
 use crate::test_env::EnvGuard;
@@ -118,7 +116,7 @@ impl MockHttps {
         let leaf = lp
             .signed_by(&leaf_k, &Issuer::from_params(&ca_p, &ca_k))
             .unwrap();
-        let tls = tls::Server::new(&[leaf.der().as_ref()], &leaf_k.serialize_der()).unwrap();
+        let tls = edge::Server::new(leaf.der(), &leaf_k.serialize_der());
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -127,10 +125,8 @@ impl MockHttps {
             let mut log = Vec::with_capacity(replies.len());
             for (code, hdrs, body) in replies {
                 let (tcp, _) = listener.accept().unwrap();
-                let mut s = tls
-                    .accept(tcp, Deadline::after(Duration::from_secs(10)))
-                    .unwrap();
-                let seen = read_request(&mut BufReader::new(&s));
+                let mut s = tls.accept(tcp).unwrap();
+                let seen = read_request(&mut BufReader::new(&mut s));
                 log.push(seen);
                 let head = format!(
                     "HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nConnection: close\r\n{hdrs}\r\n",

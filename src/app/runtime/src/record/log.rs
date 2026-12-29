@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use decision::{Action, Caller, Event, JobId, Outcome, PayloadRef, Request};
 use gateway::RefusedOp;
-use provider::{AssetDigest, Found, Phase, UnixTime};
+use provider::{AssetDigest, Found, UnixTime};
 use route::{Answer, Bar, Usage};
 use schema::ir::{AbsolutePath, Api, Argv, Container, GpuModel, Name};
 use schema::sandbox::op::{CommandEnd, OpReply, SessionOp};
@@ -38,7 +38,7 @@ pub use logged::{CallerName, Direction};
 pub use model_use::{ModelUse, Tokens};
 pub use progress::{
     AgentEnd, AgentSpan, Closed, LeaseSpan, Part, Place, Readout, Sandbox, SandboxStart,
-    SharedSpan, StartPhase, Unread, Work, places,
+    SharedSpan, Unread, Work, places,
 };
 pub use roles::ir_in;
 pub use usage::{
@@ -335,20 +335,13 @@ impl<C: Clock> Log<C> {
                 self.observed(started, event, &[])
             }
             Entry::ModelAnswered(request, answered) => self.model_answered(request, *answered),
-            Entry::Created {
-                sandbox,
-                began,
-                phases,
+            Entry::Created { sandbox, began, at } => self.observed(
                 at,
-            } => {
-                let mut event = json!({
+                json!({
                     "kind": "sandbox_created", "sandbox": sandbox, "began_ns": nanos(began),
-                });
-                if !phases.is_empty() {
-                    event["phases"] = phases_json(began, &phases);
-                }
-                self.observed(at, event, &[])
-            }
+                }),
+                &[],
+            ),
             Entry::Waits { sandbox, said } => {
                 self.told(json!({ "kind": "sandbox_waits", "sandbox": sandbox, "said": said }))
             }
@@ -511,12 +504,10 @@ pub enum Entry {
     ModelRequestStarted((Caller, u64), Duration),
     ModelAnswered((Caller, u64), Box<ModelAnswer>),
     /// A sandbox's create that returned, as `sandbox_created`, observed as it returned: the
-    /// sandbox's name in the run, and when the create began, as `began_ns`. Its `phases` are those
-    /// that its provider timed, if any.
+    /// sandbox's name in the run, and when the create began, as `began_ns`.
     Created {
         sandbox: Name,
         began: Duration,
-        phases: Vec<Phase>,
         at: Duration,
     },
     Waits {
@@ -601,21 +592,6 @@ fn usage_json(usage: &Usage) -> Value {
         json["reasoning_tokens"] = json!(reasoning);
     }
     json
-}
-
-/// The `phases` of a create that began at `began`, each as `name`, `began_ns`, a time since the
-/// run started, and `took_ns`.
-fn phases_json(began: Duration, phases: &[Phase]) -> Value {
-    let phases = phases.iter().map(|phase| {
-        let Phase {
-            name,
-            began: after,
-            took,
-        } = phase;
-        let began = nanos(began.saturating_add(*after));
-        json!({ "name": name, "began_ns": began, "took_ns": nanos(*took) })
-    });
-    Value::Array(phases.collect())
 }
 
 /// `duration` as the log gives times and durations: its whole nanoseconds, as decimal digits, at

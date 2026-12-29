@@ -1,19 +1,17 @@
 [package]
 name = "tls"
-description = "Carries sessions and other connections over TLS."
+description = "Connects to servers over TLS."
 edition.workspace = true
 
 [lib]
 doctest = false
 
 [dependencies]
-rustix = { workspace = true, features = ["event"] }
 rustls = { workspace = true, features = ["tls12"] }
 stdx.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
-expect-test.workspace = true
 test-support.workspace = true
 
 [lints]

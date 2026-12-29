@@ -8,7 +8,6 @@ use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use carrier::Dialer;
 use runtime::{Bodies, DriverUse, Signal, Stopped};
 use rustix::process::{Signal as Sent, getpid, kill_process};
 use schema::frame;
@@ -92,9 +91,8 @@ fn keeps_what_its_agent_printed_and_then_ends_its_sandbox() {
             peak_memory_bytes: None,
             job: None,
         };
-        let dialer = Dialer::new(test_support::edge::client());
         let sandboxd = Path::new("sandboxd");
-        let ended = run.execute(sandboxd, &dialer, &NoBodies, || Ok(()), unused);
+        let ended = run.execute(sandboxd, &NoBodies, || Ok(()), unused);
         assert_eq!(ended.unwrap_err(), Stopped::Interrupted(Signal::Term));
         record
     });

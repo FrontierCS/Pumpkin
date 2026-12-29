@@ -12,20 +12,15 @@ use schema::sandbox::op::{
     TransferEnd, TransferStatus,
 };
 use schema::sandbox::{
-    Admission, Attestation, Endpoint, ExitStatus, MAX_HELLO_BYTES, MAX_OP_PAYLOAD_BYTES,
-    MAX_TRANSFER_BYTES, Presented, RegistrationGrant, RelativePath, TlsIdentity, ToSandbox,
+    ExitStatus, MAX_HELLO_BYTES, MAX_OP_PAYLOAD_BYTES, MAX_TRANSFER_BYTES, RelativePath, ToSandbox,
     command_env, command_stderr, command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs,
-    read_attestation, read_grant, read_hello, read_route, route, write_presentation,
+    read_hello,
 };
 use schema::workflow::{MAX_RUN_SECONDS, OpPayloadLimit, StartupSeconds, UsdPerHour, Workflow};
 use schema::{frame, ir};
 use serde_json::{Value, json};
 use test_support::workflow;
 use test_support::workflows::{accompanied, asset_file, companion, fixture_with, holding, leasing};
-
-const MAX_ATTESTATION_BYTES: usize = 4096;
-
-const MAX_ROUTE_BYTES: usize = 64;
 
 const HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -79,13 +74,12 @@ impl Case for Reply {
     }
 }
 
-// Omits bodies over MAX_ATTESTATION_BYTES because readers reject them from the length header alone.
 fn framed(message: &str, body_bytes: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend(u32::try_from(message.len()).unwrap().to_be_bytes());
     bytes.extend(message.as_bytes());
     bytes.extend(u32::try_from(body_bytes).unwrap().to_be_bytes());
-    if body_bytes <= MAX_ATTESTATION_BYTES {
+    if body_bytes <= 4096 {
         bytes.resize(bytes.len() + body_bytes, b'a');
     }
     bytes
@@ -111,47 +105,6 @@ impl Case for CommandEnv {
         let runs = serde_json::to_string(&command_env(&env)).unwrap();
         format!("{} runs as {runs}", self.0)
     }
-}
-
-struct At<'a>(&'a str, u16);
-
-impl Case for At<'_> {
-    fn outcome(self) -> String {
-        match Endpoint::new(self.0.to_owned(), self.1) {
-            Ok(endpoint) => format!("`{endpoint}` parsed"),
-            Err(error) => error,
-        }
-    }
-}
-
-#[test]
-fn endpoints() {
-    let long = format!("{}.example", "a".repeat(64));
-    check(
-        [
-            At("ta-01k9-7434-xyz.w.modal.host", 443),
-            At("localhost", 7434),
-            At("", 443),
-            At("127.0.0.1:443", 443),
-            At("127.0.0.1", 443),
-            At("1.example", 443),
-            At("-edge.example", 443),
-            At(&long, 443),
-            At("edge..example", 443),
-            At("edge.example", 0),
-        ],
-        &expect![[r#"
-            `ta-01k9-7434-xyz.w.modal.host:443` parsed
-            `localhost:7434` parsed
-            `` is not a DNS name: give the name the endpoint's certificate is for, such as `ta-1.w.modal.host`
-            `127.0.0.1:443` is not a DNS name: give the name the endpoint's certificate is for, such as `ta-1.w.modal.host`
-            `127.0.0.1` is not a DNS name: give the name the endpoint's certificate is for, such as `ta-1.w.modal.host`
-            `1.example:443` parsed
-            `-edge.example` is not a DNS name: give the name the endpoint's certificate is for, such as `ta-1.w.modal.host`
-            `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example` is not a DNS name: give the name the endpoint's certificate is for, such as `ta-1.w.modal.host`
-            `edge..example` is not a DNS name: give the name the endpoint's certificate is for, such as `ta-1.w.modal.host`
-            port 0 of `edge.example` is no endpoint's: give the port it serves"#]],
-    );
 }
 
 struct Price(Value);
@@ -455,75 +408,6 @@ fn a_write_error_or_byte_overflow_ends_the_tree_transfer() {
 }
 
 #[test]
-fn presentations_and_admissions() {
-    let att = Attestation::try_from(b"attested".to_vec()).unwrap();
-    let mut written = Vec::new();
-    write_presentation(&mut written, Presented::Attestation(&att)).unwrap();
-    let hello = framed("{}", 0);
-    written.extend_from_slice(&hello);
-    let mut reader = written.as_slice();
-    assert_eq!(
-        read_attestation(&mut reader).unwrap().unwrap().bytes(),
-        b"attested"
-    );
-    assert_eq!(reader, hello);
-
-    let grant = RegistrationGrant::try_from("00112233445566778899aabbccddeeff".to_owned()).unwrap();
-    let mut grant_wire = Vec::new();
-    write_presentation(&mut grant_wire, Presented::Grant(&grant)).unwrap();
-    assert_eq!(read_grant(&mut &*grant_wire).unwrap(), Some(grant.clone()));
-
-    assert!(read_grant(&mut &*framed(r#"{}"#, 16)).unwrap().is_some());
-    for bad in [
-        framed(r#"{}"#, 0),
-        framed(r#"{}"#, 17),
-        framed(r#"{"gpus":[]}"#, 16),
-        framed(r#"{"type":"admitted"}"#, 16),
-    ] {
-        assert_eq!(
-            read_grant(&mut &*bad).unwrap_err().kind(),
-            ErrorKind::InvalidData
-        );
-    }
-
-    assert_eq!(
-        read_attestation(&mut &*framed(r#"{}"#, MAX_ATTESTATION_BYTES))
-            .unwrap()
-            .unwrap()
-            .bytes()
-            .len(),
-        MAX_ATTESTATION_BYTES
-    );
-    for bad in [
-        framed(r#"{}"#, 0),
-        framed(r#"{}"#, MAX_ATTESTATION_BYTES + 1),
-    ] {
-        assert_eq!(
-            read_attestation(&mut &*bad).unwrap_err().kind(),
-            ErrorKind::InvalidData
-        );
-    }
-
-    assert_eq!(
-        serde_json::from_str::<Admission>(r#"{"type":"admitted"}"#).unwrap(),
-        Admission::Admitted
-    );
-    assert!(
-        serde_json::from_str::<Admission>(r#"{"type":"refused","message":"no","extra":1}"#)
-            .is_err()
-    );
-    assert!(serde_json::from_str::<Admission>(r#"{"type":"accepted"}"#).is_err());
-
-    let diff_first =
-        RegistrationGrant::try_from("10112233445566778899aabbccddeeff".to_owned()).unwrap();
-    let diff_last =
-        RegistrationGrant::try_from("00112233445566778899aabbccddeefe".to_owned()).unwrap();
-    assert_eq!(grant, grant.clone());
-    assert_ne!(grant, diff_first);
-    assert_ne!(grant, diff_last);
-}
-
-#[test]
 fn hellos_and_bounds() {
     assert!(
         read_hello(&mut &*framed(r#"{}"#, 0))
@@ -556,88 +440,8 @@ fn hellos_and_bounds() {
         frame::read::<Value>(&mut &b"\0\0"[..]).unwrap_err().kind(),
         ErrorKind::UnexpectedEof
     );
-    assert!(Attestation::try_from(Vec::new()).is_err());
-    assert!(Attestation::try_from(vec![b'a'; MAX_ATTESTATION_BYTES]).is_ok());
-    assert!(Attestation::try_from(vec![b'a'; MAX_ATTESTATION_BYTES + 1]).is_err());
     assert!(OpPayloadLimit::try_from(MAX_OP_PAYLOAD_BYTES).is_ok());
     assert!(OpPayloadLimit::try_from(MAX_OP_PAYLOAD_BYTES + 1).is_err());
-}
-
-struct Routed(Vec<u8>);
-
-impl Case for Routed {
-    fn outcome(self) -> String {
-        let mut unread = &*self.0;
-        let read = match read_route(&mut unread) {
-            Ok(companion) => format!("a route to `{companion}`"),
-            Err(error) => format!("{:?}: {error}", error.kind()),
-        };
-        let (sent, unread) = (self.0.len(), unread.len());
-        format!("{sent} bytes: {read}, with {unread} left unread")
-    }
-}
-
-#[test]
-fn routes() {
-    let longest = format!("a{}", "-0".repeat(31));
-    let sent = |companion: &str| {
-        let mut sent = route(&valid(companion)).into_bytes();
-        sent.extend(b"what follows");
-        Routed(sent)
-    };
-    check(
-        [
-            sent("db"),
-            sent(&longest),
-            Routed(b"db".to_vec()),
-            Routed(vec![b'a'; MAX_ROUTE_BYTES + 36]),
-            Routed(b"main\nwhat follows".to_vec()),
-            Routed(b"d\xffb\n".to_vec()),
-        ],
-        &expect![[r#"
-            15 bytes: a route to `db`, with 12 left unread
-            76 bytes: a route to `a-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0`, with 12 left unread
-            2 bytes: UnexpectedEof: the connection ended before its route's line feed: expected a companion's name and a line feed, with 0 left unread
-            100 bytes: InvalidData: the route has no line feed in its first 64 bytes: expected a companion's name and a line feed, with 36 left unread
-            17 bytes: InvalidData: the route names no companion: `main` names the runner's own container: give the companion another name, with 12 left unread
-            4 bytes: InvalidData: the route names no companion: `d�b` is not a companion's name: use 1 to 63 characters from a-z, 0-9 and `-`, starting with a letter and ending with a letter or a digit, with 0 left unread"#]],
-    );
-}
-
-struct Identity(&'static str, &'static str);
-
-impl Case for Identity {
-    fn outcome(self) -> String {
-        let Self(certificate, key) = self;
-        match TlsIdentity::from_digits(certificate, key) {
-            Ok(identity) => {
-                let (certificate_bytes, key_bytes) = (identity.certificate(), identity.key());
-                let written = (identity.certificate_digits(), identity.key_digits());
-                let alike = written == (certificate.to_owned(), key.to_owned());
-                format!(
-                    "{identity:?} of {} and {} bytes, written back alike: {alike}",
-                    certificate_bytes.len(),
-                    key_bytes.len()
-                )
-            }
-            Err(error) => error,
-        }
-    }
-}
-
-#[test]
-fn tls_identities() {
-    check(
-        [
-            Identity("3082", "00ff10"),
-            Identity("3082", "00ff1"),
-            Identity("30 82", "00ff10"),
-        ],
-        &expect![[r#"
-            TlsIdentity(..) of 2 and 3 bytes, written back alike: true
-            SANDBOXD_TLS_KEY isn't an even number of lowercase hexadecimal digits: set it to the digits of the identity issued for the companion
-            SANDBOXD_TLS_CERTIFICATE isn't an even number of lowercase hexadecimal digits: set it to the digits of the identity issued for the companion"#]],
-    );
 }
 
 #[test]

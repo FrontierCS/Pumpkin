@@ -3,20 +3,18 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use prost::Message as _;
 use schema::ir::{AbsolutePath, Argv};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::proto::{
-    Any, CreateLeaseRequest, CreateLeaseResponse, CreateTaskRequest, DeleteLeaseRequest,
-    Descriptor, ImageStore, KillRequest, Lease, Mount, OciRegistry, Platform,
-    PrepareSnapshotRequest, RegistryResolver, StreamInit, TYPE_URL_IMAGE_STORE,
-    TYPE_URL_OCI_REGISTRY, TYPE_URL_STREAM_INIT, UnpackConfiguration, WaitResponse,
+    CreateLeaseRequest, CreateLeaseResponse, CreateTaskRequest, DeleteLeaseRequest, Descriptor,
+    KillRequest, Lease, Mount, PrepareSnapshotRequest, WaitResponse,
 };
 use crate::spec::build_oci_spec_json;
-use crate::{BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode};
+use crate::{BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT};
 
 mod transport;
 
-fn sample_confinement(network: NetworkMode) -> Confinement {
+fn sample_confinement() -> Confinement {
     Confinement {
         uid: NonZeroU32::MIN.saturating_add(4241),
         gid: NonZeroU32::MIN.saturating_add(4242),
@@ -24,11 +22,10 @@ fn sample_confinement(network: NetworkMode) -> Confinement {
         cpuset: Some("0-1".to_owned()),
         memory_bytes: NonZeroU64::MIN.saturating_add((256 << 20) - 1),
         pids_limit: DEFAULT_PIDS_LIMIT,
-        network,
     }
 }
 
-fn sample_spec(network: NetworkMode) -> ContainerSpec {
+fn sample_spec() -> ContainerSpec {
     let Ok(argv) = Argv::try_from(vec![
         "/.pumpkin/sandboxd".to_owned(),
         "/.pumpkin/gateway/s".to_owned(),
@@ -36,7 +33,7 @@ fn sample_spec(network: NetworkMode) -> ContainerSpec {
         unreachable!("literal test argv is valid");
     };
     ContainerSpec {
-        confinement: sample_confinement(network),
+        confinement: sample_confinement(),
         argv,
         cwd: AbsolutePath::root(),
         env: vec!["PATH=/usr/local/bin:/usr/bin:/bin".to_owned()],
@@ -59,7 +56,7 @@ fn sample_spec(network: NetworkMode) -> ContainerSpec {
 
 #[test]
 fn oci_spec_enforces_process_and_cgroup_limits() {
-    let bytes = build_oci_spec_json(&sample_spec(NetworkMode::None)).unwrap();
+    let bytes = build_oci_spec_json(&sample_spec()).unwrap();
     let json: Value = serde_json::from_slice(&bytes).unwrap();
 
     assert_eq!(json["ociVersion"], "1.0.2");
@@ -114,7 +111,7 @@ fn oci_spec_enforces_process_and_cgroup_limits() {
 
 #[test]
 fn oci_spec_configures_mounts_and_paths() {
-    let bytes = build_oci_spec_json(&sample_spec(NetworkMode::None)).unwrap();
+    let bytes = build_oci_spec_json(&sample_spec()).unwrap();
     let json: Value = serde_json::from_slice(&bytes).unwrap();
 
     let mounts = json["mounts"].as_array().unwrap();
@@ -176,40 +173,17 @@ fn oci_spec_configures_mounts_and_paths() {
 }
 
 #[test]
-fn oci_spec_network_namespace_modes() {
-    let private_bytes = build_oci_spec_json(&sample_spec(NetworkMode::None)).unwrap();
-    let private_json: Value = serde_json::from_slice(&private_bytes).unwrap();
-    let private_ns = private_json["linux"]["namespaces"].as_array().unwrap();
-    let ns_types: Vec<&str> = private_ns
-        .iter()
-        .map(|ns| ns["type"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        ns_types,
-        vec!["pid", "ipc", "uts", "mount", "cgroup", "network"]
-    );
-    let private_net = private_ns
-        .iter()
-        .find(|ns| ns["type"] == "network")
-        .unwrap();
-    assert!(private_net.get("path").is_none());
-
-    let joined_path = AbsolutePath::from_static("/var/run/netns/pumpkin-ec2");
-    let joined_bytes =
-        build_oci_spec_json(&sample_spec(NetworkMode::Namespace(joined_path))).unwrap();
-    let joined_json: Value = serde_json::from_slice(&joined_bytes).unwrap();
-    let joined_net = joined_json["linux"]["namespaces"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|ns| ns["type"] == "network")
-        .unwrap();
-    assert_eq!(joined_net["path"], "/var/run/netns/pumpkin-ec2");
+fn oci_spec_has_each_namespace_its_own() {
+    let bytes = build_oci_spec_json(&sample_spec()).unwrap();
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    let own = |kind| json!({ "type": kind });
+    let kinds = ["pid", "ipc", "uts", "mount", "cgroup", "network"];
+    assert_eq!(json["linux"]["namespaces"], json!(kinds.map(own)));
 }
 
 #[test]
 fn seccomp_profile_matches_containerd_defaults() {
-    let bytes = build_oci_spec_json(&sample_spec(NetworkMode::None)).unwrap();
+    let bytes = build_oci_spec_json(&sample_spec()).unwrap();
     let spec: Value = serde_json::from_slice(&bytes).unwrap();
     let json = &spec["linux"]["seccomp"];
 
@@ -275,7 +249,7 @@ fn seccomp_profile_matches_containerd_defaults() {
 
 #[test]
 fn oci_spec_preserves_small_cpu_limits() {
-    let mut spec = sample_spec(NetworkMode::None);
+    let mut spec = sample_spec();
     for millis in 1..=10 {
         spec.confinement.cpu_millis = NonZeroU64::new(millis).unwrap();
         let bytes = build_oci_spec_json(&spec).unwrap();
@@ -294,7 +268,7 @@ fn oci_spec_preserves_small_cpu_limits() {
 
 #[test]
 fn oci_spec_rejects_overflowing_resource_limits() {
-    let mut huge_cpu = sample_spec(NetworkMode::None);
+    let mut huge_cpu = sample_spec();
     huge_cpu.confinement.cpu_millis = NonZeroU64::MAX;
     assert!(
         build_oci_spec_json(&huge_cpu)
@@ -302,7 +276,7 @@ fn oci_spec_rejects_overflowing_resource_limits() {
             .contains("quota")
     );
 
-    let mut huge_mem = sample_spec(NetworkMode::None);
+    let mut huge_mem = sample_spec();
     huge_mem.confinement.memory_bytes = NonZeroU64::MAX;
     assert!(
         build_oci_spec_json(&huge_mem)
@@ -426,66 +400,6 @@ fn protobuf_wire_tags_for_leases() {
     assert_eq!(
         DeleteLeaseRequest::decode(del_lease.encode_to_vec().as_slice()).unwrap(),
         del_lease
-    );
-}
-
-#[test]
-fn protobuf_wire_tags_for_transfer() {
-    let store = ImageStore {
-        name: "img".to_owned(),
-        labels: BTreeMap::new(),
-        platforms: vec![Platform {
-            os: "linux".to_owned(),
-            architecture: "amd64".to_owned(),
-            variant: String::new(),
-            os_version: String::new(),
-            os_features: Vec::new(),
-        }],
-        all_metadata: false,
-        manifest_limit: 0,
-        unpacks: vec![UnpackConfiguration {
-            platform: None,
-            snapshotter: "overlayfs".to_owned(),
-        }],
-    };
-    let encoded = store.encode_to_vec();
-    assert!(encoded.contains(&0x52));
-    assert_eq!(ImageStore::decode(encoded.as_slice()).unwrap(), store);
-
-    let any_reg = Any::pack(
-        TYPE_URL_OCI_REGISTRY,
-        &OciRegistry {
-            reference: "ghcr.io/org/app:v1".to_owned(),
-            resolver: Some(RegistryResolver {
-                auth_stream: "s1".to_owned(),
-                headers: BTreeMap::new(),
-                host_dir: String::new(),
-                default_scheme: "https".to_owned(),
-                http_debug: 0,
-                logs_stream: String::new(),
-            }),
-        },
-    );
-    assert_eq!(any_reg.type_url, "containerd.types.transfer.OCIRegistry");
-    assert_eq!(
-        OciRegistry::decode(any_reg.value.as_slice())
-            .unwrap()
-            .reference,
-        "ghcr.io/org/app:v1"
-    );
-    assert_eq!(
-        Any::pack(TYPE_URL_IMAGE_STORE, &store).type_url,
-        "containerd.types.transfer.ImageStore"
-    );
-    assert_eq!(
-        Any::pack(
-            TYPE_URL_STREAM_INIT,
-            &StreamInit {
-                id: "s1".to_owned()
-            }
-        )
-        .type_url,
-        "containerd.services.streaming.v1.StreamInit"
     );
 }
 

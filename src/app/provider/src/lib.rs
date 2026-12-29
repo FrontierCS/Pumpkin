@@ -3,18 +3,15 @@
 use std::fmt;
 use std::path::Path;
 
-use schema::ir::{Asset, AssetFiles, AssetPath, Image, User};
+use schema::ir::{Asset, AssetFiles, Image, User};
 use schema::sandbox::SocketDial;
 pub use values::{
-    AssetDigest, AssetRef, CompanionDial, CompanionImage, Connected, Console, Create, Created,
-    Found, HeldAsset, ImageRef, Listed, ListenDials, Listened, Phase, PublishedAsset, Ready, Role,
-    RunTag, SandboxId, SandboxdRef, UnixTime,
+    AssetDigest, AssetRef, CompanionImage, Connected, Console, Create, Found, HeldAsset, ImageRef,
+    Listed, PublishedAsset, Ready, Role, RunTag, SandboxId, SandboxdRef, UnixTime,
 };
 
-mod assets;
 mod values;
 
-pub use assets::lock_asset;
 /// A publish returns [`PublishError::Interrupted`] when its caller asks to stop while it waits
 /// for an engine slot or an asset lock.
 pub use stdx::WaitError as PublishError;
@@ -111,10 +108,8 @@ pub trait Provider: Sweep + Send + Sync {
 /// what that way gives it ([`Provider::meeting`]).
 pub enum Meeting<'p> {
     /// On the gateway's host, each dialing a socket of its own.
-    Local(&'p dyn Creator<SocketDial>),
-    /// Across the Internet, each container listening. The gateway dials `main` at an endpoint that
-    /// its create gives, and each companion through the sandbox's relay.
-    Listen(&'p dyn Listens),
+    Local(&'p dyn Creator),
+    /// Over a stream to each container, which the provider connects.
     Connected(&'p dyn Connects),
 }
 
@@ -139,55 +134,33 @@ pub trait Connects: Sync {
     ) -> Result<Connected, String>;
 }
 
-/// A provider whose sandboxes listen ([`Meeting::Listen`]): their create, and what publishes the
-/// images of the companions that they hold.
-pub trait Listens: Creator<ListenDials, Listened> {
-    /// Publishes `images`, each a companion's, so that this provider's sandboxes can run each
-    /// beside `main`, under `sandboxd` as it published it. Returns one reference for each image,
-    /// in the order of `images`, for a create to name ([`CompanionDial::image`]).
-    fn publish_companion_images(
-        &self,
-        images: &[Image],
-        sandboxd: &SandboxdRef,
-        interrupted: &dyn Fn() -> bool,
-    ) -> Result<Vec<ImageRef>, PublishError>;
-}
-
 /// What a provider whose sandboxes hold assets ([`Create::assets`]) gives from
 /// [`Provider::assets`].
 pub trait Assets: Sync {
-    /// Fails if this provider's sandboxes can't hold an asset at `path`, saying why and where they
-    /// could hold it. It reserves nothing.
-    fn holds(&self, path: &AssetPath) -> Result<(), String>;
-
     /// Publishes `files`, whose digest is `digest`, so that this provider's sandboxes can hold
     /// them. It keeps them only if the bytes at each file's URL have the file's size and SHA-256.
-    /// Otherwise it fails, naming the first file that didn't. It then keeps none of the files. A
-    /// sandbox that it makes to fetch them carries `run`'s tag, so that `run`'s
-    /// [`list`](Sweep::list) finds one left behind. While waiting for another run to publish,
-    /// it returns [`PublishError::Interrupted`] if `interrupted` becomes true.
+    /// Otherwise it fails, naming the first file that didn't. It then keeps none of the files.
+    /// While waiting for another run to publish, it returns [`PublishError::Interrupted`] if
+    /// `interrupted` becomes true.
     fn publish_asset(
         &self,
-        run: &RunTag,
         digest: &AssetDigest,
         files: &AssetFiles,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<PublishedAsset, PublishError>;
 }
 
-/// The create of a provider's sandboxes that are given `D` to meet the gateway by, which returns
-/// `C`.
-pub trait Creator<D, C = Created>: Sync {
+/// The create of a provider's sandboxes on the gateway's host ([`Meeting::Local`]).
+pub trait Creator: Sync {
     /// Creates the sandbox that `create` describes, given `dial`, once per [name](Create::name),
     /// and starts its `sandboxd`, by [`create.by`](Create::by). Should the run's driver die before
-    /// deleting it, it ends by [`create.hard_end`](Create::hard_end), or with the driver if later:
-    /// one on the driver's machine with its `sandboxd`, one elsewhere by itself.
+    /// deleting it, it ends with its `sandboxd`.
     ///
     /// # Errors
     ///
     /// Fails if it can't be created or started by `create.by`, deleting what it made or saying
     /// what is left; [`list`](Sweep::list) finds what it can't name once the platform holds it.
-    fn create(&self, create: &Create, dial: D) -> Result<C, String>;
+    fn create(&self, create: &Create, dial: SocketDial) -> Result<SandboxId, String>;
 }
 
 /// What a provider holds for a run ([`Provider::reserve`]), until it is dropped.

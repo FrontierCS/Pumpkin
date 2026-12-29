@@ -8,15 +8,6 @@ use std::collections::BTreeMap;
 use prost::Message;
 
 pub const TYPE_URL_OCI_SPEC: &str = "types.containerd.io/opencontainers/runtime-spec/1/Spec";
-pub const TYPE_URL_OCI_REGISTRY: &str = "containerd.types.transfer.OCIRegistry";
-pub const TYPE_URL_IMAGE_STORE: &str = "containerd.types.transfer.ImageStore";
-pub const TYPE_URL_STREAM_INIT: &str = "containerd.services.streaming.v1.StreamInit";
-pub const TYPE_URL_AUTH_REQUEST: &str = "containerd.types.transfer.AuthRequest";
-pub const TYPE_URL_AUTH_RESPONSE: &str = "containerd.types.transfer.AuthResponse";
-
-// `containerd.types.transfer.AuthType` enum wire values.
-pub const AUTH_TYPE_CREDENTIALS: i32 = 1;
-pub const AUTH_TYPE_REFRESH: i32 = 2;
 
 // google.protobuf / containerd.types / containerd.v1.types
 
@@ -29,15 +20,6 @@ pub struct Any {
     pub type_url: String,
     #[prost(bytes = "vec", tag = "2")]
     pub value: Vec<u8>,
-}
-
-impl Any {
-    pub fn pack<M: Message>(type_url: &str, message: &M) -> Self {
-        Self {
-            type_url: type_url.to_owned(),
-            value: message.encode_to_vec(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Message)]
@@ -70,20 +52,6 @@ pub struct Mount {
     pub target: String,
     #[prost(string, repeated, tag = "4")]
     pub options: Vec<String>,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct Platform {
-    #[prost(string, tag = "1")]
-    pub os: String,
-    #[prost(string, tag = "2")]
-    pub architecture: String,
-    #[prost(string, tag = "3")]
-    pub variant: String,
-    #[prost(string, tag = "4")]
-    pub os_version: String,
-    #[prost(string, repeated, tag = "5")]
-    pub os_features: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Message)]
@@ -438,98 +406,4 @@ pub struct DeleteTaskResponse {
     pub exit_status: u32,
     #[prost(message, optional, tag = "4")]
     pub exited_at: Option<Timestamp>,
-}
-
-// containerd.services.transfer.v1 / streaming.v1 / containerd.types.transfer
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct TransferRequest {
-    #[prost(message, optional, tag = "1")]
-    pub source: Option<Any>,
-    #[prost(message, optional, tag = "2")]
-    pub destination: Option<Any>,
-    #[prost(message, optional, tag = "3")]
-    pub options: Option<TransferOptions>,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct TransferOptions {
-    #[prost(string, tag = "1")]
-    pub progress_stream: String,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct StreamInit {
-    #[prost(string, tag = "1")]
-    pub id: String,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct OciRegistry {
-    #[prost(string, tag = "1")]
-    pub reference: String,
-    #[prost(message, optional, tag = "2")]
-    pub resolver: Option<RegistryResolver>,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct RegistryResolver {
-    #[prost(string, tag = "1")]
-    pub auth_stream: String,
-    #[prost(btree_map = "string, string", tag = "2")]
-    pub headers: BTreeMap<String, String>,
-    #[prost(string, tag = "3")]
-    pub host_dir: String,
-    #[prost(string, tag = "4")]
-    pub default_scheme: String,
-    #[prost(int32, tag = "5")]
-    pub http_debug: i32,
-    #[prost(string, tag = "6")]
-    pub logs_stream: String,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct AuthRequest {
-    #[prost(string, tag = "1")]
-    pub host: String,
-    #[prost(string, tag = "2")]
-    pub reference: String,
-    #[prost(string, repeated, tag = "3")]
-    pub wwwauthenticate: Vec<String>,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct AuthResponse {
-    #[prost(int32, tag = "1")]
-    pub auth_type: i32,
-    #[prost(string, tag = "2")]
-    pub secret: String,
-    #[prost(string, tag = "3")]
-    pub username: String,
-    #[prost(message, optional, tag = "4")]
-    pub expire_at: Option<Timestamp>,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct ImageStore {
-    #[prost(string, tag = "1")]
-    pub name: String,
-    #[prost(btree_map = "string, string", tag = "2")]
-    pub labels: BTreeMap<String, String>,
-    #[prost(message, repeated, tag = "3")]
-    pub platforms: Vec<Platform>,
-    #[prost(bool, tag = "4")]
-    pub all_metadata: bool,
-    #[prost(uint32, tag = "5")]
-    pub manifest_limit: u32,
-    #[prost(message, repeated, tag = "10")]
-    pub unpacks: Vec<UnpackConfiguration>,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct UnpackConfiguration {
-    #[prost(message, optional, tag = "1")]
-    pub platform: Option<Platform>,
-    #[prost(string, tag = "2")]
-    pub snapshotter: String,
 }

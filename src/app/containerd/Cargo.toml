@@ -8,7 +8,6 @@ doctest = false
 
 [dependencies]
 jiff.workspace = true
-process.workspace = true
 prost.workspace = true
 rustix = { workspace = true, features = ["event", "process"] }
 schema.workspace = true
@@ -18,9 +17,7 @@ sha2.workspace = true
 stdx.workspace = true
 
 [dev-dependencies]
-prost.workspace = true
 rustix = { workspace = true, features = ["net"] }
-stdx.workspace = true
 test-support.workspace = true
 
 [lints]

@@ -6,9 +6,7 @@ use std::iter;
 use std::time::Duration;
 
 use progress::{Listed, Row, ending};
-use runtime::{
-    CallerName, DriverUse, Ending, ModelUse, Progress, Readout, SandboxStart, StartPhase, Tokens,
-};
+use runtime::{CallerName, DriverUse, Ending, ModelUse, Progress, Readout, SandboxStart, Tokens};
 use schema::ir::{CompanionName, Container};
 use serde_json::{Value, json};
 use voice::next;
@@ -21,12 +19,6 @@ use super::{Held, Place, when};
 /// How many marks at most a lane's answers and failures are drawn as across the run's time: a
 /// lane's track on a page is about a thousand pixels wide, and a run makes thousands of requests.
 const LANE_TICKS: u32 = 500;
-
-/// How many phases of a sandbox's start a lane gives at most: its provider's first ones. A provider
-/// may time any number, and each is a row of the start's card on the page.
-// The card's other 11 rows and 16 phases, at 21 px a row, make a card of about 570 px, which a
-// laptop's window holds.
-const START_PHASES: usize = 16;
 
 /// How many containers a lane's start names at most in each of its lists. A runner may hold
 /// hundreds.
@@ -364,33 +356,19 @@ fn containers_json(
     }))
 }
 
-/// A sandbox's start, each time in seconds since the run started. It gives each phase from its
-/// start to its end, at most [`START_PHASES`], and how many more there are as `more_phases`. It
-/// gives `containers` only for a sandbox that holds `companions`, or whose log says it does.
+/// A sandbox's start, each time in seconds since the run started. It gives `containers` only for a
+/// sandbox that holds `companions`, or whose log says it does.
 fn start_json(start: &SandboxStart, companions: Option<&[CompanionName]>) -> Value {
     let SandboxStart {
         began,
         created,
         met,
         containers,
-        phases,
     } = start;
-    let more_phases = phases.len().saturating_sub(START_PHASES);
-    let phases: Vec<Value> = (phases.iter().take(START_PHASES))
-        .map(|StartPhase { name, began, took }| {
-            json!({
-                "name": cut_text(name.clone()),
-                "from": began.as_secs_f64(),
-                "to": began.saturating_add(*took).as_secs_f64(),
-            })
-        })
-        .collect();
     let mut json = json!({
         "began": began.as_secs_f64(),
         "created": created.as_secs_f64(),
         "met": met.map(|at| at.as_secs_f64()),
-        "phases": phases,
-        "more_phases": more_phases,
     });
     if let Some(containers) = containers_json(containers, companions) {
         json["containers"] = containers;

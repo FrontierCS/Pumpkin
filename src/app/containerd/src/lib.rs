@@ -1,6 +1,3 @@
-//! Synchronous containerd gRPC client (over Unix domain sockets) and confined OCI runtime spec
-//! builder for local and EC2 sandboxes.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,8 +17,8 @@ mod spec;
 mod transport;
 
 pub use containers::{ContainerSummary, RunConfig, TaskState, TaskStatus};
-pub use images::{ImageInfo, ListedImage, PullAuth};
-pub use spec::{BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode};
+pub use images::{ImageInfo, ListedImage};
+pub use spec::{BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT};
 pub use transport::{CALL_TIMEOUT, parse_namespace};
 
 pub const DEFAULT_SOCKET: &str = "/run/containerd/containerd.sock";
@@ -151,26 +148,6 @@ impl Client {
         images::delete_image(&self.socket, &self.namespace, name)
     }
 
-    /// Pulls and unpacks an OCI image into `overlayfs` via Transfer + Streaming within `timeout`.
-    pub fn pull_image(
-        &self,
-        reference: &str,
-        platform: &Platform,
-        auth: Option<&PullAuth>,
-        plain_http: bool,
-        timeout: Duration,
-    ) -> Result<ImageInfo, String> {
-        images::pull_image(
-            &self.socket,
-            &self.namespace,
-            reference,
-            platform,
-            auth,
-            plain_http,
-            timeout,
-        )
-    }
-
     /// Checks the container's labels before removal. Its owned stdio log, if any, is
     /// unlinked after the task has stopped and before its metadata disappears.
     pub fn remove_checked(
@@ -199,11 +176,6 @@ impl Client {
 
     pub fn wait_task(&self, id: &str, timeout: Duration) -> Result<u32, String> {
         containers::wait_task(&self.socket, &self.namespace, id, timeout)
-    }
-
-    /// Idempotently kills and removes container `id`, its task, and its snapshot.
-    pub fn kill_and_remove(&self, id: &str) -> Result<(), String> {
-        containers::kill_and_remove(&self.socket, &self.namespace, id)
     }
 }
 

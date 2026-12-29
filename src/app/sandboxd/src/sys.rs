@@ -12,9 +12,7 @@ use std::path::Path;
 use rustix::fs::{Access, AtFlags, CWD, accessat};
 use rustix::io::Errno;
 use rustix::net::RecvFlags;
-use rustix::process::{
-    self, DumpableBehavior, Gid, Pid, Signal, Uid, WaitId, WaitIdOptions, WaitOptions,
-};
+use rustix::process::{self, DumpableBehavior, Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use rustix::thread::{self, CapabilitySet, CapabilitySets};
 use stdx::Context;
 
@@ -76,43 +74,9 @@ pub fn kill_all_others(spared: Option<Pid>) -> io::Result<()> {
     outcome
 }
 
-/// Has the kernel hand this process the orphans among its descendants, as it hands the first
-/// process of a PID namespace every orphan in it: for a `sandboxd` whose platform puts a process
-/// of its own first in each sandbox. Fails if the kernel refuses, as a security module's policy
-/// may.
-pub fn adopt_orphans() -> io::Result<()> {
-    // Any process ID marks it on; the kernel reads only whether one is given.
-    Ok(process::set_child_subreaper(Some(process::getpid()))?)
-}
-
-/// Whether the kernel hands this process the orphans of the processes it starts: as the first
-/// process of its PID namespace, as `sandboxd` is in a sandbox that starts with it, or as one
-/// that asked for them ([`adopt_orphans`]). Fails with prctl's errno.
-pub fn gets_orphans() -> io::Result<bool> {
-    if std::process::id() == 1 {
-        return Ok(true);
-    }
-    Ok(process::child_subreaper()?.is_some())
-}
-
 /// Whether this process's effective user is root.
 pub fn is_root() -> bool {
     process::geteuid().is_root()
-}
-
-/// Makes this process, started as root, `uid` and `gid` alone, for good: it sets
-/// `no_new_privs`, so that no program it or its commands execute gains a privilege, a set-user-ID
-/// one's included, then drops every supplementary group, then makes `gid` its real, effective
-/// and saved group, then `uid` its user likewise, which takes every capability it had. Call it
-/// before any thread starts: each call changes the calling thread alone. Fails with the errno of
-/// the first call that fails.
-pub fn become_user(uid: u32, gid: u32) -> io::Result<()> {
-    let (uid, gid) = (Uid::from_raw(uid), Gid::from_raw(gid));
-    thread::set_no_new_privs(true)?;
-    thread::set_thread_groups(&[])?;
-    thread::set_thread_res_gid(gid, gid, gid)?;
-    thread::set_thread_res_uid(uid, uid, uid)?;
-    Ok(())
 }
 
 /// A mount may refuse what the mode allows.

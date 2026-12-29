@@ -140,34 +140,6 @@ pub struct SandboxStart {
     /// Each of its containers that met the gateway, with when, in the log's order. The log names
     /// them only for a sandbox that holds companions.
     pub containers: Vec<(Container, Duration)>,
-    /// The steps of the create that its provider timed, in the order it gave them. They may
-    /// overlap or leave gaps.
-    pub phases: Vec<StartPhase>,
-}
-
-/// A step of a sandbox's create, as its provider named and timed it.
-#[derive(Clone, Debug)]
-pub struct StartPhase {
-    /// What the step did, in its provider's words, such as `lookup`.
-    pub name: String,
-    pub began: Duration,
-    /// How long it took: a duration, not a time since the run started.
-    pub took: Duration,
-}
-
-impl From<&logged::Phase> for StartPhase {
-    fn from(phase: &logged::Phase) -> Self {
-        let logged::Phase {
-            name,
-            began_ns,
-            took_ns,
-        } = phase;
-        Self {
-            name: name.clone(),
-            began: *began_ns,
-            took: *took_ns,
-        }
-    }
 }
 
 /// The agent: its sandbox, its command's end, and its model requests.
@@ -696,11 +668,7 @@ impl Reading {
                     answered.record(at, model);
                 }
             }
-            logged::Event::SandboxCreated {
-                sandbox,
-                began_ns,
-                phases,
-            } => {
+            logged::Event::SandboxCreated { sandbox, began_ns } => {
                 // The runtime creates each sandbox once. A second line for one replaces the first.
                 if let Some(sandbox) = self.named(*sandbox) {
                     sandbox.start = Some(SandboxStart {
@@ -708,7 +676,6 @@ impl Reading {
                         created: at,
                         met: None,
                         containers: Vec::new(),
-                        phases: phases.iter().map(StartPhase::from).collect(),
                     });
                 }
             }

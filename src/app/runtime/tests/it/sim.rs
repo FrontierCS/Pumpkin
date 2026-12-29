@@ -12,11 +12,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 
 use provider::{
-    AssetDigest, Assets, Console, Create, Created, Creator, Each, Found, ImageRef, Listed, Meeting,
-    Provider, PublishError, PublishedAsset, Ready, Reservation, Role, RunTag, SandboxId,
-    SandboxdRef, Sweep, Tell,
+    Assets, Console, Create, Creator, Each, Found, ImageRef, Listed, Meeting, Provider,
+    PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Tell,
 };
-use schema::ir::{Asset, AssetFiles, AssetPath, Image, Name, User};
+use schema::ir::{Asset, Image, Name, User};
 use schema::sandbox::{SOCKET_NAME, SocketDial};
 use schema::workflow::{Class, Offers, StartupSeconds};
 use serde_json::json;
@@ -26,8 +25,6 @@ const NOTHING: &str = "the stand-in provider runs nothing: test only placing, pr
 pub struct Sim {
     ready: Ready,
     cpus: u64,
-    publishes_assets: bool,
-    unheld: Option<&'static str>,
     sandbox: Option<fn(UnixStream)>,
     played: Mutex<Vec<JoinHandle<()>>>,
     // The simulated CPUs that each live reservation holds.
@@ -56,8 +53,6 @@ impl Sim {
                 classes: BTreeMap::from([(Name::try_from("sim".to_owned()).unwrap(), class)]),
             },
             cpus: 1 << 10,
-            publishes_assets: false,
-            unheld: None,
             sandbox: None,
             played: Mutex::default(),
             reserved: Mutex::default(),
@@ -70,21 +65,6 @@ impl Sim {
         for class in self.ready.classes.values_mut() {
             class.offers.companions = true;
         }
-        self
-    }
-
-    fn enable_assets(&mut self) {
-        for class in self.ready.classes.values_mut() {
-            class.offers.assets = true;
-        }
-    }
-
-    /// Makes it publish assets, and hold none at `path`.
-    #[must_use]
-    pub fn holding_no_asset_at(mut self, path: &'static str) -> Self {
-        self.enable_assets();
-        self.publishes_assets = true;
-        self.unheld = Some(path);
         self
     }
 
@@ -193,7 +173,7 @@ impl Provider for Sim {
     }
 
     fn assets(&self) -> Option<&dyn Assets> {
-        self.publishes_assets.then_some(self)
+        None
     }
 
     fn console(&self, _run: &RunTag, _id: &SandboxId) -> Result<Console, String> {
@@ -201,36 +181,12 @@ impl Provider for Sim {
     }
 }
 
-impl Assets for Sim {
-    fn holds(&self, path: &AssetPath) -> Result<(), String> {
-        if self.unheld == Some(path.as_str()) {
-            return Err(format!(
-                "its sandboxes hold none at `{path}`: hold it elsewhere"
-            ));
-        }
-        Ok(())
-    }
-
-    fn publish_asset(
-        &self,
-        _run: &RunTag,
-        _digest: &AssetDigest,
-        _files: &AssetFiles,
-        _interrupted: &dyn Fn() -> bool,
-    ) -> Result<PublishedAsset, PublishError> {
-        Err(NOTHING.to_owned().into())
-    }
-}
-
-impl Creator<SocketDial> for Sim {
-    fn create(&self, create: &Create, dial: SocketDial) -> Result<Created, String> {
+impl Creator for Sim {
+    fn create(&self, create: &Create, dial: SocketDial) -> Result<SandboxId, String> {
         let sandbox = self.played()?;
         let gateway = UnixStream::connect(dial.dir.join(SOCKET_NAME)).unwrap();
         let played = thread::spawn(move || sandbox(gateway));
         self.played.lock().unwrap().push(played);
-        Ok(Created {
-            id: create.name.to_string().into(),
-            phases: Vec::new(),
-        })
+        Ok(create.name.to_string().into())
     }
 }

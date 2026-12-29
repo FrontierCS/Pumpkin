@@ -7,7 +7,10 @@ use rustls::pki_types::ServerName;
 use stdx::net::Socket as _;
 use stdx::reactor::Interest;
 
-use super::{CHUNK_BYTES, Client, tls};
+use super::{Client, tls};
+
+/// A TLS record's most plaintext.
+const CHUNK_BYTES: usize = 16 * 1024;
 
 /// TCP, optionally secured with TLS, driven by one thread on socket readiness.
 pub struct Transport {

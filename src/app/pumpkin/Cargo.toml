@@ -8,7 +8,6 @@ name = "pumpkin"
 test = false
 
 [dependencies]
-carrier.workspace = true
 config.workspace = true
 containerd.workspace = true
 containerd-provider.workspace = true
@@ -31,10 +30,8 @@ rustix = { workspace = true, features = ["event", "fs", "param", "process", "std
 schema.workspace = true
 stdx.workspace = true
 task.workspace = true
-tls.workspace = true
 view.workspace = true
 voice.workspace = true
-webpki-roots.workspace = true
 workspace.workspace = true
 xflags.workspace = true
 

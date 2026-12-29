@@ -1,32 +1,18 @@
-//! Image metadata inspection, OCI `ChainID` calculation, and Transfer + Streaming pulls.
-
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use process::{Bound, Environment, Failure, Run};
-use prost::Message as _;
-use rustix::event::{self, PollFd, PollFlags};
-use rustix::io::Errno;
 use schema::ir::AbsolutePath;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
 
+use crate::Platform;
 use crate::containers::has_snapshot;
-use crate::h2::deadline_timespec;
 use crate::proto::{
-    self, AUTH_TYPE_CREDENTIALS, AUTH_TYPE_REFRESH, Any, AuthRequest, AuthResponse,
-    DeleteImageRequest, Empty, GetImageRequest, GetImageResponse, ImageStore, ListImagesRequest,
-    ListImagesResponse, OciRegistry, ReadContentRequest, ReadContentResponse, RegistryResolver,
-    StreamInit, TYPE_URL_AUTH_REQUEST, TYPE_URL_AUTH_RESPONSE, TYPE_URL_IMAGE_STORE,
-    TYPE_URL_OCI_REGISTRY, TYPE_URL_STREAM_INIT, TransferRequest, UnpackConfiguration,
+    self, DeleteImageRequest, Empty, GetImageRequest, GetImageResponse, ListImagesRequest,
+    ListImagesResponse, ReadContentRequest, ReadContentResponse,
 };
-use crate::transport::{
-    CALL_TIMEOUT, GrpcCode, GrpcError, GrpcStream, Session, StreamInput, StreamPump, format_status,
-};
-use crate::{Platform, SNAPSHOTTER};
+use crate::transport::{CALL_TIMEOUT, GrpcCode, Session, format_status};
 
 /// Accepted single-platform image manifest media types (OCI and Docker schema 2).
 pub const MANIFEST_MEDIA_TYPES: [&str; 2] = [
@@ -35,19 +21,11 @@ pub const MANIFEST_MEDIA_TYPES: [&str; 2] = [
 ];
 
 const MAX_JSON_BLOB_BYTES: usize = 4 << 20;
-const CREDENTIAL_HELPER_TIMEOUT: Duration = Duration::from_secs(30);
-
-// Docker credential helper sentinel username indicating `Secret` is an OAuth2 identity token.
-const IDENTITY_TOKEN_USER: &str = "<token>";
 
 const PATH_IMAGES_GET: &str = "/containerd.services.images.v1.Images/Get";
 const PATH_IMAGES_LIST: &str = "/containerd.services.images.v1.Images/List";
 const PATH_IMAGES_DELETE: &str = "/containerd.services.images.v1.Images/Delete";
 const PATH_CONTENT_READ: &str = "/containerd.services.content.v1.Content/Read";
-const PATH_TRANSFER: &str = "/containerd.services.transfer.v1.Transfer/Transfer";
-const PATH_STREAMING: &str = "/containerd.services.streaming.v1.Streaming/Stream";
-
-static AUTH_STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Resolved metadata for a single-platform OCI image in containerd's store.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,12 +49,6 @@ pub struct ListedImage {
     pub media_type: String,
     pub size_bytes: u64,
     pub labels: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PullAuth {
-    /// Suffix of `docker-credential-<helper> get` (e.g. `ecr-login`).
-    CredentialHelper(String),
 }
 
 /// Computes the OCI image `ChainID` for an ordered slice of uncompressed layer `diff_ids`.
@@ -412,344 +384,6 @@ fn read_content_blob(
         }
     }
     Ok(data)
-}
-
-pub fn pull_image(
-    socket: &Path,
-    namespace: &str,
-    reference: &str,
-    platform: &Platform,
-    auth: Option<&PullAuth>,
-    plain_http: bool,
-    timeout: Duration,
-) -> Result<ImageInfo, String> {
-    let deadline = Deadline::after(timeout);
-    if let Some(auth) = auth {
-        let (stream_id, auth_stream) = open_auth_stream(socket, namespace, deadline)?;
-        let request = build_transfer_request(reference, platform, stream_id, plain_http);
-        let transfer_stream =
-            GrpcStream::start_unary(socket, namespace, PATH_TRANSFER, &request, deadline)
-                .map_err(|status| format_transfer_error(reference, &status, None))?;
-        run_authenticated_transfer(transfer_stream, auth_stream, auth, reference, deadline)?;
-    } else {
-        let request = build_transfer_request(reference, platform, String::new(), plain_http);
-        let mut session = Session::connect(socket, namespace, deadline)
-            .map_err(|status| format_transfer_error(reference, &status, None))?;
-        let result: Result<Empty, _> = session.unary(PATH_TRANSFER, &request, deadline);
-        if let Err(status) = result {
-            return Err(format_transfer_error(reference, &status, None));
-        }
-    }
-
-    let inspect_deadline = deadline.earlier(Deadline::after(CALL_TIMEOUT));
-    let mut inspect = Session::connect(socket, namespace, inspect_deadline)
-        .map_err(|status| format_status(&format!("getting image `{reference}`"), &status))?;
-    get_image_on(&mut inspect, reference, inspect_deadline)?.ok_or_else(|| {
-        format!("pulling `{reference}` succeeded, but containerd does not list the image")
-    })
-}
-
-fn format_transfer_error(reference: &str, status: &GrpcError, auth_error: Option<&str>) -> String {
-    let mut message = if status.code() == Some(GrpcCode::Unimplemented) {
-        format!(
-            "pulling image `{reference}` failed: containerd's Transfer service is unimplemented: \
-             upgrade containerd to 1.7 or later"
-        )
-    } else {
-        format_status(&format!("pulling image `{reference}`"), status)
-    };
-    if let Some(cred_err) = auth_error {
-        message = format!("{message}; credential error: {cred_err}");
-    }
-    message
-}
-
-fn build_transfer_request(
-    reference: &str,
-    platform: &Platform,
-    auth_stream_id: String,
-    plain_http: bool,
-) -> TransferRequest {
-    let source = OciRegistry {
-        reference: reference.to_owned(),
-        resolver: Some(RegistryResolver {
-            auth_stream: auth_stream_id,
-            headers: BTreeMap::new(),
-            host_dir: String::new(),
-            default_scheme: if plain_http { "http" } else { "https" }.to_owned(),
-            http_debug: 0,
-            logs_stream: String::new(),
-        }),
-    };
-    let proto_platform = proto::Platform {
-        os: platform.os.clone(),
-        architecture: platform.architecture.clone(),
-        variant: platform.variant.clone().unwrap_or_default(),
-        os_version: String::new(),
-        os_features: Vec::new(),
-    };
-    let destination = ImageStore {
-        name: reference.to_owned(),
-        labels: BTreeMap::new(),
-        platforms: vec![proto_platform.clone()],
-        all_metadata: false,
-        manifest_limit: 0,
-        unpacks: vec![UnpackConfiguration {
-            platform: Some(proto_platform),
-            snapshotter: SNAPSHOTTER.to_owned(),
-        }],
-    };
-    TransferRequest {
-        source: Some(Any::pack(TYPE_URL_OCI_REGISTRY, &source)),
-        destination: Some(Any::pack(TYPE_URL_IMAGE_STORE, &destination)),
-        options: None,
-    }
-}
-
-fn open_auth_stream(
-    socket: &Path,
-    namespace: &str,
-    deadline: Deadline,
-) -> Result<(String, GrpcStream), String> {
-    let seq = AUTH_STREAM_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let stream_id = format!("pumpkin-creds-{pid}-{nanos}-{seq}");
-
-    let mut stream = GrpcStream::open_bidi(socket, namespace, PATH_STREAMING, deadline)
-        .map_err(|status| format_status("opening containerd auth stream", &status))?;
-    let init = Any::pack(
-        TYPE_URL_STREAM_INIT,
-        &StreamInit {
-            id: stream_id.clone(),
-        },
-    );
-    stream
-        .send_message(&init, deadline)
-        .map_err(|status| format_status("sending containerd auth stream init", &status))?;
-
-    // Containerd sends an empty Any ack once the stream ID is registered in its StreamManager.
-    let ack: Option<Any> = stream
-        .read_message(deadline)
-        .map_err(|status| format_status("acknowledging containerd auth stream", &status))?;
-    if ack.is_none() {
-        return Err("containerd closed the auth stream before acknowledging init".to_owned());
-    }
-    Ok((stream_id, stream))
-}
-
-fn run_authenticated_transfer(
-    mut transfer_stream: GrpcStream,
-    auth_stream: GrpcStream,
-    auth: &PullAuth,
-    reference: &str,
-    deadline: Deadline,
-) -> Result<(), String> {
-    let mut auth_stream = Some(auth_stream);
-    let mut auth_error: Option<String> = None;
-
-    loop {
-        // The peer may be waiting for a reply to a request already in our read buffer.
-        let mut transfer_ready = transfer_stream.has_buffered_data();
-        let mut auth_ready = auth_stream
-            .as_ref()
-            .is_some_and(GrpcStream::has_buffered_data);
-        let input = if transfer_ready || auth_ready {
-            StreamInput::Buffered
-        } else {
-            (transfer_ready, auth_ready) =
-                poll_transfer_pair(&transfer_stream, auth_stream.as_ref(), deadline, reference)?;
-            StreamInput::Readable
-        };
-        if auth_ready {
-            pump_auth_stream(&mut auth_stream, auth, deadline, &mut auth_error, input);
-        }
-        if !transfer_ready {
-            continue;
-        }
-        let result = match transfer_stream.pump(deadline, input) {
-            Ok(StreamPump {
-                ended: Some(result),
-                ..
-            }) => result,
-            Ok(_) => continue,
-            Err(error) => Err(error),
-        };
-        drop(auth_stream);
-        return result.map_err(|err| format_transfer_error(reference, &err, auth_error.as_deref()));
-    }
-}
-
-fn poll_transfer_pair(
-    transfer_stream: &GrpcStream,
-    auth_stream: Option<&GrpcStream>,
-    deadline: Deadline,
-    reference: &str,
-) -> Result<(bool, bool), String> {
-    loop {
-        let timeout = deadline_timespec(deadline)
-            .map_err(|_| format!("timed out before pulling image `{reference}`"))?;
-        let result = if let Some(auth) = auth_stream {
-            let mut polled = [
-                PollFd::new(transfer_stream, PollFlags::IN),
-                PollFd::new(auth, PollFlags::IN),
-            ];
-            match event::poll(&mut polled, Some(&timeout)) {
-                Ok(0) => return Err(format!("timed out before pulling image `{reference}`")),
-                Ok(_) => Ok((
-                    !polled[0].revents().is_empty(),
-                    !polled[1].revents().is_empty(),
-                )),
-                Err(err) => Err(err),
-            }
-        } else {
-            let mut polled = [PollFd::new(transfer_stream, PollFlags::IN)];
-            match event::poll(&mut polled, Some(&timeout)) {
-                Ok(0) => return Err(format!("timed out before pulling image `{reference}`")),
-                Ok(_) => Ok((!polled[0].revents().is_empty(), false)),
-                Err(err) => Err(err),
-            }
-        };
-        match result {
-            Ok(flags) => return Ok(flags),
-            Err(Errno::INTR) => {}
-            Err(err) => {
-                return Err(format!(
-                    "polling containerd transfer streams for `{reference}` failed: {err}"
-                ));
-            }
-        }
-    }
-}
-
-fn pump_auth_stream(
-    auth_slot: &mut Option<GrpcStream>,
-    auth: &PullAuth,
-    deadline: Deadline,
-    auth_error: &mut Option<String>,
-    input: StreamInput,
-) {
-    let Some(stream) = auth_slot.as_mut() else {
-        return;
-    };
-    let outcome = match stream.pump(deadline, input) {
-        Ok(outcome) => outcome,
-        Err(status) => {
-            if auth_error.is_none() {
-                *auth_error = Some(format_status("reading containerd auth stream", &status));
-            }
-            *auth_slot = None;
-            return;
-        }
-    };
-
-    for raw in outcome.messages {
-        if let Err(err) = handle_auth_message(stream, auth, &raw, deadline) {
-            if auth_error.is_none() {
-                *auth_error = Some(err);
-            }
-            // Drop the stream so containerd sees EOF immediately instead of waiting for a reply.
-            *auth_slot = None;
-            return;
-        }
-    }
-
-    if let Some(ended) = outcome.ended {
-        if let Err(status) = ended
-            && auth_error.is_none()
-        {
-            *auth_error = Some(format_status("reading containerd auth stream", &status));
-        }
-        *auth_slot = None;
-    }
-}
-
-fn handle_auth_message(
-    stream: &mut GrpcStream,
-    auth: &PullAuth,
-    raw: &[u8],
-    deadline: Deadline,
-) -> Result<(), String> {
-    let message = Any::decode(raw)
-        .map_err(|_| "containerd sent a malformed Any envelope on the auth stream".to_owned())?;
-    if message.type_url != TYPE_URL_AUTH_REQUEST {
-        return Ok(());
-    }
-    let req = AuthRequest::decode(message.value.as_slice())
-        .map_err(|_| "containerd sent a malformed AuthRequest message".to_owned())?;
-    let helper_deadline = deadline.earlier(Deadline::after(CREDENTIAL_HELPER_TIMEOUT));
-    let response = resolve_auth(auth, &req.host, helper_deadline)?;
-    let packed = Any::pack(TYPE_URL_AUTH_RESPONSE, &response);
-    stream
-        .send_message(&packed, deadline)
-        .map_err(|status| format_status("sending containerd auth response", &status))
-}
-
-fn resolve_auth(auth: &PullAuth, host: &str, deadline: Deadline) -> Result<AuthResponse, String> {
-    match auth {
-        PullAuth::CredentialHelper(helper) => invoke_credential_helper(helper, host, deadline),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct CredentialHelperOutput {
-    username: String,
-    secret: String,
-}
-
-fn docker_credential_key(host: &str) -> &str {
-    match host {
-        "registry-1.docker.io" | "docker.io" => "https://index.docker.io/v1/",
-        other => other,
-    }
-}
-
-fn invoke_credential_helper(
-    helper: &str,
-    host: &str,
-    deadline: Deadline,
-) -> Result<AuthResponse, String> {
-    let program = format!("docker-credential-{helper}");
-    let environment = Environment::Inherited("each credential helper takes variables of its own");
-    let mut command = process::command(&program, environment);
-    command.arg("get");
-    let run = Run::new(Bound::By(deadline)).input(docker_credential_key(host).as_bytes());
-    let output = process::run(&mut command, run).map_err(|failure| match failure {
-        Failure::Exited { ref output, .. }
-            if output.stderr.is_empty() && !output.stdout.is_empty() =>
-        {
-            let detail = String::from_utf8_lossy(&output.stdout);
-            format!(
-                "`{program} get` for `{host}` failed ({}): {}",
-                output.status,
-                detail.trim()
-            )
-        }
-        other => format!("`{program} get` for `{host}` failed: {other}"),
-    })?;
-    let parsed: CredentialHelperOutput =
-        serde_json::from_slice(&output.stdout).map_err(|error| {
-            format!("`{program} get` for `{host}` did not return valid JSON: {error}")
-        })?;
-    if parsed.username == IDENTITY_TOKEN_USER {
-        Ok(AuthResponse {
-            auth_type: AUTH_TYPE_REFRESH,
-            secret: parsed.secret,
-            username: String::new(),
-            expire_at: None,
-        })
-    } else {
-        Ok(AuthResponse {
-            auth_type: AUTH_TYPE_CREDENTIALS,
-            secret: parsed.secret,
-            username: parsed.username,
-            expire_at: None,
-        })
-    }
 }
 
 #[cfg(test)]

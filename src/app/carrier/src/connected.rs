@@ -30,7 +30,7 @@ pub fn met(stream: UnixStream, wait: Wait<'_>) -> io::Result<Carried> {
         // A frame begins with a length of four bytes, whose first is 0, as it is under 16 MiB, and
         // no text begins with a 0.
         if matches!(first, [] | [0, ..]) {
-            return Ok(Carried::unix(stream));
+            return Ok(Carried(stream));
         }
         let said = String::from_utf8_lossy(first);
         let said = Text::line(said.trim());

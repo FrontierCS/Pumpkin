@@ -1,16 +1,16 @@
 use std::collections::BTreeSet;
-use std::fs::{self, DirBuilder, File, Permissions};
-use std::io;
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::mem::DropGuard;
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{io, thread};
 
 use http_client::http::{Request, StatusCode, Uri, header};
 use http_client::live::{Body, send_https};
 use http_client::redirect;
-use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
-use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
+use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset};
+use schema::ir::{AssetFile, AssetFiles, Sha256Digest};
 use stdx::{Context as _, Deadline};
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -114,13 +114,8 @@ impl AssetCache {
 }
 
 impl Assets for AssetCache {
-    fn holds(&self, _path: &AssetPath) -> Result<(), String> {
-        Ok(())
-    }
-
     fn publish_asset(
         &self,
-        _run: &RunTag,
         digest: &AssetDigest,
         files: &AssetFiles,
         interrupted: &dyn Fn() -> bool,
@@ -141,7 +136,7 @@ impl Assets for AssetCache {
         made.context(self.dir.display())?;
         let lock = self.dir.join(format!(".{}.lock", digest.hex()));
         // Declared before `staging`, so held until that is removed.
-        let _lock = provider::lock_asset(&lock, interrupted)?;
+        let _lock = locked(&lock, interrupted)?;
         // Re-check under the lock in case a concurrent publish finished first.
         if fs::exists(&entry).context(entry.display())? {
             return Ok(PublishedAsset {
@@ -182,6 +177,30 @@ impl Assets for AssetCache {
             fetched: true,
         })
     }
+}
+
+// Check as often as the runtime checks for signals while waiting on its inbox.
+const POLL: Duration = Duration::from_millis(50);
+
+/// Locks an asset's file for the life of the returned descriptor. Leaves the lock file in place
+/// so every publisher, including one already waiting, locks the same inode.
+/// Serializes the publishes of one asset across runs on this machine.
+fn locked(path: &Path, interrupted: &dyn Fn() -> bool) -> Result<File, PublishError> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .context(path.display())?;
+    // The driver's signal handler restarts blocking system calls. Bazel polls its file lock,
+    // and gofrs/flock checks for cancellation between nonblocking attempts:
+    // https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/cpp/blaze_util_posix.cc#L695-L776
+    // https://github.com/gofrs/flock/blob/bfec60bb026171031050af631b6dec974f14e9fa/flock.go#L139-L169
+    while !stdx::slots::try_lock(&file, path, interrupted)? {
+        thread::sleep(POLL);
+    }
+    Ok(file)
 }
 
 // Restores write bits before removing a tree that `publish_asset` made 0555.

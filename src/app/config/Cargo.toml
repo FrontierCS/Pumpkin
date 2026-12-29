@@ -10,7 +10,6 @@ doctest = false
 [features]
 schemars = [
     "dep:schemars",
-    "carrier/schemars",
     "engine/schemars",
     "provider-programs/schemars",
     "route/schemars",
@@ -19,7 +18,6 @@ schemars = [
 ]
 
 [dependencies]
-carrier.workspace = true
 containerd.workspace = true
 engine.workspace = true
 provider-programs.workspace = true

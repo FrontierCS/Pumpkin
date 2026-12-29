@@ -12,7 +12,7 @@ A run takes five steps.
 
 1. Pumpkin evaluates the task's Starlark to its images and a workflow IR, which declares roles, grants, model routes, the work deadline, and the final call.
 2. One driver process runs the workflow, on the operator's machine or a controller. BuildKit builds the images, and providers create a sandbox per role instance.
-3. In each container, `sandboxd` meets the driver's gateway by dialing it or by being dialed. It holds a session that carries files, commands, ops, and model requests.
+3. In each container, `sandboxd` meets the driver's gateway by dialing it, or over a stream that the provider connects. It holds a session that carries files, commands, ops, and model requests.
 4. The decision core, the part of the driver that does no I/O and reads no clock, turns each event into actions, which the runtime carries out and records. The model route forwards the model requests it admits.
 5. Once all agents' work has ended, the final call runs on its own target and returns the result. The runtime deletes the sandboxes and writes the outcome.
 
@@ -50,11 +50,11 @@ The crates that `pumpkin` calls take values rather than flags, so none depends o
 
 Whatever a sandbox runs is untrusted. A sandbox reaches the host only through its sessions, so the session is the boundary. Containerd sandboxes have only loopback, and so do those of a program without companions. With some, they have a network that joins them alone. The program's guide says what more they reach. Ops go to the core and model requests to the closed route. Agents never reach the final call's target.
 
-A sandbox is known by how it meets the gateway. It dials a private socket, or listens where its creation said and admits the gateway by its grant. A provider that is a program connects the gateway to each container over a stream. There, `sandboxd` refuses a sandbox that isn't closed, as far as it sees from within: one with a way out, without a memory limit, as root, or whose root another sandbox could have changed.
+A sandbox is known by how it meets the gateway. It dials a private socket, or its provider, a program, connects the gateway to it over a stream. There, `sandboxd` refuses a sandbox that isn't closed, as far as it sees from within: one with a way out, without a memory limit, as root, or whose root another sandbox could have changed.
 
 No sandbox can reach a model provider key, because the driver adds it. A program's platform pulls the images by a right of its own. The record keeps no request header's value, only dropped header names and the provider's request ID.
 
-Pumpkin puts no secret in a child's arguments, which other processes can read. The driver reads model provider keys from files, and a provider's program gets only the paths of those with its logins. The client sends a controller job's keys over SSH standard input. Pumpkin puts only one kind of secret in a child's environment: the session secrets `sandboxd` takes before any command.
+Pumpkin puts no secret in a child's arguments, which other processes can read, or in its environment, which its own children inherit. The driver reads model provider keys from files, and a provider's program gets only the paths of those with its logins. The client sends a controller job's keys over SSH standard input.
 
 Each member's SSH key runs a forced command naming them. This prevents accidents, not a hostile member, because every member's jobs run as one Unix user.
 

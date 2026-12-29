@@ -8,8 +8,6 @@
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
-use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -27,11 +25,9 @@ use schema::frame::MAX_BODY_BYTES;
 use schema::ir::{AbsolutePath, Argv, Env, EnvVar, Name};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Admission, Entry, ExitStatus, FromSandbox, Launch, RelativePath, Root, SANDBOXD_GIVEN,
-    SANDBOXD_GRANT, SANDBOXD_PATH, SOCKET_NAME, SocketDial, ToSandbox, dir_mode, file_mode,
-    read_admission, read_hello,
+    Entry, ExitStatus, FromSandbox, Launch, RelativePath, Root, SANDBOXD_PATH, SOCKET_NAME,
+    SocketDial, ToSandbox, dir_mode, file_mode, read_hello,
 };
-use serde_json::json;
 use stdx::Deadline;
 use stdx::time::Machine;
 use test_support::{HUNG, TestDir, hung};
@@ -42,9 +38,7 @@ const PATH_ONLY: Environment = Environment::Only(&["PATH"]);
 
 const TOOLS: [&str; 7] = ["sh", "env", "sleep", "chmod", "mkdir", "wc", "cp"];
 
-const PROBE: &str = "#!/bin/sh\nenv > \"$0.env\"\nexit 1\n";
-
-const GRANT: &str = "00112233445566778899aabbccddeeff";
+const PROBE: &str = "#!/bin/sh\nexit 1\n";
 
 struct Sandbox {
     root: PathBuf,
@@ -69,7 +63,6 @@ impl Sandbox {
         let (SocketDial { dir: dialed }, meeting) = sockets.issue(&name).unwrap();
         let mut sandboxd = process::command(env!("CARGO_BIN_EXE_sandboxd"), PATH_ONLY);
         sandboxd.arg(dialed.join(SOCKET_NAME)).env("PATH", &path);
-        sandboxd.envs(SANDBOXD_GIVEN.map(|name| (name, GRANT)));
         let sandboxd = sandboxd.spawn().unwrap();
         let (mut session, arrivals) =
             test_support::open(meeting, hung(), test_support::SessionOptions::default()).unwrap();
@@ -201,19 +194,6 @@ fn tools(dir: &Path) -> OsString {
     bin.into_os_string()
 }
 
-fn unlistened() -> SocketAddrV4 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port());
-    // A child that another test spawns holds a copy of each descriptor until it executes its
-    // program, which keeps a dropped listener listening, so a dial there would meet it, then a
-    // reset, and a listen there would fail. Shut down for reads, a listener stops listening and
-    // frees its port, in every copy, at once.
-    // Another process may take the freed port before `sandboxd` binds it, a race left as known.
-    let socket = TcpStream::from(OwnedFd::from(listener));
-    socket.shutdown(Shutdown::Read).unwrap();
-    address
-}
-
 fn processes(root: &Path, timeout: Duration, done: impl Fn(&[u32]) -> bool) -> Vec<u32> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -304,8 +284,6 @@ fn puts_runs_and_collects() {
             payload collected intact: true
             log/1.stderr: warning
             log/1.stdout: home=/pumpkin/home mode=train path=/usr/bin:/bin in $ROOT/home
-            the command was given: []
-            the probe for GPUs was given: []
             then Ended { reason: "the owner dropped the session" }
             sandboxd: exit status: 0
             left running: 0"#]],
@@ -327,7 +305,6 @@ fn put_run_collect(sandbox: &mut Sandbox) -> Vec<String> {
         chmod 6755 ../out/evidence/payload
         mkdir ../out/empty
         echo "home=$HOME mode=$MODE path=$PATH in $(pwd)"
-        env > ../command.env
         echo warning >&2
         exit 3"#;
     let launch = sandbox.sh(
@@ -345,18 +322,6 @@ fn put_run_collect(sandbox: &mut Sandbox) -> Vec<String> {
     let mode = fs::metadata(&kept).unwrap().permissions().mode();
     assert_eq!(mode & 0o6000, 0, "a role was to plant no set-user-ID file");
     lines.extend(sandbox.collect("log").unwrap());
-    let ran = [
-        ("the command", "command.env"),
-        ("the probe for GPUs", "bin/nvidia-smi.env"),
-    ];
-    for (program, env) in ran {
-        let env = fs::read_to_string(sandbox.root.join(env)).unwrap();
-        let given: Vec<&str> = (env.lines())
-            .filter_map(|line| line.split_once('=').map(|(name, _)| name))
-            .filter(|name| SANDBOXD_GIVEN.contains(name))
-            .collect();
-        lines.push(format!("{program} was given: {given:?}"));
-    }
     lines
 }
 
@@ -467,35 +432,6 @@ fn ending_the_session() {
 }
 
 #[test]
-fn serves_the_peer_with_its_grant_alone() {
-    let dir = TestDir::new();
-    let path = tools(dir.path());
-    let start = |address: SocketAddrV4, by: i64| {
-        let (address, by) = (address.to_string(), unix_seconds(by));
-        let args = ["--listen", &address, "--by", &by].map(OsStr::new);
-        sandboxd(&path, &args, &[(SANDBOXD_GRANT, OsStr::new(GRANT))])
-    };
-    let address = unlistened();
-    let served = start(address, 3600);
-    let presented = |grant: &[u8]| {
-        let mut peer = dialed(address.into());
-        frame::write(&mut peer, &json!({}), grant).unwrap();
-        (read_admission(&mut peer), peer)
-    };
-    let (refused, _) = presented(&[0xaa; 16]);
-    assert!(matches!(refused, Ok(None) | Err(_)));
-    let ours: Vec<u8> = (0..16).map(|n| n * 0x11).collect();
-    let (admitted, mut peer) = presented(&ours);
-    assert_eq!(admitted.unwrap(), Some(Admission::Admitted));
-    assert!(read_hello(&mut peer).unwrap().is_some());
-    drop(peer);
-    assert!(ended(served).starts_with("exit status: 0"));
-
-    let unclaimed = start(unlistened(), -60);
-    assert!(ended(unclaimed).starts_with("exit status: 1"));
-}
-
-#[test]
 fn ends_by_itself_at_the_hard_end() {
     let mut sandboxd = process::command(env!("CARGO_BIN_EXE_sandboxd"), PATH_ONLY);
     sandboxd.args(["serve", "--by-unix-seconds", &unix_seconds(3600)]);
@@ -578,26 +514,6 @@ fn serves_in_a_closed_container_alone() {
 fn unix_seconds(offset: i64) -> String {
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
     now.checked_add_signed(offset).unwrap().to_string()
-}
-
-fn dialed(address: SocketAddr) -> TcpStream {
-    let by = Deadline::after(HUNG);
-    let stream = loop {
-        match TcpStream::connect(address) {
-            Ok(stream) => break stream,
-            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                assert!(
-                    by.remaining().is_some(),
-                    "sandboxd never listened: it should listen as it starts"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => panic!("{error}"),
-        }
-    };
-    stream.set_read_timeout(Some(HUNG)).unwrap();
-    stream.set_write_timeout(Some(HUNG)).unwrap();
-    stream
 }
 
 #[test]

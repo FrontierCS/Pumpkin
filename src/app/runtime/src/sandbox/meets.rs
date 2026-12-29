@@ -7,15 +7,13 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 use std::{io, iter, panic, thread};
 
-use carrier::{Dialer, Pending, Sockets, Wait};
+use carrier::{Pending, Sockets, Wait};
 use gateway::{Arrival, Session};
 use placement::{ByProvider, Placed, Placement};
 use provider::{
-    CompanionDial, CompanionImage, Connected, Connects, Create, Created, Creator, ImageRef,
-    ListenDials, Listened, Listens, Provider, SandboxId, UnixTime,
+    CompanionImage, Connected, Connects, Create, Creator, ImageRef, Provider, SandboxId, UnixTime,
 };
-use schema::ir::{Companion, CompanionName, Container, Image, Name};
-use schema::sandbox::SocketDial;
+use schema::ir::{Companion, CompanionName, Container, Name};
 use schema::workflow::{CompanionId, ContainerId, OpPayloadLimit, RunnerId};
 use stdx::time::Clock as _;
 
@@ -30,8 +28,8 @@ use gathered::{Failure, gathered};
 /// run supplies for it.
 #[derive(Clone, Copy)]
 pub enum Meets<'p> {
-    Sockets(&'p dyn Creator<SocketDial>),
-    Dials(&'p dyn Listens, &'p Dialer),
+    Sockets(&'p dyn Creator),
+    /// The one way of a sandbox that holds companions.
     Connects(&'p dyn Connects),
 }
 
@@ -46,7 +44,7 @@ impl Meets<'_> {
     pub fn known(self, create: &Create) -> Option<(SandboxId, UnixTime)> {
         match self {
             Self::Connects(connects) => Some((connects.id(create), connects.settled(create))),
-            Self::Dials(..) | Self::Sockets(_) => None,
+            Self::Sockets(_) => None,
         }
     }
 
@@ -57,25 +55,23 @@ impl Meets<'_> {
         Some(connects.said(id)).filter(|said| !said.is_empty())
     }
 
-    /// Inner `Err` means the sandbox was created but cannot be met.
     pub fn create(
         self,
         sockets: &Sockets,
         create: &Create,
         companions: &Companions<'_>,
         tell: &dyn Fn(&str),
-    ) -> Result<(Created, Result<Registrations, String>), String> {
-        let issued = |error: io::Error| error.to_string();
+    ) -> Result<(SandboxId, Registrations), String> {
         let alone = |created, main| {
             let companions = Vec::new();
-            (created, Ok(Registrations { main, companions }))
+            (created, Registrations { main, companions })
         };
         match self {
             Self::Sockets(creator) => {
-                let (dial, meeting) = sockets.issue(&create.name).map_err(issued)?;
+                let issued = sockets.issue(&create.name);
+                let (dial, meeting) = issued.map_err(|error| error.to_string())?;
                 Ok(alone(creator.create(create, dial)?, meeting))
             }
-            Self::Dials(listens, dialer) => dialed((listens, dialer), create, companions),
             Self::Connects(connects) => connected(connects, create, companions, tell),
         }
     }
@@ -86,12 +82,14 @@ fn connected(
     create: &Create,
     companions: &Companions<'_>,
     tell: &dyn Fn(&str),
-) -> Result<(Created, Result<Registrations, String>), String> {
-    let images = companions.iter().map(|((_, companion), image)| {
-        let (name, image) = (companion.name.clone(), image.clone());
-        let user = companion.user;
-        CompanionImage { name, image, user }
-    });
+) -> Result<(SandboxId, Registrations), String> {
+    let images = companions
+        .iter()
+        .map(|((_, companion), image)| CompanionImage {
+            name: companion.name.clone(),
+            image: image.clone(),
+            user: companion.user,
+        });
     let interrupted = || interruption::signal().is_some();
     let Connected {
         main,
@@ -105,63 +103,7 @@ fn connected(
         main: Pending::connected(main),
         companions: joined.collect(),
     };
-    let created = Created {
-        id: connects.id(create),
-        phases: Vec::new(),
-    };
-    Ok((created, Ok(registrations)))
-}
-
-fn dialed(
-    (listens, dialer): (&dyn Listens, &Dialer),
-    create: &Create,
-    companions: &Companions<'_>,
-) -> Result<(Created, Result<Registrations, String>), String> {
-    let issued = |error: io::Error| error.to_string();
-    let (main, unreached) = dialer.issue().map_err(issued)?;
-    let (mut dials, mut unrelayed) = (Vec::new(), Vec::new());
-    for ((id, companion), image) in companions {
-        let Companion {
-            name,
-            image: _,
-            user,
-            cwd: _,
-            env: _,
-        } = *companion;
-        let (relayed, unreached) = dialer.relayed(name).map_err(issued)?;
-        dials.push(CompanionDial {
-            name: name.clone(),
-            image: image.clone(),
-            user: *user,
-            relayed,
-        });
-        unrelayed.push((*id, name.clone(), unreached));
-    }
-    let dials = ListenDials {
-        main,
-        companions: dials,
-    };
-    let Listened {
-        created,
-        main,
-        relay,
-    } = listens.create(create, dials)?;
-    let joined = (unrelayed.into_iter()).map(|(id, name, unreached)| {
-        let relay = relay.clone().ok_or_else(|| {
-            format!(
-                "its create gave no relay, though it was given {} companions: expected the \
-                 endpoint where its relay listens",
-                companions.len()
-            )
-        })?;
-        Ok((id, name, unreached.at(relay)))
-    });
-    let registrations = joined.collect::<Result<_, String>>();
-    let registrations = registrations.map(|companions| Registrations {
-        main: unreached.at(main),
-        companions,
-    });
-    Ok((created, registrations))
+    Ok((connects.id(create), registrations))
 }
 
 pub struct Companioned(Vec<RunnerId>);
@@ -183,7 +125,7 @@ pub fn companioned(
             startup: _,
         } = placed.placement(runner.role());
         match providers.get(on).meeting() {
-            provider::Meeting::Listen(_) | provider::Meeting::Connected(_) => {}
+            provider::Meeting::Connected(_) => {}
             provider::Meeting::Local(_) => {
                 return Err(format!(
                     "provider `{on}`'s class `{class}` holds companions, and its sandboxes can't \
@@ -209,24 +151,14 @@ pub fn publish_companions<'p>(
         let role = &workflow.sandbox(runner.role()).name;
         let on = &placed.placement(runner.role()).provider;
         let Hosting {
-            provider,
-            sandboxd,
-            meets,
+            provider, sandboxd, ..
         } = providers.get(on);
-        let publish = |interrupted: &dyn Fn() -> bool| match meets {
-            Meets::Dials(listens, _) => {
-                let images: Vec<Image> = (declared.iter())
-                    .map(|(_, companion)| companion.image.clone())
-                    .collect();
-                listens.publish_companion_images(&images, sandboxd, interrupted)
-            }
-            Meets::Connects(_) | Meets::Sockets(_) => {
-                let images = declared.iter().map(|(_, companion)| {
-                    let (image, user) = (&companion.image, companion.user);
-                    provider.publish_image(image, user, sandboxd, &[], interrupted)
-                });
-                images.collect()
-            }
+        let publish = |interrupted: &dyn Fn() -> bool| {
+            let images = declared.iter().map(|(_, companion)| {
+                let (image, user) = (&companion.image, companion.user);
+                provider.publish_image(image, user, sandboxd, &[], interrupted)
+            });
+            images.collect::<Result<Vec<ImageRef>, _>>()
         };
         let references = interruption::publish(
             publish,
@@ -234,15 +166,6 @@ pub fn publish_companions<'p>(
                 "publishing the images of role `{role}`'s companions on provider `{on}` failed"
             ),
         )?;
-        if references.len() != declared.len() {
-            let miscounted = format!(
-                "provider `{on}` published {} images for role `{role}`'s {} companions: expected \
-                 one for each",
-                references.len(),
-                declared.len()
-            );
-            return Err(miscounted.into());
-        }
         published.insert(runner, declared.into_iter().zip(references).collect());
     }
     Ok(published)

@@ -7,7 +7,6 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use schema::ir::{AssetPath, CompanionName, Name, Sha256Digest, User};
-use schema::sandbox::{Endpoint, Listening, Relayed};
 use schema::workflow::{Class, Resources};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -246,49 +245,9 @@ impl From<String> for SandboxdRef {
     }
 }
 
-#[derive(Debug)]
-pub struct Created {
-    pub id: SandboxId,
-    /// The steps of the create that the provider timed, for the run's record alone. A provider
-    /// that times none gives none.
-    pub phases: Vec<Phase>,
-}
-
-/// What the containers of a sandbox that listens are given to meet the gateway by
-/// ([`Meeting::Listen`](crate::Meeting::Listen)).
-///
-/// The create starts a `sandboxd` in each container. `main`'s is given `main`, and each of a
-/// runner's companions, in their declared order, is given its own.
-#[derive(Debug)]
-pub struct ListenDials {
-    pub main: Listening,
-    pub companions: Vec<CompanionDial>,
-}
-
-/// A companion of a runner's sandbox that listens, as the runner declares it
-/// ([`ir::Companion`](schema::ir::Companion)) but for its `cwd` and `env`.
-///
-/// Each command there is given those as it starts. Its image is as the provider published it,
-/// and `relayed` is what its `sandboxd` is given.
-#[derive(Debug)]
-pub struct CompanionDial {
-    pub name: CompanionName,
-    pub image: ImageRef,
-    pub user: User,
-    pub relayed: Relayed,
-}
-
-/// What a create of a sandbox that listens returns: where the gateway dials `main`, and its relay.
-///
-/// The relay carries the gateway to each companion ([`Relayed`]). `relay` is some exactly when
-/// the create was given companions.
-#[derive(Debug)]
-pub struct Listened {
-    pub created: Created,
-    pub main: Endpoint,
-    pub relay: Option<Endpoint>,
-}
-
+/// A companion of a runner's sandbox, for a provider that connects to each container
+/// ([`Connects`](crate::Connects)): its name, its image as the provider published it, and the user
+/// that its commands run as.
 #[derive(Clone, Debug)]
 pub struct CompanionImage {
     pub name: CompanionName,
@@ -301,21 +260,6 @@ pub struct Connected {
     pub main: UnixStream,
     /// In the order that the create gave them.
     pub companions: Vec<UnixStream>,
-}
-
-/// A step of a create, timed by the provider's own monotonic clock.
-///
-/// It lies within the create: it begins no earlier than [`Creator::create`](crate::Creator::create)
-/// was called, and ends no later than it returned. A create's phases may overlap, and may leave
-/// gaps between them and at either end.
-#[derive(Debug)]
-pub struct Phase {
-    /// What the step did, in the provider's words, such as `lookup`.
-    pub name: String,
-    /// When the step began, since [`Creator::create`](crate::Creator::create) was called.
-    pub began: Duration,
-    /// How long the step took, from its start to its end.
-    pub took: Duration,
 }
 
 /// The id a provider gave a sandbox, such as a container's.

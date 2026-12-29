@@ -10,7 +10,6 @@ use std::thread::{self, Scope};
 use std::time::Duration;
 use std::{io, iter, mem, panic};
 
-use carrier::Dialer;
 use decision::{Action, Caller, Core, Event, JobId, LeaseId, OpId, Outcome, Request};
 use gateway::{Arrival, RefusedOp, Trees};
 use placement::{ByProvider, Placed};
@@ -53,8 +52,8 @@ pub use interruption::{Signal, Stopped};
 pub use log::{
     AgentEnd, AgentSpan, CallEnd, CallOf, CallSpan, CallStart, CallerName, Closed, Cost, Direction,
     DriverUse, JobUse, LeaseSpan, LogFold, ModelUse, Part, Place, PlaceUse, Priced, Progress,
-    Readout, Sandbox, SandboxStart, SharedSpan, StartPhase, StartedOver, TakenLine, Tokens,
-    TokensCost, Unread, Used, Work, returned_values,
+    Readout, Sandbox, SandboxStart, SharedSpan, StartedOver, TakenLine, Tokens, TokensCost, Unread,
+    Used, Work, returned_values,
 };
 use log::{Entry, Log, Targeted};
 use model::Served;
@@ -156,13 +155,12 @@ impl<'r, H: Host> Run<'r, H> {
     pub fn execute(
         self,
         sandboxd: &Path,
-        dialer: &Dialer,
         bodies: &dyn Bodies,
         started: impl FnOnce() -> Result<(), String>,
         used: impl FnOnce() -> DriverUse,
     ) -> Result<Outcome, Stopped> {
         let report = self
-            .run_on(sandboxd, dialer, bodies, started)
+            .run_on(sandboxd, bodies, started)
             .unwrap_or_else(|error| log::Report {
                 outcome: Err(error),
                 usage: None,
@@ -173,7 +171,6 @@ impl<'r, H: Host> Run<'r, H> {
     fn run_on(
         &self,
         sandboxd: &Path,
-        dialer: &Dialer,
         bodies: &dyn Bodies,
         started: impl FnOnce() -> Result<(), String>,
     ) -> Result<log::Report, Stopped> {
@@ -181,12 +178,10 @@ impl<'r, H: Host> Run<'r, H> {
         self.record
             .providers(&self.placed, &self.providers, &self.routes, self.prices)?;
         let (published, published_assets) = Published::create(
-            &self.id,
             &self.providers,
             &self.placed,
             &self.capable,
             sandboxd,
-            dialer,
             &self.record,
         )?;
         // A run interrupted as it publishes never starts, so nothing tells of a start that the

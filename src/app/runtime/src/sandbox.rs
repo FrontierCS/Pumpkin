@@ -14,13 +14,13 @@ use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use carrier::{Dialer, Sockets};
+use carrier::Sockets;
 use decision::{JobId, LeaseId};
 use gateway::Arrival;
 use placement::{ByProvider, Placed};
 use provider::{
-    Create, Created, Found, ImageRef, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef,
-    Sweep, UnixTime,
+    Create, Found, ImageRef, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef, Sweep,
+    UnixTime,
 };
 use schema::ir::{Asset, Command, Image, JsonPointer, Name, User};
 use schema::sandbox::{Launch, command_env, command_stderr, command_stdout, pumpkin_dir};
@@ -85,8 +85,8 @@ pub fn fits(
     placed: &Placed,
     providers: &ByProvider<&dyn Provider>,
 ) -> Result<Result<(), ParseErrors>, String> {
-    let Capable { holding, .. } = capable(placed, providers)?;
-    let mut refused = assets::unheld(placed, &holding);
+    capable(placed, providers)?;
+    let mut refused = Vec::new();
     for (name, provider) in providers.iter() {
         if let Err(why) = provider.fits(&phases(placed, name)) {
             refused.push(ParseError {
@@ -303,12 +303,10 @@ type Asked<'a> = (&'a Name, &'a Image, User, &'a [Asset]);
 impl<'p> Published<'p> {
     /// Stops as interrupted before each publish once a signal has come, as one may take minutes.
     pub fn create(
-        run: &RunTag,
         providers: &ByProvider<&'p dyn Provider>,
         placed: &'p Placed,
         capable: &Capable<'p>,
         sandboxd: &Path,
-        dialer: &'p Dialer,
         record: &record::Active,
     ) -> Result<(Self, Vec<log::AssetPublished>), Stopped> {
         let workflow = placed.workflow();
@@ -316,7 +314,6 @@ impl<'p> Published<'p> {
             let provider = *providers.get(name);
             let meets = match provider.meeting() {
                 Meeting::Local(creator) => Meets::Sockets(creator),
-                Meeting::Listen(listens) => Meets::Dials(listens, dialer),
                 Meeting::Connected(connects) => Meets::Connects(connects),
             };
             let sandboxd = interruption::publish(
@@ -331,7 +328,7 @@ impl<'p> Published<'p> {
         })?;
         // Before the images, so that a file that isn't as the workflow pins it fails the run
         // before any image is published.
-        let (assets, published_assets) = assets::publish(run, placed, &capable.holding)?;
+        let (assets, published_assets) = assets::publish(placed, &capable.holding)?;
         let mut published: Vec<(Asked<'_>, ImageRef)> = Vec::new();
         let images = workflow.by_role(|(role, _)| {
             let sandbox = workflow.sandbox(role);
@@ -462,7 +459,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         let recorded = self.made(on, &id, which, SandboxState::Created);
         let sessions = recorded.and_then(|()| {
             let (sandbox, opens) = ((which, &id, hosting.provider), (ops, model));
-            self.meet(sandbox, registrations?, (clock, by), opens, arrivals, wrap)
+            self.meet(sandbox, registrations, (clock, by), opens, arrivals, wrap)
         });
         match sessions {
             Ok(sessions) => Ok(Started {
@@ -505,7 +502,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         create: &Create,
         companions: &Companions<'p>,
         clock: &H::Clock,
-    ) -> Result<(SandboxId, Result<Registrations, String>), String> {
+    ) -> Result<(SandboxId, Registrations), String> {
         let began = clock.now();
         let meets = self.providers.get(on).meets;
         let tell = |said: &str| {
@@ -515,17 +512,16 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             }]);
         };
         let started = meets.create(&self.sockets, create, companions, &tell);
-        let (Created { id, phases }, registrations) = started.inspect_err(|_| {
+        let created = started.inspect_err(|_| {
             let mut inventory = stdx::unpoisoned(self.inventory.lock());
             inventory.unnamed.insert(on);
         })?;
         self.send([log::Entry::Created {
             sandbox: create.name.clone(),
             began,
-            phases,
             at: clock.now(),
         }]);
-        Ok((id, registrations))
+        Ok(created)
     }
 
     // A list leaves a sandbox out only once it is deleted, or has ended and been freed

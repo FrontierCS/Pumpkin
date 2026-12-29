@@ -1,7 +1,5 @@
 //! Synchronous gRPC transport over [`crate::h2::H2Conn`].
 
-use std::collections::VecDeque;
-use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -10,7 +8,7 @@ use std::{fmt, io};
 use prost::Message;
 use stdx::Deadline;
 
-use crate::h2::{H2Conn, H2Error, ReadProgress, Stream, StreamEvent};
+use crate::h2::{H2Conn, H2Error, Stream, StreamEvent};
 use crate::hpack;
 
 // Matches containerd's default 16 MiB gRPC message size limit:
@@ -340,144 +338,6 @@ impl<S: Stream> Session<'_, S> {
         self.conn.finish_stream(stream_id);
         state.finish_status()?;
         Ok(responses)
-    }
-}
-
-pub struct StreamPump {
-    pub messages: Vec<Vec<u8>>,
-    pub ended: Option<Result<(), GrpcError>>,
-}
-
-#[derive(Clone, Copy)]
-pub enum StreamInput {
-    Buffered,
-    Readable,
-}
-
-/// Active gRPC stream owning a dedicated [`H2Conn`] for bidirectional or `poll(2)`-multiplexed I/O.
-pub struct GrpcStream {
-    conn: H2Conn,
-    stream_id: u32,
-    state: GrpcStreamState,
-    queued_messages: VecDeque<Vec<u8>>,
-}
-
-impl AsFd for GrpcStream {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.conn.as_fd()
-    }
-}
-
-impl GrpcStream {
-    fn new(conn: H2Conn, stream_id: u32) -> Self {
-        Self {
-            conn,
-            stream_id,
-            state: GrpcStreamState::new(MAX_DECODING_BYTES),
-            queued_messages: VecDeque::new(),
-        }
-    }
-
-    pub fn open_bidi(
-        socket: &Path,
-        namespace: &str,
-        path: &str,
-        deadline: Deadline,
-    ) -> Result<Self, GrpcError> {
-        let mut conn = connect(socket, deadline)?;
-        let remaining = conn.remaining(deadline)?;
-        let header_block = hpack::encode_request_headers(path, namespace, None, remaining);
-        let stream_id = conn.open_stream(&header_block, deadline)?;
-        Ok(Self::new(conn, stream_id))
-    }
-
-    pub fn start_unary<Req: Message>(
-        socket: &Path,
-        namespace: &str,
-        path: &str,
-        payload: &Req,
-        deadline: Deadline,
-    ) -> Result<Self, GrpcError> {
-        let mut conn = connect(socket, deadline)?;
-        let stream_id = send_unary_request(&mut conn, path, namespace, None, payload, deadline)?;
-        Ok(Self::new(conn, stream_id))
-    }
-
-    pub fn has_buffered_data(&self) -> bool {
-        self.state.ended || !self.queued_messages.is_empty() || self.conn.has_buffered_data()
-    }
-
-    pub fn send_message<M: Message>(
-        &mut self,
-        message: &M,
-        deadline: Deadline,
-    ) -> Result<(), GrpcError> {
-        let framed = encode_grpc_message(message)?;
-        self.conn
-            .send_data(self.stream_id, &framed, false, deadline)?;
-        Ok(())
-    }
-
-    pub fn read_message<M: Message + Default>(
-        &mut self,
-        deadline: Deadline,
-    ) -> Result<Option<M>, GrpcError> {
-        loop {
-            if let Some(raw) = self.queued_messages.pop_front() {
-                let decoded = M::decode(raw.as_slice()).map_err(|err| {
-                    GrpcError::Transport(format!("decoding protobuf message failed: {err}"))
-                })?;
-                return Ok(Some(decoded));
-            }
-            if self.state.ended {
-                self.state.finish_status()?;
-                return Ok(None);
-            }
-            let stream_id = self.stream_id;
-            let state = &mut self.state;
-            let queued = &mut self.queued_messages;
-            self.conn.next_event_with(deadline, |event| {
-                state.feed_event_with(stream_id, event, |raw| {
-                    queued.push_back(raw.to_vec());
-                    Ok(())
-                })
-            })?;
-        }
-    }
-
-    pub fn pump(
-        &mut self,
-        deadline: Deadline,
-        input: StreamInput,
-    ) -> Result<StreamPump, GrpcError> {
-        let eof = match input {
-            StreamInput::Buffered => false,
-            StreamInput::Readable => {
-                self.conn.remaining(deadline)?;
-                self.conn.try_fill_read_buf()? == ReadProgress::Eof
-            }
-        };
-        let mut messages: Vec<Vec<u8>> = self.queued_messages.drain(..).collect();
-        let stream_id = self.stream_id;
-        let state = &mut self.state;
-        while !state.ended {
-            let got = self.conn.poll_buffered_event_with(deadline, |event| {
-                state.feed_event_with(stream_id, event, |raw| {
-                    messages.push(raw.to_vec());
-                    Ok(())
-                })
-            })?;
-            if !got {
-                break;
-            }
-        }
-        if eof && !state.ended {
-            return Err(GrpcError::Transport(
-                "peer closed gRPC stream before END_STREAM".to_owned(),
-            ));
-        }
-        let ended = state.ended.then(|| state.finish_status());
-        Ok(StreamPump { messages, ended })
     }
 }
 

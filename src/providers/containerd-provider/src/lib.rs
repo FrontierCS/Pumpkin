@@ -8,13 +8,12 @@ use std::sync::Arc;
 
 use assets::AssetCache;
 use containerd::{
-    BindMount, Client, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, ImageInfo, NetworkMode,
-    Platform, RunConfig, TaskState, Version, check_cgroup_v2, check_seccomp,
+    BindMount, Client, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, ImageInfo, Platform,
+    RunConfig, TaskState, Version, check_cgroup_v2, check_seccomp,
 };
 use provider::{
-    Assets, Console, Create, Created, Creator, Each, Found, HeldAsset, ImageRef, Listed, Meeting,
-    Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Tell,
-    Unusable,
+    Assets, Console, Create, Creator, Each, Found, HeldAsset, ImageRef, Listed, Meeting, Provider,
+    PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Tell, Unusable,
 };
 use schema::ir::{AbsolutePath, Argv, Asset, Image, Name, User};
 use schema::sandbox::{RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
@@ -182,8 +181,8 @@ impl Provider for Containerd {
     }
 }
 
-impl Creator<SocketDial> for Containerd {
-    fn create(&self, create: &Create, dial: SocketDial) -> Result<Created, String> {
+impl Creator for Containerd {
+    fn create(&self, create: &Create, dial: SocketDial) -> Result<SandboxId, String> {
         let Create {
             run,
             name: sandbox_name,
@@ -235,10 +234,7 @@ impl Creator<SocketDial> for Containerd {
             let _ = fs::remove_file(log_path.as_str());
             return Err(error);
         }
-        Ok(Created {
-            id: SandboxId::from(id),
-            phases: Vec::new(),
-        })
+        Ok(SandboxId::from(id))
     }
 }
 
@@ -314,7 +310,6 @@ fn build_spec(
             cpuset: Some(cpuset),
             memory_bytes: role.resources.memory_bytes.into(),
             pids_limit: DEFAULT_PIDS_LIMIT,
-            network: NetworkMode::None,
         },
         argv,
         cwd: info.working_dir.clone(),

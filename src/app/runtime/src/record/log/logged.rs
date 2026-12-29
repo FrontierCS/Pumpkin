@@ -195,8 +195,6 @@ pub enum Event {
         sandbox: SandboxName,
         #[serde(deserialize_with = "nanos")]
         began_ns: Duration,
-        #[serde(default)]
-        phases: Vec<Phase>,
     },
     SandboxWaits {
         sandbox: SandboxName,
@@ -292,17 +290,6 @@ impl Event {
             | Self::Unknown => None,
         }
     }
-}
-
-/// A step of a sandbox's create that its provider timed, as `sandbox_created` gives it.
-#[derive(Debug, Deserialize)]
-pub struct Phase {
-    // Any string: a provider names its own steps, so a name that this build doesn't know reads.
-    pub name: String,
-    #[serde(deserialize_with = "nanos")]
-    pub began_ns: Duration,
-    #[serde(deserialize_with = "nanos")]
-    pub took_ns: Duration,
 }
 
 /// Whose command a `command_ended` ended: a lease's, or a job function's call's.

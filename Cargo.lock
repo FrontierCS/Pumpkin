@@ -132,17 +132,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "aws"
-version = "0.0.0"
-dependencies = [
- "process",
- "schemars",
- "serde",
- "serde_json",
- "stdx",
-]
-
-[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -182,14 +171,10 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 name = "carrier"
 version = "0.0.0"
 dependencies = [
- "rcgen",
  "rustix",
  "schema",
- "schemars",
- "serde_json",
  "stdx",
  "test-support",
- "tls",
 ]
 
 [[package]]
@@ -218,7 +203,6 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 name = "config"
 version = "0.0.0"
 dependencies = [
- "carrier",
  "containerd",
  "engine",
  "provider-programs",
@@ -239,7 +223,6 @@ name = "containerd"
 version = "0.0.0"
 dependencies = [
  "jiff",
- "process",
  "prost",
  "rustix",
  "schema",
@@ -453,20 +436,6 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
-
-[[package]]
-name = "ec2-boot"
-version = "0.0.0"
-dependencies = [
- "containerd",
- "expect-test",
- "process",
- "schema",
- "serde",
- "serde_json",
- "stdx",
- "test-support",
-]
 
 [[package]]
 name = "either"
@@ -969,7 +938,6 @@ version = "0.0.0"
 dependencies = [
  "anstream",
  "anstyle-svg",
- "carrier",
  "config",
  "containerd",
  "containerd-provider",
@@ -1001,11 +969,9 @@ dependencies = [
  "stdx",
  "task",
  "test-support",
- "tls",
  "toml",
  "view",
  "voice",
- "webpki-roots",
  "workspace",
  "xflags",
 ]
@@ -1125,7 +1091,6 @@ name = "runtime"
 version = "0.0.0"
 dependencies = [
  "carrier",
- "controller-link",
  "decision",
  "expect-test",
  "gateway",
@@ -1141,7 +1106,6 @@ dependencies = [
  "sha2",
  "stdx",
  "test-support",
- "tls",
 ]
 
 [[package]]
@@ -1215,7 +1179,6 @@ dependencies = [
  "serde_json",
  "stdx",
  "test-support",
- "tls",
  "xflags",
 ]
 
@@ -1453,8 +1416,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "stdx",
- "tls",
- "webpki-roots",
 ]
 
 [[package]]
@@ -1511,8 +1472,6 @@ dependencies = [
 name = "tls"
 version = "0.0.0"
 dependencies = [
- "expect-test",
- "rustix",
  "rustls",
  "stdx",
  "test-support",

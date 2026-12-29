@@ -1,21 +1,20 @@
-//! A stand-in for a provider's TLS edge, which ends the TLS of a connection to a sandbox's port.
+//! A TLS server for tests.
 //!
 //! Its keys are made for these tests, and are public, so they keep nothing secret.
 
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::{io, thread};
+use std::io::{self, Write as _};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::thread;
 
 use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-use stdx::Deadline;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use crate::HUNG;
 
 /// The name the stand-in's certificate is for.
 pub const NAME: &str = "localhost";
-
-/// The name of [`other_server`]'s certificate: no edge's, and one that a companion may have.
-pub const OTHER_NAME: &str = "companion";
 
 /// The root the stand-in's certificates are issued from, valid until 2126.
 const ROOT: &str = "\
@@ -57,59 +56,51 @@ yUtMdC8tu3LxHRGcZYLkOzBFE65z6zc4NF4UXsIftXNjMibAPhf0VD2k
 -----END PRIVATE KEY-----
 ";
 
-/// A second certificate from the stand-in's root, for [`OTHER_NAME`], in PEM.
-const OTHER_CERTIFICATE: &str = "\
------BEGIN CERTIFICATE-----
-MIIBxDCCAWqgAwIBAgIUfp8aIQV48VBpnvt4LAoUMw0Y880wCgYIKoZIzj0EAwIw
-HzEdMBsGA1UEAwwUUHVtcGtpbiB0ZXN0IGVkZ2UgQ0EwIBcNMjYxMTI1MTcwODE5
-WhgPMjEyNjExMDExNzA4MTlaMBQxEjAQBgNVBAMMCWNvbXBhbmlvbjBZMBMGByqG
-SM49AgEGCCqGSM49AwEHA0IABIyEepkDO5hh/2SZJFddqW/SRjrDnZESSvU4U37t
-Fswenmsj9YFFA93SpNOlAfa6MF+YaYC8QsOY8qmI6q2l4vyjgYwwgYkwFAYDVR0R
-BA0wC4IJY29tcGFuaW9uMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMG
-A1UdJQQMMAoGCCsGAQUFBwMBMB0GA1UdDgQWBBTZdZV4orA0yEJ/kthdIey5339Y
-oDAfBgNVHSMEGDAWgBQDgUa+noNIO5p6duNn43midokehzAKBggqhkjOPQQDAgNI
-ADBFAiEA48UkwiJL70JL/IS+nTjUWnB32O/o7Dum8acSUGmhqCUCIBIpCRji+yBC
-x/RFv+cicgJy6gI2xSga0xCbh3CLx8jE
------END CERTIFICATE-----
-";
+/// A TLS server, which shows one certificate.
+pub struct Server(Arc<ServerConfig>);
 
-/// The private key of [`OTHER_CERTIFICATE`], in PEM.
-const OTHER_KEY: &str = "\
------BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgZnz4xPPIbM8uGqDE
-n46XY08Ewklye6+D8U+oOiqYFXmhRANCAASMhHqZAzuYYf9kmSRXXalv0kY6w52R
-Ekr1OFN+7RbMHp5rI/WBRQPd0qTTpQH2ujBfmGmAvELDmPKpiOqtpeL8
------END PRIVATE KEY-----
-";
+/// The server's end of a connection.
+pub type Secured = StreamOwned<ServerConnection, TcpStream>;
+
+impl Server {
+    /// Shows `certificate`, in DER, whose key is `key`, of PKCS #8 in DER.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either can't be read.
+    pub fn new(certificate: &[u8], key: &[u8]) -> Self {
+        let certificate = CertificateDer::from(certificate.to_vec());
+        let key = PrivateKeyDer::try_from(key.to_vec()).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key);
+        Self(Arc::new(config.unwrap()))
+    }
+
+    /// Fails if the client refuses the certificate, or is silent for longer than a test may hang.
+    pub fn accept(&self, mut stream: TcpStream) -> io::Result<Secured> {
+        stream.set_read_timeout(Some(HUNG))?;
+        let connection = ServerConnection::new(Arc::clone(&self.0));
+        let mut connection = connection.map_err(io::Error::other)?;
+        while connection.is_handshaking() {
+            connection.complete_io(&mut stream)?;
+        }
+        Ok(StreamOwned::new(connection, stream))
+    }
+}
 
 /// A TLS server that shows the stand-in's certificate.
 ///
 /// # Panics
 ///
-/// Panics if the stand-in's certificates or key, constants, can't be read.
-pub fn server() -> tls::Server {
-    shows(CERTIFICATE, KEY)
-}
-
-/// A TLS server that the stand-in's root vouches for under [`OTHER_NAME`], as a public authority
-/// may vouch for a server that is no sandbox's.
-///
-/// # Panics
-///
-/// Panics if its certificate or key, constants, can't be read.
-pub fn other_server() -> tls::Server {
-    shows(OTHER_CERTIFICATE, OTHER_KEY)
-}
-
-fn shows(certificate: &str, key: &str) -> tls::Server {
-    let certificate = CertificateDer::from_pem_slice(certificate.as_bytes()).unwrap();
-    let key = PrivatePkcs8KeyDer::from_pem_slice(key.as_bytes()).unwrap();
-    tls::Server::new(&[&certificate], key.secret_pkcs8_der()).unwrap()
-}
-
-/// The root that the stand-in's certificates are issued from, in PEM.
-pub fn root_pem() -> &'static str {
-    ROOT
+/// Panics if the stand-in's certificate or key, constants, can't be read.
+pub fn server() -> Server {
+    let certificate = CertificateDer::from_pem_slice(CERTIFICATE.as_bytes()).unwrap();
+    let key = PrivatePkcs8KeyDer::from_pem_slice(KEY.as_bytes()).unwrap();
+    Server::new(&certificate, key.secret_pkcs8_der())
 }
 
 /// The root that the stand-in's certificates are issued from, in DER.
@@ -123,71 +114,24 @@ pub fn root() -> Vec<u8> {
         .to_vec()
 }
 
-/// A TLS client that trusts the stand-in's root alone.
-///
-/// # Panics
-///
-/// Panics if the stand-in's root, a constant, can't be read.
-pub fn client() -> tls::Client {
-    tls::Client::trusting(&root()).unwrap()
-}
-
-/// A TLS client that trusts Web PKI's roots, as the driver's does, and so not the stand-in's.
-pub fn web_pki() -> tls::Client {
-    tls::Client::trusting_roots(webpki_roots::TLS_SERVER_ROOTS)
-}
-
-/// Listens on the loopback in front of `target` as long as the process lasts; returns the port.
-///
-/// Each connection gets the stand-in's TLS and is copied both ways to one of its own to `target`;
-/// one that can't reach `target` is closed, as an edge closes one to a sandbox not yet listening.
+/// Serves each connection on the loopback, one at a time, as long as the process lasts. Returns the
+/// port.
 ///
 /// # Panics
 ///
 /// Panics if it can't listen.
-pub fn front(target: SocketAddr) -> u16 {
+pub fn front_of(mut serve: impl FnMut(&mut Secured) + Send + 'static) -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            thread::spawn(move || relay(stream, target));
+            let Ok(mut secured) = server().accept(stream) else {
+                continue;
+            };
+            serve(&mut secured);
+            secured.conn.send_close_notify();
+            let _ = secured.flush();
         }
     });
     port
-}
-
-/// Listens in front of `serve`, which gets each connection that the stand-in carries on, one at
-/// a time. Returns the port, as [`front`] does.
-///
-/// # Panics
-///
-/// Panics if it can't listen.
-pub fn front_of(mut serve: impl FnMut(TcpStream) + Send + 'static) -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = front(listener.local_addr().unwrap());
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            serve(stream);
-        }
-    });
-    port
-}
-
-/// Ends the TLS of `stream`, and copies it both ways with a connection to `target`.
-fn relay(stream: TcpStream, target: SocketAddr) {
-    let Ok(secured) = server().accept(stream, Deadline::after(HUNG)) else {
-        return;
-    };
-    let Ok(sandbox) = TcpStream::connect(target) else {
-        return;
-    };
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let _ = io::copy(&mut &secured, &mut &sandbox);
-            let _ = sandbox.shutdown(Shutdown::Write);
-        });
-        let _ = io::copy(&mut &sandbox, &mut &secured);
-        let _ = secured.shutdown();
-        let _ = sandbox.shutdown(Shutdown::Both);
-    });
 }

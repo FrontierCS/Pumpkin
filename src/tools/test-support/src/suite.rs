@@ -21,12 +21,12 @@ use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use carrier::{Dialer, Pending, Sockets};
+use carrier::{Pending, Sockets};
 use expect_test::expect;
 use gateway::{Arrival, Put, Session};
 use provider::{
-    Console, Create, ImageRef, Listed, ListenDials, Listened, Meeting, Provider, PublishError,
-    Reservation, Role, RunTag, SandboxId, SandboxdRef, UnixTime,
+    Console, Create, ImageRef, Listed, Meeting, Provider, PublishError, Reservation, Role, RunTag,
+    SandboxId, SandboxdRef, UnixTime,
 };
 use schema::ir::{AbsolutePath, Argv, Env, Image, Name, User};
 use schema::sandbox::{Launch, RelativePath, file_mode};
@@ -384,7 +384,6 @@ fn put(mut session: Session<Machine>) -> String {
 struct Suite<'a> {
     subject: &'a dyn Subject,
     sockets: Sockets,
-    dialer: Dialer,
     run: RunTag,
     other: RunTag,
     made: Vec<(SandboxId, &'static str, bool)>,
@@ -414,7 +413,6 @@ impl<'a> Suite<'a> {
         Self {
             subject,
             sockets: Sockets::create(dir.path().join("sockets")).unwrap(),
-            dialer: Dialer::new(crate::edge::client()),
             run,
             other,
             made: Vec::new(),
@@ -484,28 +482,10 @@ impl<'a> Suite<'a> {
             Meeting::Local(creator) => {
                 let socket = Name::try_from(socket.to_owned()).unwrap();
                 let (dial, meeting) = self.sockets.issue(&socket).unwrap();
-                Ok((creator.create(&create, dial)?.id, meeting))
-            }
-            Meeting::Listen(creator) => {
-                let (main, unreached) = self.dialer.issue().unwrap();
-                let dials = ListenDials {
-                    main,
-                    companions: Vec::new(),
-                };
-                let Listened {
-                    created,
-                    main,
-                    relay,
-                } = creator.create(&create, dials)?;
-                assert!(
-                    relay.is_none(),
-                    "a create given no companions gave a relay: expected none"
-                );
-                Ok((created.id, unreached.at(main)))
+                Ok((creator.create(&create, dial)?, meeting))
             }
             Meeting::Connected(_) => panic!(
-                "the suite meets only sandboxes that dial a socket, or listen: run it on a \
-                 provider of such"
+                "the suite meets only sandboxes that dial a socket: run it on a provider of such"
             ),
         }
     }

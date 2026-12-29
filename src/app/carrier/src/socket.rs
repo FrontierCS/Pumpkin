@@ -64,7 +64,7 @@ impl Drop for Sockets {
 }
 
 pub fn dial(path: &Path) -> io::Result<Carried> {
-    UnixStream::connect(path).map(Carried::unix)
+    UnixStream::connect(path).map(Carried)
 }
 
 #[derive(Debug)]
@@ -130,7 +130,7 @@ impl SocketListener {
         };
         // Unlink before returning so no second connection queues on the path.
         drop(self);
-        Ok(Carried::unix(stream))
+        Ok(Carried(stream))
     }
 }
 
