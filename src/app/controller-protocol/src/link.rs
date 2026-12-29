@@ -32,6 +32,7 @@ pub type CancelAnswer = cancel::Answer<RunReaped>;
 pub enum Hello {
     Serving,
     Absent,
+    Leaving,
 }
 
 pub trait Request {

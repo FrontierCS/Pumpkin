@@ -3,7 +3,16 @@ use std::fmt;
 use controller_protocol::link::HealthDrain;
 use serde::{Deserialize, Serialize};
 
-use super::Deployment;
+pub const NAMED: &str = "the controller's settings";
+
+pub const OLDEST: Version = Version { major: 4, minor: 0 };
+
+pub const NEWEST: Version = Version { major: 4, minor: 0 };
+
+const _: () = assert!(OLDEST.major == NEWEST.major && !OLDEST.later(NEWEST));
+
+const UPDATE: &str = "the controller's admin updates its deployment to this release, settings and \
+                      all, as its guide says";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -22,22 +31,6 @@ impl fmt::Display for Version {
         write!(f, "{}.{}", self.major, self.minor)
     }
 }
-
-#[derive(Clone, Copy, Debug)]
-pub struct Envelopes {
-    pub deployment: &'static str,
-    pub oldest: Version,
-    pub newest: Version,
-    pub update: &'static str,
-}
-
-impl Envelopes {
-    pub const fn one_major(self) -> bool {
-        self.oldest.major == self.newest.major && !self.oldest.later(self.newest)
-    }
-}
-
-const DEPLOYMENT: &str = "deployment";
 
 const MAX_DRAIN_REASON_CHARS: usize = 256;
 
@@ -76,7 +69,7 @@ impl TryFrom<String> for DrainReason {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, expecting = "`{}` or `{ reason = \"...\" }`")]
 pub struct Drain {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<DrainReason>,
@@ -93,104 +86,44 @@ impl From<Drain> for HealthDrain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Envelope {
     Known(Version),
-    Later { version: Version, newest: Version },
+    Later(Version),
 }
 
 impl fmt::Display for Envelope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Known(version) | Self::Later { version, .. } => version.fmt(f),
+            Self::Known(version) | Self::Later(version) => version.fmt(f),
         }
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Taken {
-    pub envelope: Envelope,
-    pub drain: Option<Drain>,
-}
-
-pub fn take(
-    settings: &mut toml::Table,
-    named: &str,
-    envelopes: Envelopes,
-) -> Result<Taken, String> {
-    let envelope = envelope(settings, named, envelopes)?;
-    if settings.remove(DEPLOYMENT).is_none() {
-        return Err(no_deployment(named, envelopes));
-    }
-    let drain = match settings.remove("drain") {
-        None => None,
-        Some(value) => Some(value.try_into().map_err(|error: toml::de::Error| {
-            format!(
-                "{named} hold invalid `drain`: {}: expected `{{}}` or `{{ reason = \"...\" }}`",
-                error.to_string().trim_end()
-            )
-        })?),
-    };
-    Ok(Taken { envelope, drain })
-}
-
-pub fn deployment(
-    settings: &mut toml::Table,
-    named: &str,
-    envelopes: Envelopes,
-) -> Result<Deployment, String> {
-    envelope(settings, named, envelopes)?;
-    let Some(deployment) = settings.remove(DEPLOYMENT) else {
-        return Err(no_deployment(named, envelopes));
-    };
-    deployment.try_into().map_err(|error: toml::de::Error| {
-        let error = error.to_string();
-        format!(
-            "{named} hold a `[deployment]` that is refused: {}: {}",
-            error.trim_end(),
-            envelopes.update
-        )
-    })
-}
-
-fn no_deployment(named: &str, envelopes: Envelopes) -> String {
-    format!("{named} hold no `[deployment]`: {}", envelopes.update)
 }
 
 // A drain takes no new job and leaves those that run to end. Buildkite's agent stops gracefully
 // this way:
 // https://github.com/buildkite/agent/blob/13f7c6aba3164116caab64a84332676403d724a4/agent/agent_worker.go#L424-L428
-pub fn drained(named: &str, drain: &Drain) -> String {
+pub fn drained(drain: &Drain) -> String {
     let why = drain
         .reason
         .as_ref()
         .map_or_default(|why| format!(" ({why})"));
     format!(
-        "{named} hold `drain`{why}: the controller's admin is draining it for a cutover, so it \
+        "{NAMED} hold `drain`{why}: the controller's admin is draining it for a cutover, so it \
          starts no job while the jobs it runs end: run this one again once the admin has removed \
          `drain`"
     )
 }
 
-fn envelope(
-    settings: &mut toml::Table,
-    named: &str,
-    envelopes: Envelopes,
-) -> Result<Envelope, String> {
-    let Envelopes {
-        deployment,
-        oldest,
-        newest,
-        update,
-    } = envelopes;
-    let Version { major, minor: _ } = oldest;
+pub fn take(settings: &mut toml::Table) -> Result<Envelope, String> {
+    let major = OLDEST.major;
     let Some(value) = settings.remove("envelope") else {
         return Err(format!(
-            "{named} name no `envelope`, where this release takes {deployment}'s {major}.x from \
-             {oldest}: {update}"
+            "{NAMED} name no `envelope`, where this release takes {major}.x from {OLDEST}: \
+             {UPDATE}"
         ));
     };
     let version = value.as_str().and_then(parse_version).ok_or_else(|| {
         format!(
-            "{named} hold `envelope = {value}`, which is no envelope's version: expected one as \
-             \"M.m\", such as \"{oldest}\""
+            "{NAMED} hold `envelope = {value}`, which is no envelope's version: expected one as \
+             \"M.m\", such as \"{OLDEST}\""
         )
     })?;
     // A major removes or changes what an older release relies on. So a release refuses each major
@@ -199,22 +132,22 @@ fn envelope(
     // https://github.com/kubernetes/website/blob/b2fed83accab4d0a607783d21740e7de43551369/content/en/docs/reference/deprecation-policy.md#L53-L59
     if version.major > major {
         return Err(format!(
-            "{named} are of {deployment}'s envelope {version}, a major that this release, which \
-             takes {major}.x from {oldest}, doesn't know: take the launcher and \
+            "{NAMED} are of envelope {version}, a major that this release, which \
+             takes {major}.x from {OLDEST}, doesn't know: take the launcher and \
              `.pumpkinversion`, or run the `pumpkin-admin`, of a release that takes {}.x",
             version.major
         ));
     }
-    if oldest.later(version) {
+    if OLDEST.later(version) {
         return Err(format!(
-            "{named} are of {deployment}'s envelope {version}, older than this release takes, \
-             {major}.x from {oldest}: {update}; until then, a member may keep the launcher and \
+            "{NAMED} are of envelope {version}, older than this release takes, \
+             {major}.x from {OLDEST}: {UPDATE}; until then, a member may keep the launcher and \
              `.pumpkinversion` of a release that takes {}.x",
             version.major
         ));
     }
-    if version.later(newest) {
-        return Ok(Envelope::Later { version, newest });
+    if version.later(NEWEST) {
+        return Ok(Envelope::Later(version));
     }
     Ok(Envelope::Known(version))
 }

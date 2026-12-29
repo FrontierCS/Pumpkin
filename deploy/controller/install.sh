@@ -1,8 +1,4 @@
 #!/bin/sh
-# What every Pumpkin controller installs on Ubuntu 24.04, whichever its target: BuildKit (with an
-# OCI worker for AWS EC2 controllers, or a containerd worker + containerd/runc for local containerd
-# controllers) at the versions pinned here; the rest from the snapshot of Ubuntu's archive pinned
-# here, and from its live security pocket; and a Pumpkin release, checked by its SHA-256.
 # deploy/aws's first boot and deploy/containerd's image run it as root.
 #
 #   install.sh sources                    configure the pinned Ubuntu archive snapshot and security

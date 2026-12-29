@@ -7,7 +7,6 @@ edition.workspace = true
 doctest = false
 
 [dependencies]
-http-client.workspace = true
 process.workspace = true
 schemars = { workspace = true, optional = true }
 serde.workspace = true

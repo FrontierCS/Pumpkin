@@ -1,8 +1,6 @@
 # Sandboxes dial the controller's gateway on a per-run ephemeral port and pull from ECR over
 # HTTPS. DNS, time and metadata are link-local, which security groups don't filter.
 
-# Linux's default ephemeral range, which `pumpkin-admin install` requires of the host. A test writes
-# the file from `aws-host`'s `GATEWAY_PORTS`.
 locals {
   gateway_ports = jsondecode(file("${path.module}/gateway_ports.json"))
 }

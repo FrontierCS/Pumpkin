@@ -8,7 +8,7 @@ Admit only members who trust one another. Every member's jobs run as the control
 
 ## Cost
 
-- The controller, an `m7i.4xlarge` by default, is billed while it runs. The [idle timer](../../docs/controller.md#ec2-timers) stops it after a period without jobs or SSH sessions.
+- The controller, an `m7i.4xlarge` by default, is billed while it runs. It [stops itself](../../docs/controller.md#the-controllers-own-commands) when idle, and starts again for a member's next command.
 - Its volumes and its Elastic IP address are billed whether or not it runs.
 - A class without `usd_per_hour` is left out of the costs in `ls` and run summaries. To count a class's sandboxes, give it its price.
 - Not included: sandbox instances (shutdown scheduled for the run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last)), ECR storage, AMI snapshots, and Modal.
@@ -75,7 +75,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 ## Logging in to the controller
 
-For a step that runs a command on the controller, log in as `ubuntu` by EC2 Instance Connect, from a machine that may reach port 22. Set `team` and `region` to the deployment's, and `address` to the IP address in `client_config` that the machine reaches:
+For a step that runs a command on the controller, log in as `ubuntu` by EC2 Instance Connect, from a machine that may reach port 22. If the controller is off, a member's `./pumpkin view` starts it. Set `team` and `region` to the deployment's, and `address` to the IP address in `client_config` that the machine reaches:
 
 ```sh
 id=$(aws ec2 describe-instances --region "$region" \
@@ -91,8 +91,8 @@ aws ec2-instance-connect ssh --region "$region" --instance-id "$id" --os-user ub
 
 1. The member sends the administrator the machine's ed25519 public key, such as `~/.ssh/id_ed25519.pub`. `ssh-keygen -t ed25519` makes one.
 2. The administrator adds it under the member's name in `members` and applies. Names start with a lowercase letter and contain 1–32 lowercase letters, digits, or hyphens. On the controller, `ssh-keygen -l -f /etc/ssh/keys/ssh_host_ed25519_key.pub` prints the fingerprint of its host key, for the member.
-3. Within a minute the controller loads the list. If it is invalid, the controller keeps its last valid list. On the controller, `sudo journalctl --unit=pumpkin-members.service` gives the reason.
-4. The member configures the client with the [team outputs](#what-the-outputs-feed). They run `ssh <address> true` once, with the `address` there, and accept the host key if its fingerprint is that one. Then they run `./pumpkin view` from a task repository pinned to the release.
+3. Within a minute the controller loads the list. If it can't, it keeps the last one, and [`ls` says so](#checking-a-deployment).
+4. The member configures the client with the [team outputs](#what-the-outputs-feed), and runs `./pumpkin view` from a task repository pinned to the release. It starts the controller if that is off, stops at the unknown host key, and names the `ssh` command that shows it. The member runs that, accepts the key if its fingerprint is that one, and runs `./pumpkin view` again.
 
 **Revoke a key.** The administrator removes its line and applies. Within a minute the controller refuses new logins with that key. Open connections stay open, but an idle `serve` connection closes after a minute.
 
@@ -102,10 +102,11 @@ If a former member may be hostile, replace the controller and its data volumes, 
 
 ## Checking a deployment
 
-- **What somebody changed by hand:** `terraform plan` shows it in what the module made, such as [each role's policy](policies). It doesn't show a policy that somebody attached beside that.
-- **Whether a member gets in:** the member's `./pumpkin view` connects to the controller, and starts it first if it is stopped. If the connection times out though the controller runs, the member's machine is neither in the VPC nor in a block that `ssh_from` lists.
-- **Whether the rights suffice:** run the [hello example](../../docs/examples/hello/task.star) on an EC2 class. If IAM refuses a call, for example by a policy of your organization, the run fails with AWS's message, which names the role, the action and the resource. Of ECR, it says only that the registry refused access.
-- **What shows only when it is needed:** whether Modal may pull the images, whether the controller may read the console of an instance that doesn't start, and whether the timer may end an instance. The timer does so only when neither the run's driver nor the instance itself has, and no message says that it was refused.
+- **After each apply,** wait a minute and run `./pumpkin ls` as a member. If the controller is off, `./pumpkin view` starts it. `ls` names each unit that fails on the controller. While `pumpkin-members.service` fails, whoever you took off the list still gets in. While `pumpkin-release.service` fails, the controller stays on its old release. On the controller, `sudo journalctl --unit=<unit>` gives the reason.
+- **For the controller's rights,** run the [hello example](../../docs/examples/hello/task.star) on an EC2 class.
+- **For changes by hand,** run `terraform plan`. It shows no policy that somebody attached beside [the module's](policies).
+
+No message says when the timer may not end an instance, which then runs on if neither the driver nor the instance itself ends it.
 
 ## Changing a deployment
 
@@ -119,7 +120,7 @@ Use a [cutover](#cutover) for a major envelope change, a host software change, a
 
 `terraform apply` doesn't say when the first boot fails: the controller refuses every key, and powers off 30 minutes later. Read `/var/log/cloud-init-output.log` on the controller, fix the cause, then replace the instance as above.
 
-The settings carry an `envelope` version, `M.m`. This module writes `2.0`. A job accepts settings of its own major version. Otherwise it explains how to proceed. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^2.0` for 2.0 or any later 2.x.
+The settings carry an `envelope` version, `M.m`. This module writes `4.0`. A job accepts settings of its own major version. Otherwise it explains how to proceed. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^4.0` for 4.0 or any later 4.x.
 
 ### Changes
 
@@ -139,7 +140,7 @@ A cutover drains the controller first, so that no active job meets the change. [
 
 ### From a deployment before December 29, 2026
 
-Follow the [cutover](#cutover). Before you apply:
+Follow the [cutover](#cutover), and plan with `-replace=module.pumpkin.aws_instance.controller`. The commands here use `team` and `region`, as [above](#logging-in-to-the-controller). Before you apply:
 
 - See that the region has room for one more Elastic IP address. If AWS refuses it, the old controller is already gone. These print how many the account has there, and how many it may have:
 
@@ -149,10 +150,11 @@ Follow the [cutover](#cutover). Before you apply:
       --quota-code L-0263D0A3 --query Quota.Value
   ```
 
-- Once no job is active, have each member who runs roles on Modal run `./pumpkin reap`, which deletes the sandboxes that a lost run left there. After the apply, the older build can send the controller no Modal credentials, so such sandboxes stay, and are billed, until the run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last).
-- Have members leave the controller alone until they have the new release and table. Each command of the older one, even `ls`, starts the controller while the apply takes it down, which then takes minutes longer.
+- Once no job is active, have each member who runs roles on Modal run `./pumpkin reap`. After the apply, their older build can't delete there what a lost run left, which is billed until the run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last).
+- Pumpkin no longer makes a key of its own. So have each member send the public key that their `ssh` uses, and list it beside the old one, as in [Members](#members). After the apply they accept the host key once. Or they name the old key, `~/.config/pumpkin/ssh/key`, as `IdentityFile` in their `ssh` configuration.
+- Have members leave the controller alone until they have the new release. Any command of the older one, even `ls`, starts the controller while the apply takes it down.
 
-Members rename `[controllers.<name>.aws.modal]` to `[controllers.<name>.modal]`. To reap a run that the drain left behind, use the build that ran it, with the new `address` in a table named `[controllers.<name>.ssh]`.
+Members need AWS CLI v2, which the `start` in `client_config` runs. They rename `[controllers.<name>.aws.modal]` to `[controllers.<name>.modal]`. To reap a run that the drain left behind, use the build that ran it, with the new address, as `<ip>:22`, in a table named `[controllers.<name>.ssh]`. It logs in with the old key, so leave that listed until then.
 
 ## Teardown
 
@@ -166,5 +168,13 @@ Teardown cannot be undone. `terraform destroy` deletes the controller and its da
        --query 'Images[].{ID:ImageId,Name:Name,Created:CreationDate}' --output table
    ```
 
-3. In the team's initialized Terraform root, run `terraform destroy`, review the plan, and confirm.
-4. For each recorded AMI, set `ami` to its ID and delete it with its snapshots: `aws ec2 deregister-image --region "$region" --image-id "$ami" --delete-associated-snapshots`.
+3. Detach the [client policy](#what-the-outputs-feed) from each role and user that has it. Otherwise `terraform destroy` stops at it, and the controller stays on and billed. In the team's root, these print who has it, and detach it from a role:
+
+   ```sh
+   policy=$(terraform output -raw client_policy_arn)
+   aws iam list-entities-for-policy --policy-arn "$policy"
+   aws iam detach-role-policy --role-name "$role" --policy-arn "$policy"
+   ```
+
+4. In the team's initialized Terraform root, run `terraform destroy`, review the plan, and confirm.
+5. For each recorded AMI, set `ami` to its ID and delete it with its snapshots: `aws ec2 deregister-image --region "$region" --image-id "$ami" --delete-associated-snapshots`.

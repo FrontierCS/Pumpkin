@@ -58,6 +58,12 @@ write_files:
       reservedSpace = ${jsonencode(buildkit_reserved_space)}
       maxUsedSpace = ${jsonencode(buildkit_max_used_space)}
       minFreeSpace = ${jsonencode(buildkit_min_free_space)}
+  - path: /etc/pumpkin/controller.toml
+    permissions: "0644"
+    content: |
+      settings = ["aws", "ssm", "get-parameter", "--region", "${region}", "--name", "${settings_name}", "--query", "Parameter.Value", "--output", "text"]
+      members = ["aws", "ssm", "get-parameter", "--region", "${region}", "--name", "${members_name}", "--query", "Parameter.Value", "--output", "text"]
+      own_machine = true
   - path: /usr/local/lib/pumpkin-controller/install.sh
     permissions: "0755"
     encoding: gz+b64
@@ -79,7 +85,7 @@ runcmd:
     release_pin='${pumpkin_release}'
     release_dir="/opt/pumpkin/releases/$${release_pin##* }"
     /usr/local/lib/pumpkin-controller/install.sh release "$release_pin" "$release_dir"
-    "$release_dir/bin/pumpkin-admin" install ec2 --settings ${settings_arn}
+    "$release_dir/bin/pumpkin-admin" install
     curl --fail --silent --show-error --location --proto '=https' --output uv.tar.gz \
         https://github.com/astral-sh/uv/releases/download/${uv_version}/uv-x86_64-unknown-linux-gnu.tar.gz
     echo '${uv_sha256}  uv.tar.gz' | sha256sum --check --strict

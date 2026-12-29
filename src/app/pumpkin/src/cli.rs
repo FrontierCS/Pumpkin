@@ -32,7 +32,7 @@ pub enum Command {
     View(View),
     Job(Job),
     Driver(Driver),
-    Install(controller_host::Target),
+    Install,
     Idle,
     Members,
     Release,
@@ -89,24 +89,6 @@ fn invalid<T>(name: &str, parsed: Result<T, String>) -> Result<T, String> {
 
 fn path_of(name: &str, value: OsString) -> Result<String, String> {
     utf8(name, value, NAMED_NEXT)
-}
-
-fn one_of<T: Copy>(
-    name: &str,
-    all: &[T],
-    word: fn(T) -> &'static str,
-    given: Option<String>,
-) -> Result<T, String> {
-    let words: Vec<String> = all
-        .iter()
-        .map(|value| format!("`{}`", word(*value)))
-        .collect();
-    let words = words.join(", ");
-    let Some(given) = given else {
-        return Err(format!("{name}: name one of {words}"));
-    };
-    let found = all.iter().copied().find(|value| word(*value) == given);
-    found.ok_or_else(|| format!("{name}: `{given}` isn't one of {words}: name one"))
 }
 
 fn needed<T>(name: &str, value: Option<T>, hint: &str) -> Result<T, String> {

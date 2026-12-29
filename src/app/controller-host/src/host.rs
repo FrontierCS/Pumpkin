@@ -1,6 +1,8 @@
 mod active;
-mod file;
+mod deployment;
+mod idle;
 mod members;
+mod release;
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, chown};
 use std::path::Path;
@@ -8,14 +10,13 @@ use std::{fs, io};
 
 pub use active::active;
 use controller_protocol::link::USER;
-pub use file::target;
-use host::{ADMIN, UserPasswd, command, ran, run, user_passwd};
+use host::{ADMIN, UserPasswd, command, ran, run, settings, user_passwd};
 pub use members::members;
 use process::Failure;
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
-use crate::Target;
+pub use self::deployment::Deployment;
 
 const SHELL: &str = "/bin/sh";
 
@@ -33,6 +34,21 @@ const UNITS: [(&str, &str); 2] = [
     (MEMBERS_TIMER, include_str!("host/pumpkin-members.timer")),
 ];
 
+const OWN_TIMERS: [&str; 2] = ["pumpkin-idle.timer", "pumpkin-release.timer"];
+
+const OWN_UNITS: [(&str, &str); 4] = [
+    (
+        "pumpkin-idle.service",
+        include_str!("host/pumpkin-idle.service"),
+    ),
+    (OWN_TIMERS[0], include_str!("host/pumpkin-idle.timer")),
+    (
+        "pumpkin-release.service",
+        include_str!("host/pumpkin-release.service"),
+    ),
+    (OWN_TIMERS[1], include_str!("host/pumpkin-release.timer")),
+];
+
 const SSHD_DIR: &str = "/etc/ssh/sshd_config.d";
 
 const SSHD: [(&str, &str); 2] = [
@@ -46,29 +62,40 @@ const SSHD: [(&str, &str); 2] = [
     ),
 ];
 
-pub fn install(target: &Target) -> Result<Exit, String> {
+pub fn install() -> Result<Exit, String> {
     if !rustix::process::geteuid().is_root() {
         return Err(
             "this `pumpkin-admin install` doesn't run as root: run it as root, as with sudo"
                 .to_owned(),
         );
     }
-    target.check_ports()?;
-    members::copy(target)?;
-    file::write(target)?;
+    let deployment = Deployment::read()?;
+    deployment.refuse_unknown()?;
+    // First, so that a release that can't read them leaves the one before in place.
+    settings::read(&deployment.settings(None)?)?;
+    members::copy(&deployment)?;
     user()?;
-    let timers = [&[MEMBERS_TIMER], target.timers()].concat();
-    install_units(target, &timers)?;
+    let (mut units, mut timers) = (UNITS.to_vec(), vec![MEMBERS_TIMER]);
+    if deployment.own_machine {
+        units.extend(OWN_UNITS);
+        timers.extend(OWN_TIMERS);
+    }
+    install_units(&units, &timers)?;
     install_sshd()?;
     // After the units and `sshd`, so that a release that fails there leaves the one before linked.
     let exe = workspace::exe("expected the `pumpkin-admin` to install")?;
-    if !target.install_links(&exe)? {
+    if !release::install_links(&exe)? {
         let bytes = fs::read(&exe).context(exe.display())?;
         wrote(Path::new(ADMIN), &bytes, 0o755)?;
     }
     // They run `pumpkin-admin`.
     systemctl(&[&["start"], &timers[..]].concat())?;
     Ok(Exit::Success)
+}
+
+pub fn idle() -> Result<Exit, String> {
+    Deployment::owned()?;
+    idle::idle()
 }
 
 pub fn release() -> Result<Exit, String> {
@@ -78,14 +105,12 @@ pub fn release() -> Result<Exit, String> {
                 .to_owned(),
         );
     }
-    target()?.release()
+    release::release(&Deployment::owned()?)
 }
 
-fn install_units(target: &Target, timers: &[&str]) -> Result<(), String> {
-    let mut units = UNITS.to_vec();
-    units.extend_from_slice(target.units());
+fn install_units(units: &[(&str, &str)], timers: &[&str]) -> Result<(), String> {
     let mut changed = false;
-    for &(file, text) in &units {
+    for &(file, text) in units {
         changed |= wrote(
             &Path::new(UNITS_DIR).join(file),
             fill(text).as_bytes(),

@@ -1,8 +1,3 @@
-output "settings_parameter_arn" {
-  description = "The ARN of the SSM parameter of the controller's settings. `pumpkin-admin install ec2 --settings` takes it."
-  value       = aws_ssm_parameter.settings.arn
-}
-
 output "client_config" {
   description = "The `[controllers.<name>]` table of the `pumpkin.toml` of a member's machine in the VPC, beside its `[upstreams]`. A machine that `ssh_from` lists takes the public address instead."
   value       = <<-EOT

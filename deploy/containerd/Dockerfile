@@ -1,9 +1,6 @@
 # syntax=docker/dockerfile:1
-# A Pumpkin controller in one container: Ubuntu 24.04 with systemd as PID 1, `sshd`, containerd
-# and BuildKit of its own, and the release that `PUMPKIN_RELEASE` pins. At every start, a unit
-# runs the release's `pumpkin-admin install containerd`, which sets up what Pumpkin relies on
-# there, as deploy/aws's first boot does. kind runs a node so, and GitLab's image reconfigures at
-# every start:
+# systemd is PID 1, as in kind's nodes, and the install runs at every start, as GitLab's image
+# reconfigures:
 # https://github.com/kubernetes-sigs/kind/blob/b5bed7e9f115a19e8d9f300be66c462039937d57/images/base/Dockerfile#L211-L218
 # https://gitlab.com/gitlab-org/omnibus-gitlab/-/blob/9b9a2e883910b2f996fd23f4845435e0cdc71550/docker/assets/wrapper#L142-L156
 
@@ -68,9 +65,11 @@ RequiredBy=ssh.service
 EOF
 RUN systemctl enable pumpkin-host-key.service
 
-# The install, at every start, from the settings in the directory that compose mounts. It sets up
-# the `pumpkin` user, `sshd`'s configuration and the members' keys. The image build already
-# created the `pumpkin` group, so `buildkit.socket` needs no ordering against this unit.
+COPY <<EOF /etc/pumpkin/controller.toml
+settings = ["cat", "/etc/pumpkin/conf/settings.toml"]
+members = ["cat", "/etc/pumpkin/conf/members"]
+EOF
+
 # Start `sshd` only after installation. Otherwise it could admit keys from the retained home's
 # `authorized_keys`. The install stays active so the first SSH connection won't run it again.
 # https://github.com/systemd/systemd/blob/db11bab38ccf1ed257f310d29070843d4c58ea01/man/systemd.service.xml#L1602-L1613
@@ -82,7 +81,7 @@ Before=ssh.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/opt/pumpkin/bin/pumpkin-admin install containerd --settings /etc/pumpkin/conf/settings.toml
+ExecStart=/opt/pumpkin/bin/pumpkin-admin install
 
 [Install]
 WantedBy=multi-user.target

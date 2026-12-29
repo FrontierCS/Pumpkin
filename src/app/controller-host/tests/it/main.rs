@@ -1,2 +1,1 @@
-mod targets;
 mod upgrades;

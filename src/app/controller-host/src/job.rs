@@ -7,12 +7,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
-use aws_host::JOB;
 use config::ClientPartKind;
 use controller_protocol::link;
 use controller_protocol::manifest::{Kind, Manifest};
 use engine::prune::{HIGH_PERCENT, Held};
-use host::settings::{self, Drain, Envelopes, Host, Sent, Settings, Taken, drained};
+use host::settings::{self, Drain, Sent, drained};
 use jobs::{OWN, UNIT_PREFIX};
 use provider::RunTag;
 use schema::ir::{Image, Sha256Digest};
@@ -22,6 +21,7 @@ use voice::say;
 use workspace::Workspace;
 
 use self::store::{INCOMING, MANIFESTS};
+use crate::host::Deployment;
 
 mod installs;
 mod records;
@@ -59,27 +59,18 @@ fn credentials_file(kind: ClientPartKind) -> String {
 
 const HELD: &str = "held";
 
-pub struct DrainStatus {
-    named: String,
-    envelopes: Envelopes,
-    pub drain: Result<Option<Drain>, String>,
-}
-
 const DRAIN_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub fn drain_status(call: &'static aws::Call) -> Option<DrainStatus> {
-    let target = crate::host::target().ok()?;
-    let source = target.settings();
-    let value = source.read_within(call, DRAIN_CHECK_TIMEOUT).ok()?;
-    let named = format!("the controller's settings, {source},");
-    let mut tables = settings::tables(&value, &named).ok()?;
-    let envelopes = target.envelopes();
-    let taken = settings::take(&mut tables, &named, envelopes);
-    Some(DrainStatus {
-        named,
-        envelopes,
-        drain: taken.map(|taken| taken.drain),
-    })
+pub fn drain_status() -> Option<Result<Option<Drain>, String>> {
+    if !Deployment::exists() {
+        return None;
+    }
+    let deployment = match Deployment::read() {
+        Ok(deployment) => deployment,
+        Err(refused) => return Some(Err(refused)),
+    };
+    let text = deployment.settings(Some(DRAIN_CHECK_TIMEOUT)).ok()?;
+    Some(settings::read(&text).map(|settings| settings.drain))
 }
 
 pub fn staging_dir(home: &Path) -> Result<Option<PathBuf>, String> {
@@ -103,8 +94,7 @@ pub fn prepare(id: &RunTag, tree: &Sha256Digest) -> Result<Prepared, String> {
     if let Err(error) = records::collect(&home, &jobs) {
         say(format_args!("the prune of the records failed: {error}"));
     }
-    let target = crate::host::target()?;
-    let (assembled, controller) = assemble(&target, &sent)?;
+    let (assembled, controller) = assemble(&sent)?;
     let path = dir.join("pumpkin.toml");
     fs::write(&path, assembled).context(path.display())?;
     let Some(config) = path.to_str().map(str::to_owned) else {
@@ -220,19 +210,11 @@ fn point(link: &Path, staged: &Path) -> Result<(), String> {
     fs::rename(staged, link).context(link.display())
 }
 
-fn assemble(
-    target: &crate::Target,
-    sent: &Path,
-) -> Result<(String, config::controller::Name), String> {
-    let settings = target.settings();
-    let value = settings.read(&JOB.settings)?;
-    let named = format!("the controller's settings, {settings},");
-    let mut tables = settings::tables(&value, &named)?;
-    let Taken { envelope, drain } = settings::take(&mut tables, &named, target.envelopes())?;
-    if let Some(drain) = drain {
-        return Err(drained(&named, &drain));
+fn assemble(sent: &Path) -> Result<(String, config::controller::Name), String> {
+    let settings = settings::read(&Deployment::read()?.settings(None)?)?;
+    if let Some(drain) = &settings.drain {
+        return Err(drained(drain));
     }
-    let private = target.private_ipv4()?;
     let config = sent.join(SENT_CONFIG);
     let text = match fs::read_to_string(&config) {
         Ok(text) => text,
@@ -255,15 +237,7 @@ fn assemble(
         .collect();
     upstreams.keys_in(sent);
     let assembled = settings::configuration(
-        Settings {
-            tables,
-            named: &named,
-            envelope,
-        },
-        Host {
-            private,
-            public_ipv4: target.public_ipv4(),
-        },
+        settings,
         Sent {
             parts,
             credentials,

@@ -103,6 +103,7 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
     let Health {
         up_seconds,
         disks,
+        failed,
         drain,
     } = health;
     let disk = match disks {
@@ -122,8 +123,16 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
         },
         None => String::new(),
     };
+    let failing = if failed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; failing there: {}: its admin finds why with `sudo journalctl --unit=<unit>`",
+            failed.join(", ")
+        )
+    };
     format!(
-        "controller `{name}`: up {}, {}, {disk}{drain}",
+        "controller `{name}`: up {}, {}, {disk}{drain}{failing}",
         progress::span(Duration::from_secs(*up_seconds)),
         counted(jobs, "job")
     )

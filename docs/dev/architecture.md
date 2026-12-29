@@ -20,13 +20,13 @@ A run takes five steps.
 
 ## Code map
 
-Each crate lives under `src/`, in the directory of its kind: `src/libs/` holds the libraries that any crate can use, `src/providers/` the places where sandboxes run, `src/hosts/` the hosts that a controller runs on, `src/app/` the rest of Pumpkin, and `src/tools/` the contributors' tools. This command lists each crate with its purpose:
+Each crate lives under `src/`, in the directory of its kind: `src/libs/` holds the libraries that any crate can use, `src/providers/` the places where sandboxes run, `src/app/` the rest of Pumpkin, and `src/tools/` the contributors' tools. This command lists each crate with its purpose:
 
 ```sh
 rg --no-heading '^description' --glob Cargo.toml src
 ```
 
-A crate under `src/libs/` depends on no crate of the workspace outside that directory, except in its tests, so any crate can use it. The rest of the workspace knows a provider only through `provider::Provider`, so only the crates that choose among the providers or deploy them depend on a provider's crate. Each kind of host stays in a crate of its own.
+A crate under `src/libs/` depends on no crate of the workspace outside that directory, except in its tests, so any crate can use it. The rest of the workspace knows a provider only through `provider::Provider`, so only the crates that choose among the providers depend on a provider's crate.
 
 ## Cross-cutting concerns
 
@@ -42,7 +42,7 @@ The model route stays closed, so a request reaches only the models its workflow 
 
 A provider's sweep touches only sandboxes with the run's tag, so runs sharing a provider never reach each other's sandboxes. A provider call depends only on its arguments and what the platform holds, never on an earlier call, so a new process can reap a run from its record. No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. The runtime depends on no provider's crate, even in tests, so it is written once against `Provider`. Every run deadline is a time on the host's clock, so a host that simulates time can decide every time-dependent outcome.
 
-The crates that `pumpkin` calls take values rather than flags, so none depends on `xflags` or on `pumpkin`. No host's crate depends on `controller-host`, so what both use is in `host`. `members` and `retention` do no I/O, so their tests pin each rule on values. `view` and `ls` read records only through the runtime's readers, so they agree on a run, and `ls`, `wait`, and `view` share `progress`, so they describe a run alike. Only tests depend on `test-support`.
+The crates that `pumpkin` calls take values rather than flags, so none depends on `xflags` or on `pumpkin`. `members` and `retention` do no I/O, so their tests pin each rule on values. `view` and `ls` read records only through the runtime's readers, so they agree on a run, and `ls`, `wait`, and `view` share `progress`, so they describe a run alike. Only tests depend on `test-support`.
 
 ### Security model
 

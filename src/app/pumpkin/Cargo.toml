@@ -8,7 +8,6 @@ name = "pumpkin"
 test = false
 
 [dependencies]
-aws-host.workspace = true
 carrier.workspace = true
 config.workspace = true
 containerd.workspace = true

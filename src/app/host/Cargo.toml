@@ -1,6 +1,6 @@
 [package]
 name = "host"
-description = "Holds what a controller's host shares with each kind of host."
+description = "Reads a controller's settings, and asks the system tools of its machine."
 edition.workspace = true
 
 [lib]
@@ -8,9 +8,9 @@ test = false
 doctest = false
 
 [dependencies]
-aws.workspace = true
 config.workspace = true
 controller-protocol.workspace = true
+jobs.workspace = true
 process.workspace = true
 schema.workspace = true
 serde.workspace = true

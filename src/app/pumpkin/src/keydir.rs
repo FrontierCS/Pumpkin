@@ -1,7 +1,4 @@
-//! A team's members' keys as a directory of files, as gitolite's admin repository keeps its users'
-//! keys (`keydir/<user>.pub`): `<member>.pub` holds a line for each of the member's keys, and its
-//! blank lines are skipped. The members' list that deploy/aws writes of such a directory is parsed
-//! as [`Members`] parses it on the controller.
+// A directory of `<member>.pub` files, as gitolite's `keydir` holds its users' keys:
 // https://github.com/sitaramc/gitolite/blob/f073598c5dca815a5553cebaee3d2a3f7abcbaec/src/triggers/post-compile/ssh-authkeys#L49
 
 use std::ffi::OsStr;

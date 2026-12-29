@@ -1,8 +1,4 @@
-envelope = "3.0"
-
-[deployment]
-name = "lab"
-members = "/etc/pumpkin/conf/members"
+envelope = "4.0"
 
 [buildkit]
 host = "unix:///run/buildkit/buildkitd.sock"

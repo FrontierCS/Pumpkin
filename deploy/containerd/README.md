@@ -19,7 +19,7 @@ Clone Pumpkin at the release tag (`git clone --branch <tag> https://github.com/F
    PUMPKIN_PORT=192.0.2.10:2222
    ```
 
-2. **Configure jobs.** Copy the [example settings](settings.toml) with `install --directory --mode=0755 conf` and `install --mode=0644 settings.toml conf/settings.toml`. Compose mounts `conf/` read-only at `/etc/pumpkin/conf`. Set `[deployment] name` to 1–16 lowercase letters, digits, or hyphens, starting with a letter and ending with a letter or digit.
+2. **Configure jobs.** Copy the [example settings](settings.toml) with `install --directory --mode=0755 conf` and `install --mode=0644 settings.toml conf/settings.toml`. Compose mounts `conf/` read-only at `/etc/pumpkin/conf`.
 
 3. **Create the member list.** Run `touch conf/members`. An empty file admits nobody; each line is `<member> <ssh-ed25519 public key>` (see [Members](#members)).
 
@@ -59,13 +59,13 @@ Removing a line from `conf/members` revokes new connections within a minute. If 
 
 1. Set `drain = {}` (or `drain = { reason = "upgrading host" }`) at the top level of `conf/settings.toml` (immediately after `envelope`). New jobs are refused while active ones finish; check progress with `./pumpkin ls --controller lab`.
 2. Once idle, check out the new tag and update `PUMPKIN_RELEASE` in `.env`. If the tag's `settings.toml` has another `envelope` major than `conf/settings.toml`, rewrite `conf/settings.toml` in its form, keeping your values. Then rebuild without cache so Ubuntu security updates are pulled in: `nerdctl compose build --no-cache && nerdctl compose up --detach`. If replacement interrupted a job, run `./pumpkin reap --controller lab` with the build that started it.
-3. Members update their launcher and pin, and their `[controllers.lab]` if its form in [Set up](#set-up) changed. After `./pumpkin ls --controller lab` reaches the new controller, remove `drain`.
+3. Members update their launcher and pin, and their `[controllers.lab]` if its form in [Set up](#set-up) changed. If they come from a release before December 29, 2026, which made a key of its own, list the key that their `ssh` uses, as in [Members](#members). After `./pumpkin ls --controller lab` reaches the new controller, remove `drain`.
 
 To pick up Ubuntu security updates between releases, repeat these steps on the current tag.
 
 ### Versions
 
-The settings carry an `envelope` version, `M.m`. The [example settings](settings.toml) are of `3.0`. A job accepts settings of its own major version. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^3.0` for 3.0 or any later 3.x.
+The settings carry an `envelope` version, `M.m`. The [example settings](settings.toml) are of `4.0`. A job accepts settings of its own major version. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^4.0` for 4.0 or any later 4.x.
 
 ## Volumes and backups
 

@@ -1,7 +1,6 @@
 //! [`Cli`] runs AWS operations declared by [`Call`]. The client selects the region
 //! and lets the AWS CLI resolve credentials from its own configuration.
 
-use std::fmt;
 use std::process::Command;
 use std::time::Duration;
 
@@ -11,7 +10,6 @@ use serde::de::DeserializeOwned;
 use stdx::Deadline;
 
 pub mod ec2;
-pub mod imds;
 
 // Allow the CLI to back off during bursts of throttling, but bound the
 // whole command in case a credential process or the service stops responding.
@@ -97,69 +95,6 @@ impl TryFrom<String> for RoleArn {
     }
 }
 
-/// The ARN of an SSM parameter, such as
-/// `arn:aws:ssm:us-west-1:123456789012:parameter/pumpkin-alice/settings`. SSM's calls take it in
-/// place of the parameter's name, in the parameter's region.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(try_from = "String")]
-pub struct ParameterArn {
-    arn: String,
-    region: Region,
-}
-
-impl ParameterArn {
-    pub fn as_str(&self) -> &str {
-        &self.arn
-    }
-
-    /// The region that holds it. A call on it is made there.
-    pub fn region(&self) -> &Region {
-        &self.region
-    }
-}
-
-impl fmt::Display for ParameterArn {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.arn.fmt(f)
-    }
-}
-
-impl TryFrom<String> for ParameterArn {
-    type Error = String;
-
-    fn try_from(arn: String) -> Result<Self, Self::Error> {
-        // `arn:<partition>:ssm:<region>:<account>:parameter/<name>`. The name leaves out its
-        // leading `/`, and holds a-z, A-Z, 0-9, `_`, `.`, `-` and `/`, as SSM's API says of a
-        // name. GetParameter takes an ARN in place of the name:
-        // https://github.com/boto/botocore/blob/45d5dde95e31f22f0ffeea5a790ea2ea79d1035c/botocore/data/ssm/2014-11-06/service-2.json#L15336
-        // https://github.com/boto/botocore/blob/45d5dde95e31f22f0ffeea5a790ea2ea79d1035c/botocore/data/ssm/2014-11-06/service-2.json#L9259-L9261
-        let parts: Vec<&str> = arn.splitn(6, ':').collect();
-        let name = |name: &str| {
-            let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"_.-/".contains(&byte);
-            !name.is_empty() && !name.starts_with('/') && name.bytes().all(allowed)
-        };
-        let parsed = match parts[..] {
-            ["arn", partition, "ssm", region, account, resource]
-                if !partition.is_empty()
-                    && account.len() == 12
-                    && account.bytes().all(|byte| byte.is_ascii_digit())
-                    && resource.strip_prefix("parameter/").is_some_and(name) =>
-            {
-                Region::try_from(region.to_owned()).ok()
-            }
-            _ => None,
-        };
-        let Some(region) = parsed else {
-            return Err(format!(
-                "`{}` is not an SSM parameter's ARN: use one such as \
-                 `arn:aws:ssm:us-west-1:123456789012:parameter/pumpkin-alice/settings`",
-                arn.escape_debug()
-            ));
-        };
-        Ok(Self { arn, region })
-    }
-}
-
 /// When an `aws` command is killed if it hasn't ended.
 #[derive(Clone, Copy)]
 pub enum Bound {
@@ -189,12 +124,7 @@ pub struct Cli {
 impl Cli {
     /// The command line, run in `region`, once `aws --version` succeeds.
     pub fn connect(region: Region) -> Result<Self, String> {
-        Self::connect_bounded(region, Bound::Call)
-    }
-
-    /// As [`connect`](Self::connect), killing `aws --version` at `bound`.
-    pub fn connect_bounded(region: Region, bound: Bound) -> Result<Self, String> {
-        let how = bounded(bound).named("aws --version");
+        let how = bounded(Bound::Call).named("aws --version");
         process::run(aws().arg("--version"), how).map_err(|failure| {
             match failure {
                 // Version 1, which some package managers install, takes none of the options that
