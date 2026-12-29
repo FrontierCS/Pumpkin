@@ -12,18 +12,20 @@ use std::{fs, thread};
 mod inflight;
 
 use http_client::http::Request;
+use process::{Bound, Run};
 use recipe::Given;
 use schema::ir::{Image, Sha256Digest};
 use sha2::{Digest as _, Sha256};
 use test_support::TestDir;
 
-use super::{local_image_name, sandboxd_tag};
+use super::{LaunchSpec, local_image_name, local_output_spec, sandboxd_tag};
+use crate::build::Scratch;
 use crate::registry::Tag;
 use crate::test_env::EnvGuard;
 use crate::{
-    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform, PreparedBuild, Recipe,
-    Registry, RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets, RepositoryName,
-    TryStarted,
+    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, CALL_TIMEOUT, Platform, PreparedBuild,
+    Recipe, Registry, RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets,
+    RepositoryName, Staging, TryStarted,
 };
 
 #[test]
@@ -727,4 +729,50 @@ fn registry_targets_deduplicate() {
     let (a, b) = (target("pumpkin/a"), target("pumpkin/b"));
     let targets = RegistryTargets::new(a.clone(), vec![a, b.clone(), b]).unwrap();
     assert_eq!(targets.len(), 2);
+}
+
+#[test]
+#[ignore = "needs BuildKit: run cargo xtask live containerd"]
+fn pulls_without_the_login_store_that_docker_finds() {
+    let dir = TestDir::new();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    for store in ["pass", "secretservice"] {
+        let store = bin.join(format!("docker-credential-{store}"));
+        fs::write(&store, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _path = EnvGuard::prepend_path(&bin);
+    let (tokens, asked, tokens_end) = spawn_mock_http(|_| None);
+    let challenge = format!("Bearer realm=\"http://{tokens}/token\",service=\"any\"");
+    let (registry, _, registry_end) = spawn_mock_http(move |_| {
+        Some(MockResponse {
+            status: "401 Unauthorized",
+            headers: vec![("WWW-Authenticate".to_owned(), challenge.clone())],
+            body: Vec::new(),
+        })
+    });
+
+    let host = BuildKitHost::try_from(test_support::buildkit_host()).unwrap();
+    let kit = BuildKit::connect(BuildKitConfig { host }, dir.path()).unwrap();
+    let scratch = Scratch::make(dir.path(), &Staging::InEngineDir).unwrap();
+    fs::create_dir(scratch.context()).unwrap();
+    let recipe = format!("FROM {registry}/any@{}\n", sha256_image(b"any"));
+    fs::write(scratch.build_dir().join("Dockerfile"), &recipe).unwrap();
+    let launch = LaunchSpec {
+        recipe: &Recipe::Text(recipe),
+        given: &Given::default(),
+        output_spec: &local_output_spec("any"),
+        helpers: &BTreeMap::new(),
+        prefer_local: false,
+        platform: &Platform::sandboxd(),
+    };
+    let mut build = kit.build_command(&scratch, &launch).unwrap();
+    let failure = process::run(&mut build, Run::new(Bound::Within(CALL_TIMEOUT))).unwrap_err();
+    assert!(!asked.lock().unwrap().is_empty(), "{failure}");
+
+    for (addr, end) in [(tokens, tokens_end), (registry, registry_end)] {
+        shutdown(&addr);
+        end.join().unwrap();
+    }
 }
