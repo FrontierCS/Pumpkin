@@ -398,7 +398,7 @@ fn printed() {
 #[test]
 fn first_exited() {
     let spawn = |script: &str| {
-        let mut command = process::command("sh", Environment::Inherited);
+        let mut command = process::command("sh", Environment::Inherited("a test's child"));
         command.args(["-c", script]);
         let (stdout, stderr) = (Stdio::inherit(), Stdio::inherit());
         process::spawn(&mut command, Stdio::piped(), stdout, stderr).unwrap()

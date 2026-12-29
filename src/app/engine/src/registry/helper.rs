@@ -13,6 +13,9 @@ const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 // https://docs.docker.com/reference/cli/docker/login/#credential-helper-protocol
 const IDENTITY_TOKEN_USER: &str = "<token>";
 
+pub const HELPER_ENVIRONMENT: Environment =
+    Environment::Inherited("each credential helper takes variables of its own");
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct HelperOutput {
@@ -34,7 +37,7 @@ pub fn docker_credential_key(address: &RegistryAddress) -> &str {
 
 pub fn get(helper: &CredentialHelper, address: &RegistryAddress) -> Result<Login, String> {
     let program = helper.program();
-    let mut command = process::command(&program, Environment::Inherited);
+    let mut command = process::command(&program, HELPER_ENVIRONMENT);
     command.arg("get");
     // Docker's credential helper client sends the server URL without a trailing newline.
     let run =

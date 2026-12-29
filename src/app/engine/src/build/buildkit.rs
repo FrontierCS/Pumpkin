@@ -248,7 +248,7 @@ impl BuildKit {
         }]});
         fs::write(&policy, rules.to_string()).context(policy.display())?;
 
-        let mut command = process::command("buildctl", Environment::Inherited);
+        let mut command = process::command("buildctl", registry::HELPER_ENVIRONMENT);
         command
             .env("DOCKER_CONFIG", docker_cfg)
             .env_remove("DOCKER_AUTH_CONFIG")

@@ -8,7 +8,8 @@ use std::{env, iter};
 pub enum Environment {
     /// Only the variables named, those that are set.
     Only(&'static [&'static str]),
-    Inherited,
+    /// All of them, a person's tokens included, for the reason that this gives.
+    Inherited(&'static str),
 }
 
 /// A [`Command`] that runs `program` with what `environment` says of this process's
@@ -28,7 +29,7 @@ pub fn command(program: impl AsRef<OsStr>, environment: Environment) -> Command 
                 .filter_map(|name| Some((name, env::var_os(name)?)));
             command.envs(set);
         }
-        Environment::Inherited => {}
+        Environment::Inherited(_) => {}
     }
     command
 }

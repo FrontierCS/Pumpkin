@@ -38,6 +38,8 @@ const METADATA: &str = "http://169.254.169.254/latest";
 const TOKEN_TTL_SECONDS: u32 = 60;
 const METADATA_TIMEOUT_SECONDS: u32 = 10;
 
+const UNIT: Environment = Environment::Inherited("its unit gives it what its commands need");
+
 const HOST_DIR: &str = "opt/pumpkin";
 const CONTAINER: &str = "pumpkin-sandbox";
 const NETNS_NAME: &str = "pumpkin-sandbox";
@@ -349,7 +351,7 @@ fn setup_network(by: Deadline) -> Result<(), String> {
         ],
     ];
     for args in ip_cmds {
-        let mut cmd = command("ip", Environment::Inherited);
+        let mut cmd = command("ip", UNIT);
         stdout(cmd.args(*args), Run::new(Bound::By(by)).named("ip"))?;
     }
     let forward = Path::new("/proc/sys/net/ipv4/ip_forward");
@@ -379,7 +381,7 @@ fn power_off_at(at_unix_seconds: u64, by: Deadline) -> Result<(), String> {
         "poweroff",
         &micros,
     ];
-    let mut busctl = command("busctl", Environment::Inherited);
+    let mut busctl = command("busctl", UNIT);
     stdout(
         busctl.args(call),
         Run::new(Bound::By(by)).named("busctl call"),
@@ -414,7 +416,7 @@ table ip pumpkin_nat {{
 }}
 "
     );
-    let mut nft = command("nft", Environment::Inherited);
+    let mut nft = command("nft", UNIT);
     let loaded = Run::new(Bound::By(by)).input(rules.as_bytes());
     stdout(nft.args(["--file", "-"]), loaded).map(drop)
 }
@@ -422,7 +424,7 @@ table ip pumpkin_nat {{
 fn identity(by: Deadline) -> Result<Identity, String> {
     let max_time = METADATA_TIMEOUT_SECONDS.to_string();
     let curl = |args: &[&str]| {
-        let mut curl = command("curl", Environment::Inherited);
+        let mut curl = command("curl", UNIT);
         let options = [
             "--fail",
             "--silent",
