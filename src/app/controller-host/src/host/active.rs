@@ -4,12 +4,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use host::UserPasswd;
 use jobs::{JOBS, UNIT_PREFIX};
 use rustix::process::Signal;
 use schema::words::counted;
 use stdx::Context as _;
 use voice::{Exit, say};
+
+use crate::machine::{self, UserPasswd};
 
 const POLL: Duration = Duration::from_secs(2);
 const SLEEP_SLICE: Duration = Duration::from_millis(100);
@@ -66,7 +67,7 @@ pub fn active(wait: bool) -> Result<Exit, String> {
                 .to_owned(),
         );
     }
-    let Some(passwd) = host::user_passwd()? else {
+    let Some(passwd) = machine::user_passwd()? else {
         return Ok(Exit::Success);
     };
     if !wait {
@@ -186,7 +187,7 @@ fn interrupted_sleep(duration: Duration) -> bool {
 fn collect(passwd: &UserPasswd) -> Result<Vec<ActiveJob>, String> {
     let runtime_jobs = jobs::runtime_jobs_for(passwd.uid);
     let runtime_ids = jobs::ids(&runtime_jobs)?;
-    let mut states = parse_units(&host::job_units(passwd)?);
+    let mut states = parse_units(&machine::job_units(passwd)?);
     for id in runtime_ids {
         states.entry(id).or_insert(JobState::Runtime);
     }

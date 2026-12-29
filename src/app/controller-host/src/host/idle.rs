@@ -4,10 +4,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use controller_protocol::link::USER;
-use host::{command, mark, ran, run, user_passwd};
 use stdx::Context as _;
 use voice::Exit;
 
+use crate::machine::{self, command, mark, ran, run, user_passwd};
 use crate::serve::WORKED;
 
 const IDLE: Duration = Duration::from_mins(30);
@@ -30,7 +30,7 @@ pub fn idle() -> Result<Exit, String> {
         }
         None => false,
     };
-    if !worked && !lately(Path::new(BUSY))? && host::up_seconds()? >= IDLE.as_secs() {
+    if !worked && !lately(Path::new(BUSY))? && machine::up_seconds()? >= IDLE.as_secs() {
         ran("systemctl", &["poweroff"])?;
     }
     Ok(Exit::Success)
@@ -61,7 +61,7 @@ fn jobs() -> Result<bool, String> {
     let Some(passwd) = user_passwd()? else {
         return Ok(false);
     };
-    Ok(!host::job_units(&passwd)?.trim().is_empty())
+    Ok(!machine::job_units(&passwd)?.trim().is_empty())
 }
 
 /// A member's login doesn't count, as a script may repeat an `ls` all day.

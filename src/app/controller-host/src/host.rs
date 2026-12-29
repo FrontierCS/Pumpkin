@@ -10,13 +10,16 @@ use std::{fs, io};
 
 pub use active::active;
 use controller_protocol::link::USER;
-use host::{ADMIN, UserPasswd, command, ran, run, settings, user_passwd};
 pub use members::members;
 use process::Failure;
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
 pub use self::deployment::Deployment;
+use crate::machine::{self, UserPasswd, command, ran, run, user_passwd};
+use crate::settings;
+
+const ADMIN: &str = "/usr/local/sbin/pumpkin-admin";
 
 const SHELL: &str = "/bin/sh";
 
@@ -169,7 +172,7 @@ fn user() -> Result<(), String> {
     if added {
         let uid = format!("--uid={UID}");
         let shell = format!("--shell={SHELL}");
-        let group_arg = if host::user_group_exists()? {
+        let group_arg = if machine::user_group_exists()? {
             format!("--gid={USER}")
         } else {
             "--user-group".to_owned()

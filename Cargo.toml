@@ -21,7 +21,6 @@ ec2-boot = { path = "src/providers/ec2-boot" }
 embedded = { path = "src/app/embedded" }
 engine = { path = "src/app/engine" }
 gateway = { path = "src/app/gateway" }
-host = { path = "src/app/host" }
 http-client = { path = "src/libs/http-client" }
 install = { path = "src/app/install" }
 jobs = { path = "src/app/jobs" }

@@ -28,6 +28,7 @@ use view::Answering;
 use voice::{Exit, next, say};
 
 pub use self::copy::open_file;
+use crate::machine;
 
 const IDLE: Duration = Duration::from_mins(1);
 
@@ -269,7 +270,7 @@ struct Working(Option<File>);
 impl Working {
     fn begin(home: &Path) -> Self {
         let path = home.join(WORKED);
-        let locked = host::mark(&path).and_then(|worked| {
+        let locked = machine::mark(&path).and_then(|worked| {
             worked.lock_shared().context(path.display())?;
             Ok(worked)
         });
@@ -295,12 +296,12 @@ fn mark_used() -> Result<(), String> {
 }
 
 fn health(home: &Path) -> Result<Health, String> {
-    let up_seconds = host::up_seconds()?;
+    let up_seconds = machine::up_seconds()?;
     let disks = crate::job::Volumes::discover(home)?.health_disks()?;
     let drain = crate::job::drain_status()
         .and_then(|drain| drain.ok().flatten())
         .map(HealthDrain::from);
-    let failed = host::failed_units()?;
+    let failed = machine::failed_units()?;
     Ok(Health {
         up_seconds,
         disks,

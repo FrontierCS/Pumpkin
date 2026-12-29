@@ -5,12 +5,14 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use host::{ADMIN, ReleasePin, searchable, settings};
 use process::{Bound, Environment, Run};
 use stdx::Context as _;
 use voice::{Exit, say};
 
+use super::ADMIN;
 use super::deployment::Deployment;
+use crate::machine::{self, searchable};
+use crate::settings::{self, ReleasePin};
 
 const OPT_DIR: &str = "/opt/pumpkin";
 const RELEASES_DIR: &str = "/opt/pumpkin/releases";
@@ -153,7 +155,7 @@ fn stage_release(
     fs::set_permissions(&unpacked, fs::Permissions::from_mode(0o755))
         .context(unpacked.display())?;
     // A crash after the rename would otherwise leave cut-off files that later runs trust.
-    host::ran("sync", &["--file-system", &unpacked.to_string_lossy()])?;
+    machine::ran("sync", &["--file-system", &unpacked.to_string_lossy()])?;
     fs::rename(&unpacked, target_dir).context(target_dir.display())?;
     File::open(root)
         .and_then(|dir| dir.sync_all())

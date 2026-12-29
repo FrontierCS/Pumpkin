@@ -29,3 +29,6 @@ pub fn check(job_dir: &Path, project: &str, keys_match: bool) -> Result<Decision
 pub fn already_started(job_dir: &Path) -> bool {
     job_dir.join(STARTED).is_file() || job_dir.join(OWN).is_symlink()
 }
+
+#[cfg(test)]
+mod tests;

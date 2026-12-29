@@ -20,6 +20,6 @@ pub fn write(job: &Path) -> Result<(), String> {
     // https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L299-L305
     let release = format!("{}\n", runtime::BUILD);
     whole::replace(&job.join(RELEASE), release.as_bytes(), 0o644)?;
-    let envelope = format!("^{}\n", host::settings::OLDEST);
+    let envelope = format!("^{}\n", crate::settings::OLDEST);
     whole::replace(&job.join(ENVELOPE), envelope.as_bytes(), 0o644)
 }

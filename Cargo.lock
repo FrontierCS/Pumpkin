@@ -311,7 +311,6 @@ dependencies = [
  "controller-protocol",
  "embedded",
  "engine",
- "host",
  "install",
  "jobs",
  "libc",
@@ -597,21 +596,6 @@ dependencies = [
  "schema",
  "schemars",
  "serde_json",
-]
-
-[[package]]
-name = "host"
-version = "0.0.0"
-dependencies = [
- "config",
- "controller-protocol",
- "jobs",
- "process",
- "schema",
- "serde",
- "stdx",
- "toml",
- "voice",
 ]
 
 [[package]]
