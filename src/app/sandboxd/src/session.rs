@@ -55,7 +55,9 @@ pub fn serve(
 }
 
 pub fn gpus() -> Option<Vec<GpuModel>> {
-    let mut nvidia_smi = process::command("nvidia-smi", Environment::Inherited);
+    let environment =
+        Environment::Inherited("an image's variables may say where its libraries are");
+    let mut nvidia_smi = process::command("nvidia-smi", environment);
     nvidia_smi.args(["--query-gpu=name", "--format=csv,noheader"]);
     let how = Run::new(Bound::Within(GPUS_TIMEOUT));
     let names = printed(process::run(&mut nvidia_smi, how).ok()?).ok()?;

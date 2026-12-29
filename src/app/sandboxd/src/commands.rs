@@ -196,7 +196,8 @@ fn spawn(launch: &Launch, serve_ops: bool) -> Result<i32, String> {
     output.write(true).create(true).truncate(true);
     let stdout = sys::open_regular(Path::new(stdout.as_str()), &mut output)?;
     let stderr = sys::open_regular(Path::new(stderr.as_str()), &mut output)?;
-    let mut command = process::command(program, Environment::Inherited);
+    let environment = Environment::Inherited("a command gets the variables of its image");
+    let mut command = process::command(program, environment);
     command
         .args(argv.args())
         .envs(env.as_slice().iter().map(|var| (var.name(), var.value())));

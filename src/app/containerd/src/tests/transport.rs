@@ -1389,7 +1389,7 @@ fn pull_image_two_socket_poll_with_auth_and_errors() {
     )
     .unwrap();
     let exe = std::env::current_exe().unwrap();
-    let mut cmd = process::command(&exe, Environment::Inherited);
+    let mut cmd = process::command(&exe, Environment::Inherited("a test's child"));
     cmd.args([
         "--exact",
         "transport::pull_image_two_socket_poll_with_auth_and_errors",

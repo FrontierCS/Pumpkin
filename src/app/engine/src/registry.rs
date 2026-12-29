@@ -11,7 +11,7 @@ use base64::Engine as _;
 use schema::ir::{Image, Sha256Digest};
 use serde::{Deserialize, Serialize};
 
-pub use self::helper::docker_credential_key;
+pub use self::helper::{HELPER_ENVIRONMENT, docker_credential_key};
 pub use self::oci::{Registry, is_plain_http, tag_digest};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -37,7 +37,9 @@ pub fn args() -> impl Iterator<Item = OsString> {
 
 pub fn again() -> Command {
     // `pumpkin` itself, even if its file is replaced meanwhile.
-    let mut command = process::command("/proc/self/exe", Environment::Inherited);
+    let environment =
+        Environment::Inherited("it gives each of its own children what that one needs");
+    let mut command = process::command("/proc/self/exe", environment);
     // `ps` would otherwise show `/proc/self/exe`.
     if let Some(argv0) = env::args_os().next() {
         command.arg0(argv0);

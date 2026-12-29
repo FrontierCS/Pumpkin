@@ -687,7 +687,8 @@ fn invoke_credential_helper(
     deadline: Deadline,
 ) -> Result<AuthResponse, String> {
     let program = format!("docker-credential-{helper}");
-    let mut command = process::command(&program, Environment::Inherited);
+    let environment = Environment::Inherited("each credential helper takes variables of its own");
+    let mut command = process::command(&program, environment);
     command.arg("get");
     let run = Run::new(Bound::By(deadline)).input(docker_credential_key(host).as_bytes());
     let output = process::run(&mut command, run).map_err(|failure| match failure {
