@@ -1,45 +1,24 @@
 {
+  "Version": "2012-10-17",
   "Statement": [
     {
-      "Action": [
-        "ecr:BatchCheckLayerAvailability",
-        "ecr:BatchGetImage",
-        "ecr:CompleteLayerUpload",
-        "ecr:GetDownloadUrlForLayer",
-        "ecr:InitiateLayerUpload",
-        "ecr:PutImage",
-        "ecr:UploadLayerPart"
-      ],
+      "Sid": "ReadSettingsAndMembers",
       "Effect": "Allow",
+      "Action": "ssm:GetParameter",
       "Resource": [
-        "${cache_repository_arn}"
-      ]
-    },
-    {
-      "Action": [
-        "ssm:GetParameter"
-      ],
-      "Effect": "Allow",
-      "Resource": [
+        "${settings_parameter_arn}",
         "${members_parameter_arn}"
       ]
     },
     {
-      "Action": [
-        "ecr:BatchCheckLayerAvailability",
-        "ecr:BatchGetImage",
-        "ecr:CompleteLayerUpload",
-        "ecr:GetDownloadUrlForLayer",
-        "ecr:InitiateLayerUpload",
-        "ecr:PutImage",
-        "ecr:UploadLayerPart"
-      ],
+      "Sid": "LogInToRegistry",
       "Effect": "Allow",
-      "Resource": [
-        "${modal_repository_arn}"
-      ]
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
     },
     {
+      "Sid": "PushAndPullImages",
+      "Effect": "Allow",
       "Action": [
         "ecr:BatchCheckLayerAvailability",
         "ecr:BatchGetImage",
@@ -49,11 +28,7 @@
         "ecr:PutImage",
         "ecr:UploadLayerPart"
       ],
-      "Effect": "Allow",
-      "Resource": [
-        "${roles_repository_arn}",
-        "${sandboxd_repository_arn}"
-      ]
+      "Resource": ${jsonencode(repository_arns)}
     },
     {
       "Action": [
@@ -69,15 +44,6 @@
       "Effect": "Allow",
       "Resource": [
         "${sandbox_role_arn}"
-      ]
-    },
-    {
-      "Action": [
-        "ssm:GetParameter"
-      ],
-      "Effect": "Allow",
-      "Resource": [
-        "${settings_parameter_arn}"
       ]
     },
     {
@@ -98,8 +64,7 @@
     },
     {
       "Action": [
-        "ec2:DescribeInstances",
-        "ecr:GetAuthorizationToken"
+        "ec2:DescribeInstances"
       ],
       "Effect": "Allow",
       "Resource": [
@@ -208,6 +173,5 @@
         "arn:${partition}:ec2:${region}:${account}:volume/*"
       ]
     }
-  ],
-  "Version": "2012-10-17"
+  ]
 }

@@ -59,7 +59,6 @@ fn parses_registry_types_strictly() {
         let a = addr(raw);
         assert_eq!(a.to_string(), norm, "{raw}");
     }
-    assert_eq!(addr("[0:0:0:0:0:0:0:1]:5000").host(), "::1");
     let bad = "https://ghcr.io http://localhost:5000 ghcr.io/org user@ghcr.io ghcr.io?x=1 \
                ghcr.io#frag ghcr.io:0 ghcr.io:70000 ghcr.io:abc ghcr.io: ::1:5000 1.2.3.999 \
                -bad.example bad..example";

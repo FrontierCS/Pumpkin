@@ -47,13 +47,6 @@ impl ClientPart {
         Ok(Some(written.into_bytes()))
     }
 
-    pub fn stand_in() -> Self {
-        Self {
-            profile: Profile::from("check"),
-            classes: BTreeMap::new(),
-        }
-    }
-
     pub fn complete(
         &self,
         providers: Vec<(&str, &mut toml::Table)>,

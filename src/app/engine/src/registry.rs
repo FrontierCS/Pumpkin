@@ -60,24 +60,6 @@ impl RegistryAddress {
         &self.authority
     }
 
-    /// The lowercase host, without IPv6 brackets or `:port`.
-    pub fn host(&self) -> &str {
-        match &self.host {
-            Host::Dns(name) => name,
-            Host::Ipv4(_) => match self.port {
-                Some(_) => self
-                    .authority
-                    .split_once(':')
-                    .map_or(&self.authority, |(h, _)| h),
-                None => &self.authority,
-            },
-            Host::Ipv6(_) => {
-                let end = self.authority.find(']').unwrap_or(self.authority.len());
-                &self.authority[1..end]
-            }
-        }
-    }
-
     #[cfg(test)]
     fn is_loopback(&self) -> bool {
         self.host.is_loopback()

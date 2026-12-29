@@ -1,24 +1,20 @@
 {
+  "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "LogInToRegistry",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PullImages",
+      "Effect": "Allow",
       "Action": [
         "ecr:BatchGetImage",
         "ecr:GetDownloadUrlForLayer"
       ],
-      "Effect": "Allow",
-      "Resource": [
-        "${modal_repository_arn}"
-      ]
-    },
-    {
-      "Action": [
-        "ecr:GetAuthorizationToken"
-      ],
-      "Effect": "Allow",
-      "Resource": [
-        "*"
-      ]
+      "Resource": "${roles_repository_arn}"
     }
-  ],
-  "Version": "2012-10-17"
+  ]
 }

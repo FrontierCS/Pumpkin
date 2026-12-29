@@ -1,7 +1,6 @@
 use std::fs;
 use std::process::Command;
 
-use aws_host::Principal;
 use controller_host::Kind;
 
 use super::{PUMPKIN, Scratch};
@@ -168,9 +167,6 @@ fn usage_distinguishes_semantic_requirements_and_internal_commands() {
     };
     let targets: Vec<_> = Kind::ALL.iter().map(|target| target.name()).collect();
     assert_eq!(choices(&install, "target: "), targets);
-    let policy = raw(Scratch::admin, &["policy", "--help"]);
-    let principals: Vec<_> = Principal::ALL.iter().map(|p| p.name()).collect();
-    assert_eq!(choices(&policy, "principal: "), principals);
 }
 
 fn fits(page: &str) {

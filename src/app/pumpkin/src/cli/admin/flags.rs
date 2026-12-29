@@ -10,7 +10,6 @@
 
 use std::ffi::OsString;
 
-use aws_host::Principal;
 use controller_host::Kind;
 
 program! {
@@ -19,12 +18,6 @@ program! {
         cmd install ("Install the controller host's software as root", "controller.md#installing") {
             [optional target: String] Kind;
             [required --settings settings: String] "SSM parameter ARN on EC2 or absolute file path on containerd.";
-        }
-        cmd check ("Check a deployment with read-only AWS calls", "controller.md#checking-a-deployment") {
-            [required --settings arn: String] "SSM parameter ARN for the controller's settings.";
-        }
-        cmd policy ("Print an IAM policy", "controller.md#policies") {
-            [optional principal: String] Principal;
         }
         cmd idle ("Stop an idle controller", "controller.md#the-controllers-own-commands") {}
         cmd members ("Refresh the members' SSH keys", "controller.md#the-controllers-own-commands") {}
@@ -51,8 +44,6 @@ pub struct PumpkinAdmin {
 #[derive(Debug)]
 pub enum PumpkinAdminCmd {
     Install(Install),
-    Check(Check),
-    Policy(Policy),
     Idle(Idle),
     Members(Members),
     Release(Release),
@@ -66,16 +57,6 @@ pub struct Install {
     pub target: Option<String>,
 
     pub settings: String,
-}
-
-#[derive(Debug)]
-pub struct Check {
-    pub settings: String,
-}
-
-#[derive(Debug)]
-pub struct Policy {
-    pub principal: Option<String>,
 }
 
 #[derive(Debug)]

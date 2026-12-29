@@ -36,7 +36,6 @@ mod fmt;
 mod help;
 mod ls;
 mod members;
-mod policy;
 mod reap;
 mod run;
 mod show;

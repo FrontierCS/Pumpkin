@@ -88,6 +88,12 @@ If a former member may be hostile, replace the controller and its data volumes, 
 
 **Review logins.** On the controller, `sudo journalctl --unit=ssh --grep 'Accepted publickey for pumpkin'` shows each login's key fingerprint. `ssh-keygen -l -f /etc/ssh/pumpkin/members` lists each member's fingerprints. For each unlisted key, `sshd` logs `AuthorizedKeysCommand path is not absolute`. The message is harmless.
 
+## Checking a deployment
+
+- **What somebody changed by hand:** `terraform plan` shows it in what the module made, such as [each role's policy](policies). It doesn't show a policy that somebody attached beside that.
+- **Whether the rights suffice:** run the [hello example](../../docs/examples/hello/task.star) on an EC2 class. If IAM refuses a call, for example by a policy of your organization, the run fails with AWS's message, which names the role, the action and the resource. Of ECR, it says only that the registry refused access.
+- **What shows only when it is needed:** whether Modal may pull the images, whether the controller may read the console of an instance that doesn't start, and whether the timer may end an instance. The timer does so only when neither the run's driver nor the instance itself has, and no message says that it was refused.
+
 ## Changing a deployment
 
 ### Versions

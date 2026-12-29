@@ -33,7 +33,6 @@ pub enum Command {
     Job(Job),
     Driver(Driver),
     Install(controller_host::Target),
-    CheckDeployment(aws::ParameterArn),
     Idle,
     Members,
     Release,

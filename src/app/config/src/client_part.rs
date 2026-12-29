@@ -50,12 +50,6 @@ pub fn credentials(
 }
 
 impl ClientParts {
-    pub fn stand_ins(settings: &toml::Table) -> Self {
-        Self {
-            modal: named_in(settings, ClientPartKind::Modal).then(modal::ClientPart::stand_in),
-        }
-    }
-
     pub fn kinds(&self) -> impl Iterator<Item = ClientPartKind> {
         self.parts().into_iter().map(|part| part.kind())
     }
@@ -98,11 +92,6 @@ impl Part<'_> {
             Self::Modal(_) => ClientPartKind::Modal,
         }
     }
-}
-
-fn named_in(settings: &toml::Table, kind: ClientPartKind) -> bool {
-    let providers = settings.get("providers").and_then(toml::Value::as_table);
-    (providers.into_iter().flatten()).any(|(_, kinds)| kinds.get(kind.name()).is_some())
 }
 
 fn providers(tables: &mut toml::Table, kind: ClientPartKind) -> Vec<(&str, &mut toml::Table)> {

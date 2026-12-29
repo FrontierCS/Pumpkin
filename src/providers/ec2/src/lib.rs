@@ -18,9 +18,7 @@ use workspace::Workspace;
 
 use crate::iam::CALLS;
 
-pub mod envelope;
 mod iam;
-pub use iam::{SANDBOX_ROLE, TIMER_ROLE, caller, checker, sandbox, timer};
 mod identity;
 mod launch;
 mod user_data;

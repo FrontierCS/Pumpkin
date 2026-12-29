@@ -72,7 +72,7 @@ resource "aws_iam_role_policy" "modal_pull" {
   name  = "pull"
   role  = aws_iam_role.modal_pull[0].id
   policy = templatefile("${path.module}/policies/modal-pull.json.tftpl", {
-    modal_repository_arn = aws_ecr_repository.images["roles"].arn
+    roles_repository_arn = aws_ecr_repository.images["roles"].arn
   })
 }
 

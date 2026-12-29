@@ -5,18 +5,13 @@ use std::fmt;
 use std::process::Command;
 use std::time::Duration;
 
-pub use problem::Problem;
 use process::{Environment, Failure, Run};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use stdx::Deadline;
 
-use crate::iam::Allow;
-
 pub mod ec2;
-pub mod iam;
 pub mod imds;
-mod problem;
 
 // Allow the CLI to back off during bursts of throttling, but bound the
 // whole command in case a credential process or the service stops responding.
@@ -58,63 +53,6 @@ impl TryFrom<String> for Region {
             ));
         }
         Ok(Self(region))
-    }
-}
-
-/// An AWS ECR registry host, such as `123456789012.dkr.ecr.us-west-1.amazonaws.com`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EcrHost {
-    partition: &'static str,
-    region: Region,
-    account: String,
-}
-
-impl EcrHost {
-    pub fn parse(host: &str) -> Option<Self> {
-        let lower = host.to_ascii_lowercase();
-        let (account, rest, dualstack) = if let Some((a, r)) = lower.split_once(".dkr.ecr.") {
-            (a, r, false)
-        } else if let Some((a, r)) = lower.split_once(".dkr.ecr-fips.") {
-            (a, r, false)
-        } else if let Some((a, r)) = lower.split_once(".dkr-ecr.") {
-            (a, r, true)
-        } else if let Some((a, r)) = lower.split_once(".dkr-ecr-fips.") {
-            (a, r, true)
-        } else {
-            return None;
-        };
-        if account.len() != 12 || !account.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let (region, suffix) = rest.split_once('.')?;
-        let partition = match (dualstack, suffix) {
-            (false, "amazonaws.com") | (true, "on.aws") => {
-                if region.starts_with("us-gov-") {
-                    "aws-us-gov"
-                } else {
-                    "aws"
-                }
-            }
-            (false, "amazonaws.com.cn") => "aws-cn",
-            (false, "c2s.ic.gov") => "aws-iso",
-            (false, "sc2s.sgov.gov") => "aws-iso-b",
-            _ => return None,
-        };
-        let region = Region::try_from(region.to_owned()).ok()?;
-        Some(Self {
-            partition,
-            region,
-            account: account.to_owned(),
-        })
-    }
-
-    pub fn repository_arn(&self, repository: &str) -> String {
-        format!(
-            "arn:{}:ecr:{}:{}:repository/{repository}",
-            self.partition,
-            self.region.as_str(),
-            self.account
-        )
     }
 }
 
@@ -166,9 +104,7 @@ impl TryFrom<String> for RoleArn {
 #[serde(try_from = "String")]
 pub struct ParameterArn {
     arn: String,
-    partition: String,
     region: Region,
-    account: String,
 }
 
 impl ParameterArn {
@@ -176,19 +112,9 @@ impl ParameterArn {
         &self.arn
     }
 
-    /// The AWS partition it is in, such as `aws`.
-    pub fn partition(&self) -> &str {
-        &self.partition
-    }
-
     /// The region that holds it. A call on it is made there.
     pub fn region(&self) -> &Region {
         &self.region
-    }
-
-    /// The ID of the account that holds it.
-    pub fn account(&self) -> &str {
-        &self.account
     }
 }
 
@@ -219,40 +145,19 @@ impl TryFrom<String> for ParameterArn {
                     && account.bytes().all(|byte| byte.is_ascii_digit())
                     && resource.strip_prefix("parameter/").is_some_and(name) =>
             {
-                let region = Region::try_from(region.to_owned()).ok();
-                region.map(|region| (partition.to_owned(), region, account.to_owned()))
+                Region::try_from(region.to_owned()).ok()
             }
             _ => None,
         };
-        let Some((partition, region, account)) = parsed else {
+        let Some(region) = parsed else {
             return Err(format!(
                 "`{}` is not an SSM parameter's ARN: use one such as \
                  `arn:aws:ssm:us-west-1:123456789012:parameter/pumpkin-alice/settings`",
                 arn.escape_debug()
             ));
         };
-        Ok(Self {
-            arn,
-            partition,
-            region,
-            account,
-        })
+        Ok(Self { arn, region })
     }
-}
-
-/// An IAM instance profile, as IAM describes it ([`Cli::instance_profile`]).
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct InstanceProfile {
-    pub arn: String,
-    pub roles: Vec<ProfileRole>,
-}
-
-/// A role that an instance profile holds, by its ARN.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct ProfileRole {
-    pub arn: String,
 }
 
 /// When an `aws` command is killed if it hasn't ended.
@@ -264,42 +169,15 @@ pub enum Bound {
     By(Deadline),
 }
 
-/// A CLI operation and the permissions its caller needs. The same declaration
-/// drives command execution and IAM policy generation.
 #[derive(Debug)]
 pub struct Call {
     command: [&'static str; 2],
-    allow: Option<Allow>,
-    also: &'static [Allow],
 }
 
 impl Call {
     /// Give the service and operation as the CLI spells them.
-    pub const fn new(command: [&'static str; 2], allow: Allow) -> Self {
-        Self {
-            command,
-            allow: Some(allow),
-            also: &[],
-        }
-    }
-
-    /// Declare a call that requires no IAM allow statement.
-    pub const fn open(command: [&'static str; 2]) -> Self {
-        Self {
-            command,
-            allow: None,
-            also: &[],
-        }
-    }
-
-    /// Include permissions for additional actions, such as tagging resources at launch.
-    #[must_use]
-    pub const fn also(self, also: &'static [Allow]) -> Self {
-        Self { also, ..self }
-    }
-
-    pub fn allows(&self) -> impl Iterator<Item = &Allow> {
-        self.allow.iter().chain(self.also)
+    pub const fn new(command: [&'static str; 2]) -> Self {
+        Self { command }
     }
 }
 
@@ -351,22 +229,6 @@ impl Cli {
                 shown(call)
             )
         })
-    }
-
-    /// Reads the instance profile named `name` with `call`, an `iam get-instance-profile`.
-    pub fn instance_profile(
-        &self,
-        call: &'static Call,
-        name: &str,
-    ) -> Result<InstanceProfile, String> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct Got {
-            instance_profile: InstanceProfile,
-        }
-        let args = ["--instance-profile-name", name];
-        let Got { instance_profile } = self.json(call, &args, Bound::Call)?;
-        Ok(instance_profile)
     }
 
     /// Runs `call` with `args`, its options, killed at `bound`, and returns what it prints on
