@@ -6,7 +6,6 @@
 import contextlib
 import json
 import math
-import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -88,20 +87,20 @@ def ready(modal, request: dict) -> dict:
     }
 
 
-def same_environment(modal) -> None:
+def same_environment(modal, request: dict) -> None:
     environment = modal.Environment.from_context().hydrate()
-    found = (environment.name, environment.object_id)
-    recorded = (os.environ["MODAL_ENVIRONMENT"], os.environ["PUMPKIN_MODAL_ENVIRONMENT_ID"])
+    found = {"name": environment.name, "id": environment.object_id}
+    recorded = request["environment"]
     if found != recorded:
         raise Refused(
-            f"the Modal profile reaches environment `{found[0]}` ({found[1]}), but the run ran in "
-            f"`{recorded[0]}` ({recorded[1]}): restore that environment, or use a profile that "
-            "reaches it"
+            f"the Modal profile reaches environment `{found['name']}` ({found['id']}), but the run "
+            f"ran in `{recorded['name']}` ({recorded['id']}): restore that environment, or use a "
+            "profile that reaches it"
         )
 
 
-def pumpkin_app(modal, *, create=False):
-    same_environment(modal)
+def pumpkin_app(modal, request: dict, *, create=False):
+    same_environment(modal, request)
     try:
         return modal.App.lookup(APP, create_if_missing=create)
     except modal.exception.NotFoundError:
@@ -112,7 +111,7 @@ def pumpkin_app(modal, *, create=False):
 
 def imported(modal, request: dict) -> list[str]:
     sandboxd = request["sandboxd"]
-    app = pumpkin_app(modal, create=True)
+    app = pumpkin_app(modal, request, create=True)
 
     def build(reference: str) -> str:
         secret = (
@@ -137,7 +136,7 @@ def imported(modal, request: dict) -> list[str]:
 
 
 def fill(modal, request: dict) -> dict:
-    app = pumpkin_app(modal, create=True)
+    app = pumpkin_app(modal, request, create=True)
     cpu = cores(request["cpu_millis"])
     sandbox = modal.Sandbox.create(
         *request["args"],
@@ -176,7 +175,7 @@ def fill(modal, request: dict) -> dict:
 
 
 def held(modal, request: dict) -> bool:
-    app = pumpkin_app(modal)
+    app = pumpkin_app(modal, request)
     if app is None:
         return False
     try:
@@ -194,7 +193,7 @@ def create(modal, request: dict) -> dict:
     run = request["run"]
     phases = []
     with timed(phases, "lookup"):
-        app = pumpkin_app(modal, create=True)
+        app = pumpkin_app(modal, request, create=True)
     image = modal.Image.from_id(request["image"])
     for at in sandboxd["at"]:
         image = image.add_local_file(sandboxd["path"], at, copy=False)
@@ -310,7 +309,7 @@ def ids(modal, app, run: str) -> list[str]:
 
 def listed(modal, request: dict) -> list[dict]:
     run = request["run"]
-    app = pumpkin_app(modal)
+    app = pumpkin_app(modal, request)
     if app is None:
         return []
     sandboxes = modal.Sandbox.list(app_id=app.app_id, tags={RUN_TAG: run})
@@ -336,7 +335,7 @@ def end(modal, sandbox) -> None:
 
 
 def delete(modal, request: dict) -> dict:
-    same_environment(modal)
+    same_environment(modal, request)
     failed = {}
     for id in request["ids"]:
         try:
@@ -351,7 +350,7 @@ def delete(modal, request: dict) -> dict:
 
 
 def console(modal, request: dict) -> str:
-    same_environment(modal)
+    same_environment(modal, request)
     sandbox = owned(modal, request["run"], request["id"])
     if sandbox is None:
         raise Refused(f"Modal holds no sandbox {request['id']}: expected one of the run's")

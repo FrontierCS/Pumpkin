@@ -89,7 +89,10 @@ impl Drop for TestDir {
     }
 }
 
-/// The calling test's package, test binary and name, which name it in a checkout.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Cargo names a test's package to it by a variable alone"
+)]
 fn test_name() -> String {
     // Each test runs on a thread of its own, named after it, as libtest runs it, under nextest too.
     let Some(test) = thread::current().name().map(str::to_owned) else {

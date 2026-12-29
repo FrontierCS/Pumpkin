@@ -12,6 +12,7 @@ doctest = false
 retention.workspace = true
 tempfile.workspace = true
 voice.workspace = true
+workspace.workspace = true
 
 [build-dependencies]
 sha2.workspace = true

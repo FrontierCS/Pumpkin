@@ -174,7 +174,10 @@ fn kill_everything(state: &State) -> io::Result<()> {
     killed.fold(Ok(()), Result::and)
 }
 
-/// Starts a command in a process group of its own, which its process leads.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a workflow names the variables of its commands"
+)]
 fn spawn(launch: &Launch, serve_ops: bool) -> Result<i32, String> {
     let Launch {
         argv,
@@ -217,6 +220,10 @@ fn spawn(launch: &Launch, serve_ops: bool) -> Result<i32, String> {
     Ok(child.id().cast_signed())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an image names the directories that its commands are in by PATH"
+)]
 fn ops_path(env: &Env) -> OsString {
     let mut dir = PathBuf::from(SANDBOXCTL_PATH);
     dir.pop();

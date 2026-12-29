@@ -153,6 +153,10 @@ fn found(command: &Command, program: &OsStr) -> Option<PathBuf> {
     let set = (command.get_envs()).find_map(|(name, value)| (name == "PATH").then_some(value));
     let path = match set {
         Some(value) => value.map(OsStr::to_owned),
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "POSIX has a program looked for in PATH"
+        )]
         None => env::var_os("PATH"),
     };
     let dirs: Vec<PathBuf> = path.iter().flat_map(env::split_paths).collect();

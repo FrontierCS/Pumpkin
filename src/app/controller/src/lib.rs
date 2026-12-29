@@ -10,12 +10,12 @@ mod said;
 mod send;
 mod viewing;
 
+use std::fmt;
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use std::{env, fmt};
 
 use aws_host::client;
 pub use commands::{cancel, reap, run, wait};
@@ -92,10 +92,8 @@ fn private(path: &Path) -> Result<File, String> {
 // A credential, so beside the configuration, outside every workspace; one for the machine, so
 // that a controller's admin lists it once, whatever workspace reaches it.
 fn kept() -> Result<PathBuf, String> {
-    let home = env::var_os("HOME").filter(|home| !home.is_empty()).ok_or(
-        "HOME is unset or empty: set it, as this machine's key to its controllers is below it",
-    )?;
-    let config = Path::new(&home).join(".config/pumpkin");
+    let home = workspace::home("run it as somebody whose home holds the key to the controllers")?;
+    let config = home.join(".config/pumpkin");
     let kept = config.join("ssh");
     if kept.join("key.pub").exists() {
         return Ok(kept);

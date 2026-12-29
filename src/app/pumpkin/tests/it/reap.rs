@@ -338,9 +338,9 @@ fn modal_cleanup_stays_in_the_recorded_environment() {
     );
     let calls = fs::read_to_string(scratch.0.join("bin/uv.calls")).unwrap();
     expect![[r#"
-        work en-work {"call":"ready"}
-        work en-work {"call":"list","run":"20261108-121200-0a00000d"}
-        work en-work {"call":"delete","ids":["sb-123"],"run":"20261108-121200-0a00000d"}
+        work {"call":"ready","environment":{"id":"en-work","name":"work"}}
+        work {"call":"list","environment":{"id":"en-work","name":"work"},"run":"20261108-121200-0a00000d"}
+        work {"call":"delete","environment":{"id":"en-work","name":"work"},"ids":["sb-123"],"run":"20261108-121200-0a00000d"}
     "#]]
     .assert_eq(&calls);
 }
@@ -359,7 +359,7 @@ esac
     scratch.write_executable("bin/aws", aws.as_bytes());
     let uv = r#"#!/bin/sh
 IFS= read -r request
-printf '%s %s %s\n' "$MODAL_ENVIRONMENT" "$PUMPKIN_MODAL_ENVIRONMENT_ID" "$request" >>"$0.calls"
+printf '%s %s\n' "$MODAL_ENVIRONMENT" "$request" >>"$0.calls"
 name=${MODAL_ENVIRONMENT:-main}
 case "$name" in
     main | work) id=en-$name ;;

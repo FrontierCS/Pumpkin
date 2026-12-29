@@ -544,6 +544,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "voice",
+ "workspace",
 ]
 
 [[package]]
@@ -567,6 +568,7 @@ dependencies = [
  "tempfile",
  "test-support",
  "tls",
+ "workspace",
 ]
 
 [[package]]
@@ -755,6 +757,7 @@ version = "0.0.0"
 dependencies = [
  "members",
  "stdx",
+ "workspace",
 ]
 
 [[package]]

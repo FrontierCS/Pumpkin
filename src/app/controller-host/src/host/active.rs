@@ -235,9 +235,12 @@ fn systemd_job_states(passwd: &UserPasswd) -> Result<BTreeMap<String, JobState>,
         &pattern,
     ];
     let mut cmd = command("systemctl", &args);
-    cmd.uid(passwd.uid)
-        .gid(passwd.gid)
-        .env("XDG_RUNTIME_DIR", &runtime_dir);
+    cmd.uid(passwd.uid).gid(passwd.gid);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`systemctl --user` finds the user's manager by it alone"
+    )]
+    cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
     let listed = run(cmd).map_err(|failure| failure.to_string())?;
     let stdout = process::printed(listed)?;
     Ok(parse_units(&stdout))

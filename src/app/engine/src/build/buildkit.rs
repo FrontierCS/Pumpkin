@@ -272,8 +272,12 @@ impl BuildKit {
             registry::HELPER_ENVIRONMENT
         };
         let mut command = process::command("buildctl", environment);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "`buildctl` has no flag for Docker's configuration"
+        )]
+        command.env("DOCKER_CONFIG", docker_cfg);
         command
-            .env("DOCKER_CONFIG", docker_cfg)
             .env_remove("DOCKER_AUTH_CONFIG")
             .arg("--addr")
             .arg(self.host.to_string())

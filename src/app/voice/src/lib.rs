@@ -25,9 +25,9 @@ pub use exit::Exit;
 pub fn terminal() -> (bool, Option<usize>) {
     let stdout = io::stdout();
     let styled = paint::styled(&stdout);
-    let columns = env::var("COLUMNS")
-        .ok()
-        .and_then(|columns| columns.parse().ok());
+    #[expect(clippy::disallowed_methods, reason = "POSIX defines COLUMNS")]
+    let columns = env::var("COLUMNS");
+    let columns = columns.ok().and_then(|columns| columns.parse().ok());
     let width = columns.filter(|&columns: &usize| columns > 0).or_else(|| {
         let size = rustix::termios::tcgetwinsize(&stdout).ok()?;
         (size.ws_col > 0).then_some(usize::from(size.ws_col))

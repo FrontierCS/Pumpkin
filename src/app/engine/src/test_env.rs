@@ -1,4 +1,8 @@
-#![expect(unsafe_code, reason = "nextest runs each test in its own process")]
+#![expect(
+    unsafe_code,
+    clippy::disallowed_methods,
+    reason = "nextest runs each test in its own process"
+)]
 
 use std::env;
 use std::ffi::OsString;

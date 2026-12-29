@@ -1,4 +1,3 @@
-use std::env;
 use std::fs::{self, File, FileTimes, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
@@ -221,18 +220,5 @@ fn collected(parent: &Path, digest: &str) -> io::Result<()> {
 }
 
 fn cache() -> Result<PathBuf, String> {
-    let dir = match env::var_os("XDG_CACHE_HOME").map(PathBuf::from) {
-        Some(dir) if dir.is_absolute() => dir,
-        _ => match env::var_os("HOME").filter(|home| !home.is_empty()) {
-            Some(home) => PathBuf::from(home).join(".cache"),
-            None => {
-                return Err(
-                    "HOME is unset or empty, and `pumpkin` extracts the files that it \
-                            embeds below it: set it, or set XDG_CACHE_HOME to an absolute path"
-                        .to_owned(),
-                );
-            }
-        },
-    };
-    Ok(dir.join("pumpkin/install"))
+    Ok(workspace::cache_dir()?.join("pumpkin/install"))
 }
