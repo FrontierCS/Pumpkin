@@ -13,6 +13,7 @@ anstyle.workspace = true
 rustix = { workspace = true, features = ["termios"] }
 schema.workspace = true
 stdx.workspace = true
+workspace.workspace = true
 
 [lints]
 workspace = true

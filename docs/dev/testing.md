@@ -47,8 +47,8 @@ The maintainer who makes a release chooses which release candidates get a live r
 
 Most trials of an untagged build need no upload. `pumpkin run --controller` installs itself on the controller for its own jobs. The image of `deploy/containerd` takes a local install as the build context `pumpkin`, as `cargo xtask live controller` gives it. Only a controller on AWS, or a member's launcher, downloads its build:
 
-1. `cargo xtask release <name>` makes an archive and its `pumpkinversion`, under any name.
+1. `cargo xtask release <name>` makes an archive, its `pumpkinversion` and its launcher, under any name.
 2. Put the archive at an HTTPS address that a plain `curl` can fetch.
-3. In the `pumpkinversion` line, put that address in place of GitHub's, and set the line as the team's `pumpkin_release`. As the `.pumpkinversion` beside a launcher, it gives a member the same build.
+3. In the `pumpkinversion` line, put that address in place of GitHub's, and set the line as the team's `pumpkin_release`. As the `.pumpkinversion` beside the launcher that step 1 made, it gives a member the same build.
 
 The address has to last as long as a new controller or a new member may need it.

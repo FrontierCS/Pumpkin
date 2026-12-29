@@ -53,7 +53,7 @@ sh -eu -c '
 '
 ```
 
-Keep `pumpkin` and `.pumpkinversion` together. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Launchers with the same pin share one install in the user's cache directory. `pumpkin help` names the directory of the release's docs.
+Keep `pumpkin` and `.pumpkinversion` together, and replace both at once. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Launchers with the same pin share one install in the user's cache directory. `pumpkin help` names the directory of the release's docs.
 
 The launcher creates `.pumpkin/` beside itself. It holds build and provider state, and [the records](record.md) of its runs. The release cache, container images, and any `--runs` directory live elsewhere. The SSH client keys for controllers, and the controllers' pinned host keys, live under `~/.config/pumpkin/`.
 

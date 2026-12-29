@@ -62,16 +62,12 @@ pub fn quoted(word: &str) -> String {
     quote(word)
 }
 
-// Only the launcher sets up the workspace for a binary shared by several installations.
 static PROGRAM: LazyLock<String> = LazyLock::new(|| {
     let printable = |path: PathBuf| {
         let path = path.into_string().ok()?;
         (!path.chars().any(|c| c.is_control() && c != '\t')).then_some(path)
     };
-    let executable = |path: &PathBuf| path.is_absolute() && path.is_file();
-    env::var_os("PUMPKIN_LAUNCHER")
-        .map(PathBuf::from)
-        .filter(executable)
+    workspace::launcher()
         .and_then(printable)
         .or_else(|| env::current_exe().ok().and_then(printable))
         // The user may have reached a non-UTF-8 directory through a printable symlink.
@@ -79,7 +75,7 @@ static PROGRAM: LazyLock<String> = LazyLock::new(|| {
             env::args_os()
                 .next()
                 .map(PathBuf::from)
-                .filter(executable)
+                .filter(|path| path.is_absolute() && path.is_file())
                 .and_then(printable)
         })
         .unwrap_or_else(|| "./pumpkin".to_owned())

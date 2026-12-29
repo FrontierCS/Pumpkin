@@ -1,8 +1,12 @@
 pub mod guides;
 
+use std::ffi::OsString;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::{env, fs};
 
+use process::Environment;
 use stdx::Context as _;
 use tempfile::TempDir;
 
@@ -11,6 +15,38 @@ pub const DIR: &str = ".pumpkin";
 const RUNS: &str = "runs";
 
 pub struct Workspace(PathBuf);
+
+/// All launchers with the same pin share one executable, which can't tell by its own path whom it
+/// serves.
+const LAUNCHER: &str = "--launcher";
+
+fn invocation() -> (Option<PathBuf>, impl Iterator<Item = OsString>) {
+    let mut args = env::args_os().skip(1).peekable();
+    let named = args.next_if(|arg| arg == LAUNCHER);
+    let launcher = named.and_then(|_| args.next()).map(PathBuf::from);
+    (launcher, args)
+}
+
+pub fn launcher() -> Option<PathBuf> {
+    invocation().0
+}
+
+pub fn args() -> impl Iterator<Item = OsString> {
+    invocation().1
+}
+
+pub fn again() -> Command {
+    // `pumpkin` itself, even if its file is replaced meanwhile.
+    let mut command = process::command("/proc/self/exe", Environment::Inherited);
+    // `ps` would otherwise show `/proc/self/exe`.
+    if let Some(argv0) = env::args_os().next() {
+        command.arg0(argv0);
+    }
+    if let Some(launcher) = invocation().0 {
+        command.arg(LAUNCHER).arg(launcher);
+    }
+    command
+}
 
 pub fn runs_below(home: &Path) -> PathBuf {
     home.join(DIR).join(RUNS)
@@ -100,14 +136,8 @@ pub fn home(instead: &str) -> Result<PathBuf, String> {
 
 impl Workspace {
     pub fn find() -> Result<Self, String> {
-        if let Some(dir) = env::var_os("PUMPKIN_WORKSPACE") {
-            let dir = PathBuf::from(dir);
-            if dir.is_absolute() && dir.file_name() == Some(DIR.as_ref()) {
-                return Ok(Self(dir));
-            }
-            return Err(format!(
-                "PUMPKIN_WORKSPACE must be an absolute path to a `{DIR}` directory"
-            ));
+        if let Some(launcher) = invocation().0 {
+            return Ok(Self(launcher.with_file_name(DIR)));
         }
         let exe = exe(&format!(
             "expected it in a workspace's `{DIR}` directory, which holds all it writes"
@@ -118,8 +148,9 @@ impl Workspace {
         let Some(dir) = found else {
             return Err(format!(
                 "this `pumpkin`, {}, is in no directory named `{DIR}`, which would hold all it \
-                 writes: run the one that `./pumpkin` launches, or that `cargo \
-                 xtask build` puts in a checkout's `{DIR}/bin`",
+                 writes: start it by its own release's launcher, `./pumpkin`, which is replaced \
+                 along with `.pumpkinversion`, or run the one that `cargo xtask build` puts in a \
+                 checkout's `{DIR}/bin`",
                 exe.display()
             ));
         };

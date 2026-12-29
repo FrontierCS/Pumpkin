@@ -26,10 +26,7 @@ impl Team {
         }
         let launcher = concat!(env!("CARGO_MANIFEST_DIR"), "/src/release/pumpkin");
         fs::copy(launcher, dir.join("repo/pumpkin")).unwrap();
-        team.script(
-            "release/bin/pumpkin",
-            r#"printf '%s\n' "$PUMPKIN_WORKSPACE" "$PUMPKIN_LAUNCHER" "$@""#,
-        );
+        team.script("release/bin/pumpkin", r#"printf '%s\n' "$@""#);
         team.script(
             "bin/curl",
             r#"echo "$@" >> "$DIR/downloads"
@@ -104,7 +101,7 @@ fn installs_the_pinned_release_once() {
         let output = team.launcher(PATH).output().unwrap();
         assert_eq!(
             printed(&output),
-            format!("{repo}/.pumpkin\n{repo}/pumpkin\ncheck\na task.star\n")
+            format!("--launcher\n{repo}/pumpkin\ncheck\na task.star\n")
         );
     }
     let downloads = team.downloads();

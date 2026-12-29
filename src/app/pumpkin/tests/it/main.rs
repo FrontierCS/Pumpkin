@@ -47,13 +47,7 @@ const PUMPKIN: &str = env!("CARGO_BIN_EXE_pumpkin");
 
 const AWS_GUARD: &str = "no-aws";
 
-const UNSET: [&str; 5] = [
-    "CLICOLOR_FORCE",
-    "COLUMNS",
-    "NO_COLOR",
-    "PUMPKIN_LAUNCHER",
-    "PUMPKIN_WORKSPACE",
-];
+const UNSET: [&str; 3] = ["CLICOLOR_FORCE", "COLUMNS", "NO_COLOR"];
 
 const SCORE: &str =
     r#"printf '{"raw_score": %s}' $(wc -c < /pumpkin/in/payload/raw) > /pumpkin/out/result.json"#;

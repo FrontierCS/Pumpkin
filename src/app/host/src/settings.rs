@@ -102,8 +102,8 @@ fn remove_unknown(tables: &mut toml::Table, named: &str, envelope: Envelope) -> 
     // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/src/workspace/parser/mod.rs#L3003-L3015
     say(format_args!(
         "{named} are of envelope {version}, a later minor than this release knows, {newest}, and \
-         hold {keys}, which it ignores: to take them, raise `.pumpkinversion` to a release that \
-         knows {version}"
+         hold {keys}, which it ignores: for them to count, take the launcher and `.pumpkinversion` \
+         of a release that knows {version}"
     ));
     Ok(())
 }

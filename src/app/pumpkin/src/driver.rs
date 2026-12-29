@@ -16,15 +16,12 @@
 //! the second, the driver withdraws the kernel's signal and leaves `run`'s session, so no signal
 //! aimed at `run` reaches a run that `run` says has started.
 
-use std::env;
 use std::ffi::{CStr, OsString};
 use std::fs::OpenOptions;
 use std::io::{self, PipeReader, Read as _};
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
 
-use process::Environment;
 use provider::RunTag;
 use runtime::Record;
 use rustix::event::{PollFd, PollFlags, Timespec};
@@ -57,22 +54,9 @@ pub enum Handoff {
 }
 
 impl Driver {
-    /// Starts the driver of the run `id`, which takes this process's ID and `id`, then parses
-    /// `args` as `pumpkin run`'s.
     pub fn spawn(id: &RunTag, args: &[OsString]) -> Result<Self, String> {
         let (pipe, output) = io::pipe().context("making the driver's pipe failed")?;
-        // `pumpkin` itself, even if its file is replaced meanwhile.
-        let mut command = process::command("/proc/self/exe", Environment::Inherited);
-        // An emulator that binfmt_misc starts without its `P` flag gets the executable's path as
-        // `argv[0]`. Lima registers Rosetta so. The kernel passes the other arguments on as they
-        // are, so the command is the first argument, as OpenJDK gives `jspawnhelper` its mode:
-        // https://github.com/openjdk/jdk/commit/47d00a4cbeff5d757dda9c660dfd2385c02a57d7
-        // `argv[0]` is this process's own, as runc gives its `init`, so `ps -f` shows the driver as
-        // `pumpkin driver …` rather than as `/proc/self/exe driver …`:
-        // https://github.com/opencontainers/runc/blob/48dfb3a2c0bc9967074e04609493a500120ba018/libcontainer/container_linux.go#L530-L537
-        if let Some(argv0) = env::args_os().next() {
-            command.arg0(argv0);
-        }
+        let mut command = workspace::again();
         command
             .arg("driver")
             .arg(std::process::id().to_string())

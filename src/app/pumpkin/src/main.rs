@@ -34,8 +34,8 @@ fn main() -> Exit {
     let shared_write = Mode::from_raw_mode(0o022);
     let started = umask(shared_write);
     umask(started | shared_write);
-    let mut args = env::args_os();
-    let argv0 = args.next();
+    let argv0 = env::args_os().next();
+    let args = workspace::args();
     // One executable runs as the command that its name gives, as BusyBox runs the applet that
     // `argv[0]`'s last component names:
     // https://git.busybox.net/busybox/tree/libbb/appletlib.c?id=bd754746394a382e04d116df02547f61b2026da9#n1108
