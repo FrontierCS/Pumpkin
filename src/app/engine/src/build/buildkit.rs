@@ -34,6 +34,23 @@ const CONTEXT_LOCAL: &str = "context";
 // the image name even when the resolver normalizes unqualified references.
 const LOCAL_REGISTRY: &str = "pumpkin.invalid";
 
+// `buildctl` itself fetches the token that a pull of a public image needs, unless one of these
+// leaves it to the daemon:
+// https://github.com/moby/buildkit/blob/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/auth/authprovider/authprovider.go#L159-L203
+// https://github.com/moby/buildkit/blob/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/auth/authprovider/authprovider.go#L322-L325
+const BUILDCTL: Environment = Environment::Only(&[
+    "BUILDKIT_NO_CLIENT_TOKEN",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "PATH",
+    "SSL_CERT_DIR",
+    "SSL_CERT_FILE",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+]);
+
 const WORKER_EXECUTOR_LABEL: &str = "org.mobyproject.buildkit.worker.executor";
 const WORKER_CONTAINERD_NAMESPACE_LABEL: &str =
     "org.mobyproject.buildkit.worker.containerd.namespace";
@@ -248,11 +265,15 @@ impl BuildKit {
         }]});
         fs::write(&policy, rules.to_string()).context(policy.display())?;
 
-        let mut command = process::command("buildctl", registry::HELPER_ENVIRONMENT);
+        let environment = if launch.helpers.is_empty() {
+            BUILDCTL
+        } else {
+            registry::HELPER_ENVIRONMENT
+        };
+        let mut command = process::command("buildctl", environment);
         command
             .env("DOCKER_CONFIG", docker_cfg)
             .env_remove("DOCKER_AUTH_CONFIG")
-            .env_remove("BUILDKIT_HOST")
             .arg("--addr")
             .arg(self.host.to_string())
             .args(["build", "--progress=plain", "--frontend=dockerfile.v0"])
@@ -583,20 +604,13 @@ fn write_docker_config(
 ) -> Result<(), String> {
     fs::create_dir_all(dir).context(dir.display())?;
     fs::set_permissions(dir, Permissions::from_mode(0o700)).context(dir.display())?;
-    let json = if helpers.is_empty() {
-        serde_json::json!({})
-    } else {
-        let map: serde_json::Map<String, serde_json::Value> = helpers
-            .iter()
-            .map(|(addr, helper)| {
-                (
-                    crate::registry::docker_credential_key(addr).to_owned(),
-                    serde_json::Value::String(helper.as_str().to_owned()),
-                )
-            })
-            .collect();
-        serde_json::json!({ "credHelpers": map })
-    };
+    let helpers: BTreeMap<&str, &str> = helpers
+        .iter()
+        .map(|(addr, helper)| (registry::docker_credential_key(addr), helper.as_str()))
+        .collect();
+    // The empty login keeps `buildctl` from the person's own store, which it asks if this names none:
+    // https://github.com/moby/buildkit/blob/412cc86ad3c4252b82e929f9b1b1ad167376ded8/vendor/github.com/docker/cli/cli/config/config.go#L173-L175
+    let json = serde_json::json!({ "auths": { LOCAL_REGISTRY: {} }, "credHelpers": helpers });
     let path = dir.join("config.json");
     fs::write(&path, format!("{json}\n")).context(path.display())?;
     Ok(())
