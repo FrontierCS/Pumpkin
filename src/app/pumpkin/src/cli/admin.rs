@@ -10,8 +10,6 @@ mod flags;
 
 use std::ffi::OsString;
 
-use aws::ParameterArn;
-use aws_host::Principal;
 use controller_host::{Kind, Target};
 
 use self::flags::PROGRAM as ADMIN;
@@ -32,15 +30,6 @@ fn command_of(command: flags::PumpkinAdminCmd) -> Result<Command, String> {
         Cmd::Install(install) => {
             let kind = one_of("<target>", Kind::ALL, Kind::name, install.target)?;
             Command::Install(invalid("--settings", Target::new(kind, install.settings))?)
-        }
-        Cmd::Check(check) => Command::CheckDeployment(invalid(
-            "--settings",
-            ParameterArn::try_from(check.settings),
-        )?),
-        Cmd::Policy(policy) => {
-            let all = Principal::ALL;
-            let principal = one_of("<principal>", all, Principal::name, policy.principal)?;
-            Command::Print(aws_host::policy(principal))
         }
         Cmd::Idle(_) => Command::Idle,
         Cmd::Members(_) => Command::Members,

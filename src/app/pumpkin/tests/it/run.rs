@@ -98,8 +98,6 @@ fn usage() {
         admin(&["install", "ec2", "--settings", "/pumpkin-alice/settings"]),
         admin(&["install", "containerd", "--settings", "settings.toml"]),
         admin(&["install", "--settings", "arn"]),
-        admin(&["policy", "bogus"]),
-        admin(&["check", "--help"]),
         admin(&["run", "a.star"]),
         admin(&[]),
     ];
@@ -278,26 +276,9 @@ fn usage() {
             exit status: Some(2)
             pumpkin: <target>: name one of `ec2`, `containerd`
             pumpkin: to read how to use it: pumpkin-admin help install
-            $ pumpkin-admin policy bogus
-            exit status: Some(2)
-            pumpkin: <principal>: `bogus` isn't one of `controller`, `timer`, `sandbox`, `modal-pull`, `client`, `check`: name one
-            pumpkin: to read how to use it: pumpkin-admin help policy
-            $ pumpkin-admin check --help
-            exit status: Some(0)
-            printed:
-              Check a deployment with read-only AWS calls
-
-              Usage: pumpkin-admin check --settings <arn>
-
-              Options:
-                --settings <arn>     SSM parameter ARN for the controller's settings.
-                -h, --help           Print help
-
-              Docs:
-                docs/controller.md (#checking-a-deployment)
             $ pumpkin-admin run a.star
             exit status: Some(2)
-            pumpkin: `run` is no command: name one of `install`, `check`, `policy`, `idle`, `members`, `release`, `active`, `check-members`, `help`
+            pumpkin: `run` is no command: name one of `install`, `idle`, `members`, `release`, `active`, `check-members`, `help`
             pumpkin: to read how to use it: pumpkin-admin help
             $ pumpkin-admin
             exit status: Some(2)
@@ -307,8 +288,6 @@ fn usage() {
 
             Commands:
               install        Install the controller host's software as root
-              check          Check a deployment with read-only AWS calls
-              policy         Print an IAM policy
               idle           Stop an idle controller
               members        Refresh the members' SSH keys
               release        Sync the pinned controller release as root

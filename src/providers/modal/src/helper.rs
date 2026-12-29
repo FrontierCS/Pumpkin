@@ -50,12 +50,6 @@ impl Profile {
     }
 }
 
-impl From<&str> for Profile {
-    fn from(name: &str) -> Self {
-        Self(name.to_owned())
-    }
-}
-
 impl fmt::Display for Profile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

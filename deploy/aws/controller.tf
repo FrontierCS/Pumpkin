@@ -11,21 +11,19 @@ resource "aws_iam_role_policy" "controller" {
   name = "run"
   role = aws_iam_role.controller.id
   policy = templatefile("${path.module}/policies/controller.json.tftpl", {
-    partition               = data.aws_partition.current.partition
-    region                  = local.region
-    account                 = local.account
-    launch_template_arns    = [for template in aws_launch_template.class : template.arn]
-    instance_types          = sort(distinct([for template in aws_launch_template.class : template.instance_type]))
-    members_parameter_arn   = aws_ssm_parameter.members.arn
-    settings_parameter_arn  = aws_ssm_parameter.settings.arn
-    modal_repository_arn    = aws_ecr_repository.images["roles"].arn
-    roles_repository_arn    = aws_ecr_repository.images["roles"].arn
-    sandboxd_repository_arn = aws_ecr_repository.images["sandboxd"].arn
-    cache_repository_arn    = aws_ecr_repository.images["cache"].arn
-    sandbox_profile_arn     = aws_iam_instance_profile.sandbox.arn
-    sandbox_role_arn        = aws_iam_role.sandbox.arn
-    timer_group             = aws_scheduler_schedule_group.timer.name
-    timer_role_arn          = aws_iam_role.timer.arn
+    settings_parameter_arn = aws_ssm_parameter.settings.arn
+    members_parameter_arn  = aws_ssm_parameter.members.arn
+    repository_arns        = [for repository in aws_ecr_repository.images : repository.arn]
+
+    partition            = data.aws_partition.current.partition
+    region               = local.region
+    account              = local.account
+    launch_template_arns = [for template in aws_launch_template.class : template.arn]
+    instance_types       = sort(distinct([for template in aws_launch_template.class : template.instance_type]))
+    sandbox_profile_arn  = aws_iam_instance_profile.sandbox.arn
+    sandbox_role_arn     = aws_iam_role.sandbox.arn
+    timer_group          = aws_scheduler_schedule_group.timer.name
+    timer_role_arn       = aws_iam_role.timer.arn
   })
 }
 

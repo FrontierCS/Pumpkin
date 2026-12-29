@@ -1,6 +1,5 @@
 pub mod client;
 mod controller_instances;
-pub mod deployment;
 mod gateway_ports;
 mod iam;
 mod idle;
@@ -11,7 +10,7 @@ use std::net::Ipv4Addr;
 
 use gateway_ports::GATEWAY_PORTS;
 use host::settings::{Envelopes, Version};
-pub use iam::{HOST, JOB, Principal, policy};
+pub use iam::{HOST, JOB};
 pub use idle::{IDLE, idle};
 pub use release::{install_links, release};
 use stdx::Context as _;

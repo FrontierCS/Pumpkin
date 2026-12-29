@@ -1,23 +1,17 @@
 {
+  "Version": "2012-10-17",
   "Statement": [
     {
-      "Action": [
-        "ec2:StartInstances"
-      ],
+      "Sid": "FindController",
       "Effect": "Allow",
-      "Resource": [
-        "${controller_instance_arn}"
-      ]
+      "Action": "ec2:DescribeInstances",
+      "Resource": "*"
     },
     {
-      "Action": [
-        "ec2:DescribeInstances"
-      ],
+      "Sid": "StartController",
       "Effect": "Allow",
-      "Resource": [
-        "*"
-      ]
+      "Action": "ec2:StartInstances",
+      "Resource": "${controller_instance_arn}"
     }
-  ],
-  "Version": "2012-10-17"
+  ]
 }

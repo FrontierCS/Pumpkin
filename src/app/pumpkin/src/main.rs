@@ -58,7 +58,6 @@ fn main() -> Exit {
         Ok(cli::Command::Job(flags)) => job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
         Ok(cli::Command::Install(target)) => controller_host::install(&target),
-        Ok(cli::Command::CheckDeployment(settings)) => aws_host::deployment::check(&settings),
         Ok(cli::Command::Members) => controller_host::members(),
         Ok(cli::Command::Release) => controller_host::release(),
         Ok(cli::Command::Active { wait }) => controller_host::active(wait),
