@@ -117,22 +117,25 @@ impl Linked {
 }
 
 impl Reached {
-    /// A command that failed there says that the machine is on, so there is nothing to wait for.
     fn unheard(&self, why: String, status: Option<i32>) -> Unlinked {
-        if status.is_none_or(|status| [0, SSH_FAILED].contains(&status)) {
-            return Unlinked::Cut(why);
+        match status {
+            Some(SSH_FAILED) if !self.configured() => Unlinked::Failed(why),
+            None | Some(0 | SSH_FAILED) => Unlinked::Cut(why),
+            // The command there failed, so the machine is on, and there is nothing to wait for.
+            Some(_) => Unlinked::Failed(format!(
+                "{why}, though `ssh` logged in there: see that `{}` names the controller's user, as \
+                 its admin gives it",
+                self.address
+            )),
         }
-        Unlinked::Failed(format!(
-            "{why}, though `ssh` logged in there: see that `{}` names the controller's user, as its \
-             admin gives it",
-            self.address
-        ))
     }
 
-    /// Whether `ssh` can read its configuration. It connects to nothing.
+    /// Whether `ssh` can read its configuration. It connects to nothing, and looks up no name, as
+    /// that would fail without a network too.
     fn configured(&self) -> bool {
-        let how = Run::new(Bound::Within(CONNECT_TIMEOUT));
-        let asked = process::run(&mut self.ssh(&["-G"], "true"), how);
+        let offline = ["-o", "CanonicalizeHostname=no", "-o", "ProxyCommand=true"];
+        let mut asked = self.ssh(&[&offline[..], &["-G"]].concat(), "true");
+        let asked = process::run(&mut asked, Run::new(Bound::Within(CONNECT_TIMEOUT)));
         !matches!(asked, Err(Failure::Exited { .. }))
     }
 
@@ -144,8 +147,7 @@ impl Reached {
             ANSWERING
         };
         let mut failed = false;
-        let configured = || self.configured();
-        let opened = self.opened(build, within, configured, |failure| match failure {
+        let opened = self.opened(build, within, |failure| match failure {
             Failure::Exited { output, .. } if output.status.code() == Some(127) => true,
             Failure::Exited { .. } => mem::replace(&mut failed, true),
             Failure::Unstarted { .. } | Failure::Unwatched { .. } | Failure::Unended { .. } => true,
@@ -162,7 +164,7 @@ impl Reached {
 
     /// A `start` that fails doesn't end it, as what cut the link may hold up `start` too.
     fn reopening(&self, build: &Build) -> Result<Linked, String> {
-        let opened = self.opened(build, COMING, || true, |_| false);
+        let opened = self.opened(build, COMING, |_| false);
         opened.map_err(|unopened| match unopened {
             Unlinked::Cut(said) => run_again(&said),
             Unlinked::Failed(error) => error,
@@ -173,12 +175,10 @@ impl Reached {
         &self,
         build: &Build,
         within: Duration,
-        configured: impl FnOnce() -> bool,
         mut ends: impl FnMut(&Failure) -> bool,
     ) -> Result<Linked, Unlinked> {
         let mut said = match Linked::open(self, build) {
-            Err(Unlinked::Cut(said)) if configured() => said,
-            Err(Unlinked::Cut(said)) => return Err(Unlinked::Failed(said)),
+            Err(Unlinked::Cut(said)) => said,
             opened => return opened,
         };
         let (since, by) = (Instant::now(), Deadline::after(within));
