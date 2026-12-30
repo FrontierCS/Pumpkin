@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use decision::Event;
 use gateway::{IncomingOp, Process, Put, RefusedOp, Session, Trees};
-use provider::UnixTime;
 use schema::ir::{AbsolutePath, Dir, File};
 use schema::sandbox::op::OpReply;
 use schema::sandbox::{ExitStatus, Launch, command_stdin, file_mode, pumpkin_dir};
@@ -39,7 +38,7 @@ impl<C: Clock> Agent<C> {
         sandboxes: &Sandboxes<'_, H>,
         agent: &workflow::Agent,
         by: Duration,
-        hard_end: UnixTime,
+        hard_end: Duration,
         inbox: Sender<Input<C>>,
         clock: &C,
     ) -> Result<(Self, Result<Launch, String>), Unstarted> {
@@ -239,7 +238,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         let workflow = self.workflow();
         let sandboxes = self.sandboxes;
         // An agent's sandbox is torn down, and what it holds collected, by the teardown's end.
-        let hard_end = self.unix_at(self.teardown_due);
+        let hard_end = self.teardown_due;
         let mut ready = self.clock.inbox();
         let mut gates = BTreeMap::new();
         self.start_residents(scope, &ready.sender())?;

@@ -116,7 +116,6 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             let which = Which::Shared(target);
             let by = self.placed.startup(target.role());
             let collect_end = self.teardown_due;
-            let hard_end = self.unix_at(collect_end);
             let (resident, rx) = Resident::open();
             self.residents.insert(target, resident);
             let inbox = self.inbox.sender();
@@ -134,7 +133,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                     let arrivals = move |_, arrival| Input::Shared(target, observed.now(), arrival);
                     let by = (&clock, by);
                     let started =
-                        sandboxes.start(which, None, by, hard_end, inbox.clone(), arrivals);
+                        sandboxes.start(which, None, by, collect_end, inbox.clone(), arrivals);
                     let mut sandbox = match started {
                         Ok(sandbox) => {
                             let at = clock.now();

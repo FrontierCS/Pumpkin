@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use carrier::{Dialer, Listener, Sockets};
 use decision::{JobId, LeaseId};
@@ -405,24 +405,22 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         }
     }
 
-    /// Creates and registers a sandbox by `by`, its startup bound as a time on `clock`. On failure
-    /// the caller owns disposal, so it can release prepared peers before a console read or
-    /// deletion. `wrap` makes what `arrivals` takes of an arrival on the session of the container
-    /// that it is given. That is `main`, but in a runner's sandbox.
+    /// `by`, its startup bound, and `hard_end` are times on `clock`. On failure the caller owns
+    /// disposal, so it can release prepared peers before a console read or deletion. `wrap` makes
+    /// what `arrivals` takes of an arrival on the session of the container that it is given. That
+    /// is `main`, but in a runner's sandbox.
     pub fn start<T: Send + 'static>(
         &self,
         which: Which,
         ops: Option<OpPayloadLimit>,
         (clock, by): (&H::Clock, Duration),
-        hard_end: UnixTime,
+        hard_end: Duration,
         arrivals: Sender<T>,
         wrap: impl Fn(ContainerId, Arrival) -> T + Clone + Send + 'static,
     ) -> Result<Started<H::Clock>, Unstarted> {
         let name = which.name();
-        let now = UnixTime::of(SystemTime::now())?;
-        // The start's deadline by the machine's clock, which the provider reads, at most the hard
-        // end, as the run is abandoned then.
-        let by_unix = time::left(clock, by).map_or(now, |left| now.saturating_add(left));
+        let unix = |at| UnixTime::of(time::realtime_at(clock, at));
+        let hard_end = unix(hard_end)?;
         let role = which.role();
         let workflow = self.placed.workflow();
         let model = workflow.model(role).is_some();
@@ -440,7 +438,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             ops: ops.is_some(),
             model,
             hard_end,
-            by: by_unix.min(hard_end),
+            by: unix(by)?.min(hard_end),
         };
         let companions = match which {
             Which::Lease(_, runner, _) => self.companions.get(&runner),

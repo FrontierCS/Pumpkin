@@ -81,6 +81,8 @@ A run's [hard end](glossary.md#hard-end) sets the deadline for stopping its remo
 - the longest `finalize_grace_seconds` among its agents;
 - the final call's `timeout_seconds` and its class's `startup_seconds`.
 
+If the driver's machine sleeps, the hard end comes that much later. A sandbox created before the sleep keeps its earlier end, so it can end while the run still needs it.
+
 ## The controller
 
 A controller runs `pumpkin controller` and admits only the SSH keys on its members list. Each job records the [member](glossary.md#member) who submitted it.

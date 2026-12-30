@@ -239,7 +239,6 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         Ok(Child {
             which,
             deadlines,
-            hard_end: self.unix_at(deadlines.collect),
             files,
             sandboxes: self.sandboxes,
             clock: self.clock.clone(),
