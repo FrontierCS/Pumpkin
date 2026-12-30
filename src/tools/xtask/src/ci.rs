@@ -84,7 +84,8 @@ pub fn test(which: &Tests, args: &Test) -> Result<()> {
         Tests::Ci => (Embed::Debug, TEST, &["--retries", "0"], None),
         Tests::Live => (Embed::Release, LIVE, live, Some("--ignored")),
     };
-    if embeds(package)? {
+    // A live test takes the release `sandboxd` from there, even if its package embeds nothing.
+    if matches!(which, Tests::Live) || embeds(package)? {
         // By itself: with an earlier build, tests could pass, or write wrong snapshots.
         checks::run(vec![vec![embed(how)?]])?;
     }
