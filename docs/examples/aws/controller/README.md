@@ -1,6 +1,6 @@
 # AWS deployment
 
-This Terraform module deploys one team's Pumpkin [controller](../../docs/glossary.md#controller) and EC2 sandboxes. An administrator with AWS administrator credentials follows this page to set up, change, and tear down the deployment. Every resource's name includes `pumpkin-<name>`, where `<name>` is the team's name, so teams can share an account.
+This Terraform module deploys one team's Pumpkin [controller](../../../glossary.md#controller) and EC2 sandboxes. An administrator with AWS administrator credentials follows this page to set up, change, and tear down the deployment. Every resource's name includes `pumpkin-<name>`, where `<name>` is the team's name, so teams can share an account.
 
 ## Trust
 
@@ -8,10 +8,10 @@ Admit only members who trust one another. Every member's jobs run as the control
 
 ## Cost
 
-- The controller, an `m7i.4xlarge` by default, is billed while it runs. It [stops itself](../../docs/controller.md#the-controllers-own-commands) when idle, and starts again for a member's next command.
+- The controller, an `m7i.4xlarge` by default, is billed while it runs. It [stops itself](../../../controller.md#the-controllers-own-commands) when idle, and starts again for a member's next command.
 - Its volumes and its Elastic IP address are billed whether or not it runs.
 - A class without `usd_per_hour` is left out of the costs in `ls` and run summaries. To count a class's sandboxes, give it its price.
-- Not included: sandbox instances (shutdown scheduled for the run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last)), ECR storage, AMI snapshots, and Modal.
+- Not included: sandbox instances (shutdown scheduled for the run's [hard end](../../../providers.md#how-long-a-sandbox-can-last)), ECR storage, AMI snapshots, and Modal.
 
 ## Set up
 
@@ -50,7 +50,7 @@ aws iam create-open-id-connect-provider --url https://oidc.modal.com --client-id
 
 The administrator needs Terraform 1.15.9 or later. Keep the team's root in its own directory or repository, including its AWS provider configuration, tags, backend, and Terraform lock file.
 
-1. Copy the [minimal team root](examples/team/main.tf). Use the release URL shown beside `source` and substitute your tag. Set the provider region, team name, VPC, public subnet, and `modal_workspaces` (workspace IDs or `[]`). Replace the example `classes` with the classes of EC2 sandbox your tasks need, under names of your choosing. See [module inputs](variables.tf).
+1. Copy the [minimal team root](../team/main.tf). Use the release URL shown beside `source` and substitute your tag. Set the provider region, team name, VPC, public subnet, and `modal_workspaces` (workspace IDs or `[]`). Replace the example `classes` with the classes of EC2 sandbox your tasks need, under names of your choosing. See [module inputs](variables.tf).
 2. In `terraform.tfvars`, set `pumpkin_release` to the complete line of that release's `pumpkinversion` asset, as a string: `pumpkin_release = "<url> <sha256>"`. This pins the controller installation.
 3. Replace the example `members` with each member's public keys, including yours. `members = {}` admits nobody.
 4. Clients in the VPC reach port 22 at the controller's private address. Set `ssh_from` to external clients' address blocks, or `[]` for VPC-only access. External clients take the public address, which a comment in `client_config` gives.
@@ -69,7 +69,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 ### What the outputs feed
 
-- `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's configuration. Its `start` needs AWS CLI v2 on the member's machine. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.modal]`, as [Configuration](../../docs/configuration.md) explains.
+- `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's configuration. Its `start` needs AWS CLI v2 on the member's machine. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.modal]`, as [Configuration](../../../configuration.md) explains.
 - `terraform output -raw client_policy_arn` names the IAM policy a member's machine needs. Attach it through the team's root, or set `role` to the machine's IAM role name and run `aws iam attach-role-policy --role-name "$role" --policy-arn "$(terraform output -raw client_policy_arn)"`. For an IAM user, use `attach-user-policy` with `--user-name`. See [the client policy](policies/client.json.tftpl).
 - `terraform output -raw modal_secret_command` prints the `modal secret create` command each Modal workspace runs once so Modal can pull role images from ECR.
 
@@ -103,7 +103,7 @@ If a former member may be hostile, replace the controller and its data volumes, 
 ## Checking a deployment
 
 - **After each apply,** wait a minute and run `./pumpkin ls` as a member. If the controller is off, `./pumpkin view` starts it. `ls` names each unit that fails on the controller. While `pumpkin-members.service` fails, whoever you took off the list still gets in. While `pumpkin-release.service` fails, the controller stays on its old release. On the controller, `sudo journalctl --unit=<unit>` gives the reason.
-- **For the controller's rights,** run the [hello example](../../docs/examples/hello/task.star) on an EC2 class.
+- **For the controller's rights,** run the [hello example](../../hello/task.star) on an EC2 class.
 - **For changes by hand,** run `terraform plan`. It shows no policy that somebody attached beside [the module's](policies).
 
 No message says when the timer may not end an instance, which then runs on if neither the driver nor the instance itself ends it.
@@ -135,7 +135,7 @@ A cutover drains the controller first, so that no active job meets the change. [
 3. **Copy records.** Before the records volume is replaced, each member copies the records they keep. In a task repository, they set `run_id` to each run's ID and run `./pumpkin wait "$run_id"`. Check each copy in `.pumpkin/runs/<name>/<id>/`.
 4. **Plan the change.** For a release, update the module's `ref` and `pumpkin_release` together, then run `terraform init -upgrade`. Run `terraform plan -out=pumpkin.tfplan`. Terraform ignores changes to the instance's first-boot script, so add `-replace=module.pumpkin.aws_instance.controller` for a major envelope change, a host software change, a new `controller_build_parallelism` or `controller_buildkit_*` value, or a replaced volume. Check the plan.
 5. **Apply.** While drained, run `terraform apply pumpkin.tfplan`. A new records volume brings a new SSH host key. Members confirm it with the administrator before running the `ssh-keygen -R` command that `ssh` prints.
-6. **Update members.** For a release, members [update the launcher and pin](../../docs/running.md#installing) in each task repository. If `client_config` changed, they replace their `[controllers.<name>]` table.
+6. **Update members.** For a release, members [update the launcher and pin](../../../running.md#installing) in each task repository. If `client_config` changed, they replace their `[controllers.<name>]` table.
 7. **End the drain.** Once a member's `./pumpkin ls` reaches the controller, set `drain = null` (or remove `drain`) and apply.
 
 ### From a deployment before December 29, 2026
@@ -150,7 +150,7 @@ Follow the [cutover](#cutover), and plan with `-replace=module.pumpkin.aws_insta
       --quota-code L-0263D0A3 --query Quota.Value
   ```
 
-- Once no job is active, have each member who runs roles on Modal run `./pumpkin reap`. After the apply, their older build can't delete there what a lost run left, which is billed until the run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last).
+- Once no job is active, have each member who runs roles on Modal run `./pumpkin reap`. After the apply, their older build can't delete there what a lost run left, which is billed until the run's [hard end](../../../providers.md#how-long-a-sandbox-can-last).
 - Pumpkin no longer makes a key of its own. So have each member send the public key that their `ssh` uses, and list it beside the old one, as in [Members](#members). After the apply they accept the host key once. Or they name the old key, `~/.config/pumpkin/ssh/key`, as `IdentityFile` in their `ssh` configuration.
 - Have members leave the controller alone until they have the new release. Any command of the older one, even `ls`, starts the controller while the apply takes it down.
 

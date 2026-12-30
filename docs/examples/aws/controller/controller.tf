@@ -111,7 +111,7 @@ data "aws_ssm_parameter" "ubuntu" {
 # - fstab omits `nofail` so a boot missing a volume stops before buildkitd or sshd start on root.
 locals {
   controller_user_data_values = {
-    install_script          = base64gzip(file("${path.module}/../controller/install.sh"))
+    install_script          = base64gzip(file("${path.module}/../../../../deploy/controller/install.sh"))
     aws_cli_version         = local.controller_versions.aws_cli
     aws_cli_sha256          = local.controller_versions.aws_cli_sha256
     uv_version              = local.controller_versions.uv
@@ -170,7 +170,7 @@ resource "aws_instance" "controller" {
     # the launch only after the old instance is gone.
     precondition {
       condition     = length(base64encode(local.controller_user_data_measured)) <= 21844
-      error_message = "The controller's user data passes EC2's 16 KiB: shorten deploy/aws/controller.yaml or deploy/controller/."
+      error_message = "The controller's user data passes EC2's 16 KiB: shorten controller.yaml or deploy/controller/."
     }
   }
 }

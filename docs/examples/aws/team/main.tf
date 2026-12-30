@@ -21,8 +21,8 @@ provider "aws" {
 }
 
 module "pumpkin" {
-  # In a team's root: "git::https://github.com/FrontierCS/Pumpkin.git//deploy/aws?ref=<tag>".
-  source = "../.."
+  # In a team's root: "git::https://github.com/FrontierCS/Pumpkin.git//docs/examples/aws/controller?ref=<tag>".
+  source = "../controller"
 
   name             = local.name
   vpc_id           = "vpc-…"

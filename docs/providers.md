@@ -56,13 +56,13 @@ To run `pumpkin` as yourself, not as root, give the number of a group that you a
 
 ## The EC2 provider
 
-Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](../deploy/aws/README.md). Images go to the configured registry, and each instance pulls into its local containerd using that registry's `docker-credential-<name>` helper. In `deploy/aws`, that is private ECR with `ecr-login` and the sandbox IAM role, so no login is stored.
+Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](examples/aws/controller/README.md). Images go to the configured registry, and each instance pulls into its local containerd using that registry's `docker-credential-<name>` helper. In the AWS deployment, that is private ECR with `ecr-login` and the sandbox IAM role, so no login is stored.
 
 The instance firewall lets the container reach only the gateway, not the instance or its metadata.
 
 ## The Modal provider
 
-Pumpkin creates each role's Modal sandbox in a Modal workspace. In `deploy/aws`, the registry's Modal secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. Pumpkin builds no images in a workspace or environment pinned to an [image builder version](https://modal.com/docs/guide/images#image-builder-updates) of 2024.10 or earlier, so choose a later version in Modal's settings. For each asset, a Modal sandbox fetches the files, checks each one's size and SHA-256, and saves them as an image, which each publishing machine makes for itself and reuses while Modal keeps it.
+Pumpkin creates each role's Modal sandbox in a Modal workspace. In the [AWS deployment](examples/aws/controller/README.md), the registry's Modal secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. Pumpkin builds no images in a workspace or environment pinned to an [image builder version](https://modal.com/docs/guide/images#image-builder-updates) of 2024.10 or earlier, so choose a later version in Modal's settings. For each asset, a Modal sandbox fetches the files, checks each one's size and SHA-256, and saves them as an image, which each publishing machine makes for itself and reuses while Modal keeps it.
 
 Modal runs a runner's [companions](glossary.md#companion) as additional containers without GPUs. Give such a sandbox room to spare: one sized just to fit its companions can miss its class's `startup_seconds` deadline for [meeting the gateway](glossary.md#meeting). See [Modal's guide to multi-container sandboxes](https://modal.com/docs/guide/sandbox-sidecars).
 
@@ -89,7 +89,7 @@ A controller runs `pumpkin controller` and admits only the SSH keys on its membe
 
 The two kinds of controller differ in settings and reach:
 
-- An [EC2 controller](../deploy/aws/README.md) reads its jobs' settings from an SSM parameter. It stops itself when idle. Clients reach it from its VPC or from address blocks the deployment admits.
+- An [EC2 controller](examples/aws/controller/README.md) reads its jobs' settings from an SSM parameter. It stops itself when idle. Clients reach it from its VPC or from address blocks the deployment admits.
 - A [containerd controller](../deploy/containerd/README.md) reads the administrator's settings file and runs jobs on its own containerd and BuildKit daemons. Clients reach it at its configured address, and it stays up when idle.
 
 Members are not isolated from one another. Every member's job runs as the controller's one Unix user, `pumpkin`, whose container engine access is root-equivalent. The members list prevents accidents, not a hostile member.

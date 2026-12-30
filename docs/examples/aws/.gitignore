@@ -1,4 +1,4 @@
-# What `terraform init -backend=false` and `validate` leave in this module and its example, which
+# What `terraform init -backend=false` and `validate` leave in the modules and their root, which
 # only check them. The root that calls the module holds its own lock file.
 .terraform/
 .terraform.lock.hcl

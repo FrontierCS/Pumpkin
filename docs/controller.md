@@ -2,7 +2,7 @@
 
 Install a controller, manage member access and check that a member reaches it.
 
-For setup and upgrades, follow the instructions for your host in the [AWS](../deploy/aws/README.md) or [containerd](../deploy/containerd/README.md) deployment guide.
+For setup and upgrades, follow the instructions for your host in the [AWS](examples/aws/controller/README.md) or [containerd](../deploy/containerd/README.md) deployment guide.
 
 ## Installing
 
@@ -23,7 +23,7 @@ The installer copies the members' keys first. If a line is invalid or a key appe
 
 ## Checking a deployment
 
-From the directory containing a member's launcher, run `./pumpkin ls --controller <name>` with the name from the [client configuration](configuration.md#examples). This checks whether the member can reach the controller and list jobs. On AWS, [check more](../deploy/aws/README.md#checking-a-deployment).
+From the directory containing a member's launcher, run `./pumpkin ls --controller <name>` with the name from the [client configuration](configuration.md#examples). This checks whether the member can reach the controller and list jobs. On AWS, [check more](examples/aws/controller/README.md#checking-a-deployment).
 
 ## The controller's own commands
 

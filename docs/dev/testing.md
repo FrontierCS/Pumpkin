@@ -37,7 +37,7 @@ CI has two tiers, and the author runs both by hand. GitHub runs nothing for a PR
 - `cargo xtask ci` runs on every finished change.
 - `cargo xtask ci --full` also runs the slower checks that a release needs. An author runs it on a change to `sandboxd`, `ec2-boot` or the dependencies, features or linker settings they build with, or to a doc comment or a doctest. The maintainer of a release runs it on the release candidate.
 
-CI doesn't check `deploy/aws`. After a change to it, run `terraform fmt -recursive` there, and `terraform init -backend=false` and `terraform validate` in its example.
+CI doesn't check `docs/examples/aws`. After a change to it, run `terraform fmt -recursive` there, and `terraform init -backend=false` and `terraform validate` in its `team`.
 
 CI retries a failed test. A test that then passes is reported as flaky, and does not fail the run. What each check printed stays in `target/ci`, and what a failed try printed in `target/nextest/default/junit.xml`.
 
