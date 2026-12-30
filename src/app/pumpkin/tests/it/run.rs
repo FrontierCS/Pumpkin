@@ -273,8 +273,8 @@ fn usage() {
 
             Commands:
               install        Install the controller host's software as root
-              idle           Stop an idle controller
-              members        Refresh the members' SSH keys
+              idle           Stop an idle controller as root
+              members        Refresh the members' SSH keys as root
               release        Sync the pinned controller release as root
               active         List active jobs as root
               check-members  Check a directory of member keys

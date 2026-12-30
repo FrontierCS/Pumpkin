@@ -61,12 +61,7 @@ struct ActiveJob {
 }
 
 pub fn active(wait: bool) -> Result<Exit, String> {
-    if !rustix::process::geteuid().is_root() {
-        return Err(
-            "this `pumpkin-admin active` doesn't run as root: run it as root, as with sudo"
-                .to_owned(),
-        );
-    }
+    super::as_root("active")?;
     let Some(passwd) = machine::user_passwd()? else {
         return Ok(Exit::Success);
     };
