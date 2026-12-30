@@ -19,8 +19,6 @@ use super::linking::{Build, Held, Linked, Unlinked, if_on};
 use super::send::{send, tree};
 use super::{Reached, viewing};
 
-const TO_FIND: &str = "expected to send it to the controller, to find the run there";
-
 pub fn run(
     client: &config::Client,
     entry: &task::Entry,
@@ -97,7 +95,7 @@ pub fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit
         return said(&copy);
     }
     let mut reached = Reached::reach(client);
-    let build = Build::of_this(TO_FIND)?;
+    let build = Build::of_this()?;
     match kept(&mut reached, &build, &runs, run)? {
         Kept::Copy(copy) => said(&copy),
         Kept::There(id) => follow(&mut reached, &build, &id, printed),
@@ -121,7 +119,7 @@ pub fn found(client: &config::Client, run: &str) -> Result<Found, String> {
         return Ok(here(run, Exit::Success));
     }
     let mut reached = Reached::reach(client);
-    let build = Build::of_this(TO_FIND)?;
+    let build = Build::of_this()?;
     match if_on(|| Linked::open(&reached, &build)) {
         Ok(linked) => reached.held = Held::Open(linked),
         Err(Unlinked::Failed(error)) => return Err(error),
@@ -252,7 +250,7 @@ fn said_here(
 
 pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Exit, String> {
     let mut reached = Reached::reach(client);
-    let build = Build::of_this(TO_FIND)?;
+    let build = Build::of_this()?;
     let jobs = jobs(&mut reached, &build)?;
     let id = to_cancel(&reached, &jobs, run, any_member)?;
     let mut body = Vec::new();
@@ -318,7 +316,7 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
 pub fn reap(client: &config::Client) -> Result<Exit, String> {
     let mut reached = Reached::reach(client);
     let at = reached.at();
-    let build = Build::of_this("expected to send it to the controller, to reap the runs there")?;
+    let build = Build::of_this()?;
     let mut body = Vec::new();
     let request = Ask::Reap(ReapRequest {
         credential_bytes: link::append_credentials(client.credentials()?, &mut body),

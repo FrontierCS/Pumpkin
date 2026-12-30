@@ -19,8 +19,7 @@ struct Viewing {
 }
 
 pub fn view(client: &config::Client) -> Result<view::Runs, String> {
-    let expected = "expected to send it to the controller, to read the runs there";
-    let build = Build::of_this(expected)?;
+    let build = Build::of_this()?;
     let mut reached = Reached::reach(client);
     reached.held = Held::Open(reached.opening(&build)?);
     Ok(over(reached, build))

@@ -16,6 +16,9 @@ const RUNS: &str = "runs";
 
 pub struct Workspace(PathBuf);
 
+/// This `pumpkin` itself, even if its file is replaced meanwhile.
+pub const SELF_EXE: &str = "/proc/self/exe";
+
 /// All launchers with the same pin share one executable, which can't tell by its own path whom it
 /// serves.
 const LAUNCHER: &str = "--launcher";
@@ -36,10 +39,9 @@ pub fn args() -> impl Iterator<Item = OsString> {
 }
 
 pub fn again() -> Command {
-    // `pumpkin` itself, even if its file is replaced meanwhile.
     let environment =
         Environment::Inherited("it gives each of its own children what that one needs");
-    let mut command = process::command("/proc/self/exe", environment);
+    let mut command = process::command(SELF_EXE, environment);
     // `ps` would otherwise show `/proc/self/exe`.
     if let Some(argv0) = env::args_os().next() {
         command.arg0(argv0);

@@ -87,7 +87,7 @@ pub fn send(
     tree: &Tree,
     args: &task::Args,
 ) -> Result<Build, String> {
-    let build = Build::of_this("expected to send it to the controller to run the job")?;
+    let build = Build::of_this()?;
     let (sent, keys) = client.sent();
     let mut body = Vec::new();
     let mut key_bytes = Vec::new();
