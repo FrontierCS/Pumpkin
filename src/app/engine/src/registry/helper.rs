@@ -23,14 +23,11 @@ struct HelperOutput {
     secret: String,
 }
 
-/// Server URL key expected by Docker credential helpers and `config.json`.
-///
-/// Matches `buildkit`'s `authprovider.go` and `docker-cli`'s `configfile/file.go`: Docker Hub's
-/// v2 host (`registry-1.docker.io`) maps to `https://index.docker.io/v1/`, and every other registry
-/// uses its `host` or `host:port`.
+/// The key by which BuildKit finds a registry's helper in Docker's `config.json`, and
+/// [asks it for a login](https://github.com/moby/buildkit/blob/412cc86ad3c4252b82e929f9b1b1ad167376ded8/session/auth/authprovider/authconfigprovider.go#L35-L40).
 pub fn docker_credential_key(address: &RegistryAddress) -> &str {
     match address.as_str() {
-        "registry-1.docker.io" => "https://index.docker.io/v1/",
+        "docker.io" | "registry-1.docker.io" => "https://index.docker.io/v1/",
         other => other,
     }
 }

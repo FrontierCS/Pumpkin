@@ -559,7 +559,6 @@ fn configurations() {
         "mixed",
         "bundled",
         "repository-cased",
-        "unused-registry",
         "unimaged",
         "docked",
         "conf/unkeyed",
@@ -710,9 +709,6 @@ fn configurations() {
               9 | images = { registry = "cloud", repository = "pumpkin/Roles" }
                 |                                             ^^^^^^^^^^^^^^^
               `pumpkin/Roles` is not an OCI repository name: use lowercase letters and digits split by `/`, `.`, `_`, `__`, or `-`, such as `pumpkin/roles`
-            $ pumpkin run workflow/task.star --runs runs --config unused-registry.toml
-            exit status: Some(1)
-            pumpkin: unused-registry.toml: `[registries]` can't be used with provider `local`, of kind `containerd`, whose images stay on this machine: remove `[registries]`, or replace `local` with remote providers, of kind `program`
             $ pumpkin run workflow/task.star --runs runs --config unimaged.toml
             exit status: Some(1)
             pumpkin: unimaged.toml: TOML parse error at line 4, column 1
@@ -844,10 +840,6 @@ models = [{{ name = "{model}", upstream_name = "vendor/{model}" }}]
         (
             "repository-cased",
             CLOUD.replace("\"pumpkin/roles\"", "\"pumpkin/Roles\""),
-        ),
-        (
-            "unused-registry",
-            "[registries.extra]\naddress = \"ghcr.io\"\n".to_owned(),
         ),
         (
             "unimaged",
@@ -1781,10 +1773,6 @@ fn buildkit_configuration() {
         &format!("{BUILDKIT}{LOCAL}{CLOUD}\n{A100}"),
     );
     scratch.write(
-        "cd-registries.toml",
-        &format!("{BUILDKIT}[registries.extra]\naddress = \"ghcr.io\"\n{LOCAL}"),
-    );
-    scratch.write(
         "bk-cd-provider.toml",
         "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n[providers.local.containerd]\n",
     );
@@ -1818,7 +1806,6 @@ fn buildkit_configuration() {
         "neither.toml",
         "cd-cloud.toml",
         "cd-remotes.toml",
-        "cd-registries.toml",
         "bk-cd-provider.toml",
         "bk-two-cd.toml",
         "bk-controllers.toml",
@@ -1845,9 +1832,6 @@ fn buildkit_configuration() {
             $ pumpkin check task/task.star --config cd-remotes.toml
             exit status: Some(1)
             pumpkin: cd-remotes.toml: provider `local` is of kind `containerd`, beside `a100` and `cloud`: a machine runs its roles either locally on one `containerd` provider or on remote providers, of kind `program`, so keep `local` alone, or remove it
-            $ pumpkin check task/task.star --config cd-registries.toml
-            exit status: Some(1)
-            pumpkin: cd-registries.toml: `[registries]` can't be used with provider `local`, of kind `containerd`, whose images stay on this machine: remove `[registries]`, or replace `local` with remote providers, of kind `program`
             $ pumpkin check task/task.star --config bk-cd-provider.toml
             exit status: Some(1)
             task/task.star:1:1: the file has no docstring: begin it with a string that says what it holds

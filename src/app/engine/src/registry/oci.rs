@@ -17,8 +17,7 @@ use stdx::Deadline;
 use tls::Client;
 
 use super::{
-    CredentialHelper, Credentials, Host, Login, RegistryAddress, RegistryConfig, RepositoryName,
-    Tag, helper,
+    Credentials, Host, Login, RegistryAddress, RegistryConfig, RepositoryName, Tag, helper,
 };
 use crate::MANIFEST_TYPES;
 
@@ -154,10 +153,6 @@ impl Registry {
 
     pub fn address(&self) -> &RegistryAddress {
         &self.config.address
-    }
-
-    pub fn credential_helper(&self) -> Option<&CredentialHelper> {
-        self.config.credential_helper.as_ref()
     }
 
     pub fn cache(&self) -> Option<&RepositoryName> {

@@ -17,7 +17,7 @@ use stdx::Context;
 
 use crate::Platform;
 use crate::inputs::{self, BuildContext, Input, Source};
-use crate::registry::{self, CredentialHelper, Registry, RegistryAddress, RepositoryName, Tag};
+use crate::registry::{self, Registry, RepositoryName, Tag};
 
 pub mod buildkit;
 mod running;
@@ -119,7 +119,6 @@ pub struct Built {
     image: Image,
     tag: String,
     context_ref: String,
-    registry_auth: Option<(RegistryAddress, CredentialHelper)>,
 }
 
 impl Built {
@@ -128,22 +127,14 @@ impl Built {
             image,
             tag,
             context_ref: containerd_name,
-            registry_auth: None,
         }
     }
 
     fn in_registry(image: Image, tag: String, target: &RegistryTarget) -> Self {
-        let context_ref = target.registry.reference(&target.repository, &image);
-        let registry_auth = target
-            .registry
-            .credential_helper()
-            .cloned()
-            .map(|helper| (target.registry.address().clone(), helper));
         Self {
+            context_ref: target.registry.reference(&target.repository, &image),
             image,
             tag,
-            context_ref,
-            registry_auth,
         }
     }
 
@@ -159,10 +150,6 @@ impl Built {
 
     fn context_ref(&self) -> &str {
         &self.context_ref
-    }
-
-    fn registry_auth(&self) -> Option<(&RegistryAddress, &CredentialHelper)> {
-        self.registry_auth.as_ref().map(|(a, h)| (a, h))
     }
 }
 

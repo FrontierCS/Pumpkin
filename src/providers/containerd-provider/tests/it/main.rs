@@ -22,8 +22,8 @@ use carrier::{Pending, Sockets};
 use containerd::Client;
 use containerd_provider::Containerd;
 use engine::{
-    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform as ImagePlatform, PreparedBuild,
-    Recipe, TryStarted,
+    BuildContext, BuildKit, BuildKitHost, Platform as ImagePlatform, PreparedBuild, Recipe,
+    TryStarted,
 };
 use expect_test::{Expect, expect};
 use gateway::{Arrival, IncomingModelRequest, Op, Process, Put, Session};
@@ -220,7 +220,7 @@ fn buildkit() -> &'static BuildKit {
     static BK: OnceLock<BuildKit> = OnceLock::new();
     BK.get_or_init(|| {
         let host = BuildKitHost::try_from(test_support::buildkit_host()).unwrap();
-        BuildKit::connect(BuildKitConfig { host }, &buildkit_dir()).unwrap()
+        BuildKit::connect(host, BTreeMap::new(), &buildkit_dir()).unwrap()
     })
 }
 

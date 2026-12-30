@@ -23,9 +23,9 @@ use super::{LaunchSpec, local_output_spec};
 use crate::build::Scratch;
 use crate::test_env::EnvGuard;
 use crate::{
-    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, CALL_TIMEOUT, Platform, PreparedBuild,
-    Recipe, Registry, RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets,
-    RepositoryName, Staging, TryStarted,
+    BuildContext, BuildKit, BuildKitHost, CALL_TIMEOUT, Platform, PreparedBuild, Recipe, Registry,
+    RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets, RepositoryName, Staging,
+    TryStarted,
 };
 
 #[test]
@@ -374,7 +374,7 @@ fn buildctl_worker_json_parsing_and_platform_check() {
     fs::create_dir_all(&bin).unwrap();
     let _path = EnvGuard::prepend_path(&bin);
     let host = BuildKitHost::try_from("unix:///run/buildkit/buildkitd.sock".to_owned()).unwrap();
-    let cfg = || BuildKitConfig { host: host.clone() };
+    let connect = || BuildKit::connect(host.clone(), BTreeMap::new(), dir.path());
 
     let args_file = dir.path().join("args.txt");
     write_stub_buildctl(
@@ -388,7 +388,7 @@ fn buildctl_worker_json_parsing_and_platform_check() {
             args_file.display()
         ),
     );
-    let bk = BuildKit::connect(cfg(), dir.path()).unwrap();
+    let bk = connect().unwrap();
     assert_eq!(
         fs::read_to_string(&args_file).unwrap(),
         "--addr\nunix:///run/buildkit/buildkitd.sock\ndebug\nworkers\n--format\n{{json .}}\n"
@@ -428,12 +428,12 @@ fn buildctl_worker_json_parsing_and_platform_check() {
         ("not-json", "printed invalid JSON"),
     ] {
         write_stub_buildctl(&bin, &format!("printf '%s\\n' '{output}'"));
-        let err = BuildKit::connect(cfg(), dir.path()).unwrap_err();
+        let err = connect().unwrap_err();
         assert!(err.contains(needle), "expected `{needle}` in `{err}`");
     }
 
     write_stub_buildctl(&bin, "printf '%s\\n' '[{\"platforms\": null}]'");
-    BuildKit::connect(cfg(), dir.path()).unwrap();
+    connect().unwrap();
 }
 
 fn connect_stub_buildkit(dir: &Path, script: &str) -> (EnvGuard, BuildKit) {
@@ -442,7 +442,7 @@ fn connect_stub_buildkit(dir: &Path, script: &str) -> (EnvGuard, BuildKit) {
     let path_guard = EnvGuard::prepend_path(&bin);
     write_stub_buildctl(&bin, script);
     let host = BuildKitHost::try_from("unix:///run/buildkit/buildkitd.sock".to_owned()).unwrap();
-    let bk = BuildKit::connect(BuildKitConfig { host }, dir).unwrap();
+    let bk = BuildKit::connect(host, BTreeMap::new(), dir).unwrap();
     (path_guard, bk)
 }
 
@@ -627,7 +627,7 @@ fn only_the_default_worker_shares_a_containerd_namespace() {
         fs::set_permissions(&buildctl, fs::Permissions::from_mode(0o755)).unwrap();
         let host = "unix:///run/buildkit/buildkitd.sock".to_owned();
         let host = BuildKitHost::try_from(host).unwrap();
-        let buildkit = BuildKit::connect(BuildKitConfig { host }, &dir.path().join("state"));
+        let buildkit = BuildKit::connect(host, BTreeMap::new(), &dir.path().join("state"));
         buildkit.unwrap().check_containerd_worker(namespace).is_ok()
     };
     assert!(shares(&[containerd], "pumpkin"));
@@ -703,7 +703,7 @@ fn pulls_without_the_login_store_that_docker_finds() {
     });
 
     let host = BuildKitHost::try_from(test_support::buildkit_host()).unwrap();
-    let kit = BuildKit::connect(BuildKitConfig { host }, dir.path()).unwrap();
+    let kit = BuildKit::connect(host, BTreeMap::new(), dir.path()).unwrap();
     let scratch = Scratch::make(dir.path(), &Staging::InEngineDir).unwrap();
     fs::create_dir(scratch.context()).unwrap();
     let recipe = format!("FROM {registry}/any@{}\n", sha256_image(b"any"));
@@ -712,7 +712,6 @@ fn pulls_without_the_login_store_that_docker_finds() {
         recipe: &Recipe::Text(recipe),
         given: &Given::default(),
         output_spec: &local_output_spec("any"),
-        helpers: &BTreeMap::new(),
         prefer_local: false,
         platform: &Platform::sandboxd(),
     };

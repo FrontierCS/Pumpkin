@@ -4,7 +4,7 @@ Configure providers, controllers and model upstreams in `pumpkin.toml`.
 
 A configuration takes one of three forms, and each may add `[upstreams.<name>]`:
 
-- For local runs, `[buildkit]` with one provider, of kind `containerd`, alone, and no `[registries]`. To use local and remote providers on one machine, keep a file for each and choose with `--config`.
+- For local runs, `[buildkit]` with one provider, of kind `containerd`, alone, and `[registries.<name>]` only for private base images. To use local and remote providers on one machine, keep a file for each and choose with `--config`.
 - For remote providers, `[buildkit]` with `[registries.<name>]` and providers of kind `program`.
 - For a controller's runs, `[controllers.<name>]`.
 
@@ -88,7 +88,7 @@ A key's path joins the names of the tables that hold it with `.`, and `[]` stand
 | `providers.<name>.program.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
 | `providers.<name>.program.environment` |  | The variables of this machine's environment that it gets, beside HOME and PATH. |
 | `providers.<name>.program.settings` |  | What it is told with each call, as its guide says. Any user of the machine can read them, so name a secret only by its file. |
-| `registries` |  | The OCI registries of remote providers' images, by name. |
+| `registries` |  | The OCI registries that remote providers' images are pushed to, and those that a build has to log in to for a base image, by name. |
 | `registries.<name>.address` | yes | Where its images are pushed and pulled, over HTTPS, or HTTP to one on this machine. An OCI registry's `host` or `host:port`, with no scheme or path, such as `ghcr.io`. Hostnames are lowercase and IPv6 literals are canonicalized. |
 | `registries.<name>.cache` |  | A repository for shared build-context images. An OCI repository name. |
 | `registries.<name>.credential_helper` |  | The credential helper that gives its logins. The suffix of a Docker credential helper, `docker-credential-<name>` on `PATH`, such as `pass`. |

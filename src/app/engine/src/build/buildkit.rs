@@ -116,17 +116,10 @@ impl TryFrom<String> for BuildKitHost {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-pub struct BuildKitConfig {
-    /// The daemon's address: `unix://<absolute-path>`, such as
-    /// `unix:///run/buildkit/buildkitd.sock`, or `tcp://<host>:<port>`.
-    pub host: BuildKitHost,
-}
-
 #[derive(Debug)]
 pub struct BuildKit {
     host: BuildKitHost,
+    helpers: BTreeMap<RegistryAddress, CredentialHelper>,
     platforms: Vec<Platform>,
     containerd_namespace: Option<String>,
     dir: PathBuf,
@@ -137,14 +130,17 @@ struct LaunchSpec<'a> {
     recipe: &'a Recipe,
     given: &'a Given<&'a Built>,
     output_spec: &'a str,
-    helpers: &'a BTreeMap<RegistryAddress, CredentialHelper>,
     prefer_local: bool,
     platform: &'a Platform,
 }
 
 impl BuildKit {
-    pub fn connect(config: BuildKitConfig, dir: &Path) -> Result<Self, String> {
-        let host = config.host;
+    /// `helpers` are those of every registry that a build may push to or pull a base image from.
+    pub fn connect(
+        host: BuildKitHost,
+        helpers: BTreeMap<RegistryAddress, CredentialHelper>,
+        dir: &Path,
+    ) -> Result<Self, String> {
         let host_uri = host.to_string();
         let mut command = process::command("buildctl", Environment::Only(&["PATH"]));
         command.args([
@@ -172,6 +168,7 @@ impl BuildKit {
         } = parse_workers(&stdout, &host)?;
         Ok(Self {
             host,
+            helpers,
             platforms,
             containerd_namespace,
             dir: dir.to_owned(),
@@ -232,7 +229,7 @@ impl BuildKit {
             Recipe::Text(_) => (scratch.build_dir(), "Dockerfile"),
         };
         let docker_cfg = scratch.build_dir().join("docker");
-        write_docker_config(&docker_cfg, launch.helpers)?;
+        write_docker_config(&docker_cfg, &self.helpers)?;
 
         let mut opts = buildctl_opts_for_given(launch.given);
         if launch.prefer_local {
@@ -265,7 +262,7 @@ impl BuildKit {
         }]});
         fs::write(&policy, rules.to_string()).context(policy.display())?;
 
-        let environment = if launch.helpers.is_empty() {
+        let environment = if self.helpers.is_empty() {
             BUILDCTL
         } else {
             registry::HELPER_ENVIRONMENT
@@ -361,7 +358,6 @@ impl BuildKit {
             recipe: &Recipe::File(RelativePath::from_static("Dockerfile")),
             given: &Given::default(),
             output_spec: &registry_output_spec(&targets, tag),
-            helpers: &collect_target_helpers(&targets),
             prefer_local: false,
             platform: &Platform::sandboxd(),
         };
@@ -591,31 +587,6 @@ fn registry_output_spec(targets: &RegistryTargets, tag: &Tag) -> String {
         "type=image,{name_field},push=true,compression=zstd,oci-mediatypes=true,\
          force-compression=true{insecure}"
     )
-}
-
-fn collect_target_helpers(
-    targets: &RegistryTargets,
-) -> BTreeMap<RegistryAddress, CredentialHelper> {
-    let mut helpers = BTreeMap::new();
-    for target in targets.iter() {
-        if let Some(helper) = target.registry.credential_helper() {
-            helpers.insert(target.registry.address().clone(), helper.clone());
-        }
-    }
-    helpers
-}
-
-fn collect_helpers(
-    targets: &RegistryTargets,
-    given: &Given<&Built>,
-) -> BTreeMap<RegistryAddress, CredentialHelper> {
-    let mut helpers = collect_target_helpers(targets);
-    for built in given.contexts.values() {
-        if let Some((address, helper)) = built.registry_auth() {
-            helpers.insert(address.clone(), helper.clone());
-        }
-    }
-    helpers
 }
 
 fn write_docker_config(

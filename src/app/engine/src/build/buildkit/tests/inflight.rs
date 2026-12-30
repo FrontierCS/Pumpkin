@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File, Permissions, TryLockError};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -9,12 +10,12 @@ use recipe::Given;
 use schema::ir::Image;
 
 use super::{
-    MockResponse, RecordedRequests, manifest_fixture, ok_response, shutdown, spawn_mock_http,
-    start, write_stub_buildctl,
+    MockResponse, RecordedRequests, manifest_fixture, ok_response, sha256_image, shutdown,
+    spawn_mock_http, start, write_stub_buildctl,
 };
 use crate::test_env::EnvGuard;
 use crate::{
-    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform, PreparedBuild, Recipe,
+    BuildContext, BuildKit, BuildKitHost, CredentialHelper, Platform, PreparedBuild, Recipe,
     Registry, RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets, RepositoryName,
     TryStarted,
 };
@@ -27,11 +28,11 @@ fn start_scratch_registry_build(
     start(kit, repository, targets, &Platform::sandboxd()).unwrap()
 }
 
-fn built(building: crate::Building) -> crate::Built {
+fn finish(building: crate::Building) -> Result<crate::Built, String> {
     let mut running = vec![((), building)];
     loop {
         if let Some(((), result)) = crate::try_finish(&mut running) {
-            return result.unwrap();
+            return result;
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -97,7 +98,7 @@ esac"#,
 
 fn connect_fake_buildkit(dir: &Path) -> BuildKit {
     let host = BuildKitHost::try_from("unix:///run/buildkit/test.sock".to_owned()).unwrap();
-    BuildKit::connect(BuildKitConfig { host }, &dir.join("buildkit")).unwrap()
+    BuildKit::connect(host, BTreeMap::new(), &dir.join("buildkit")).unwrap()
 }
 
 fn wait_until(timeout: Duration, check: impl Fn() -> bool, what: &str) {
@@ -232,7 +233,7 @@ fn a_contended_build_rechecks_the_cache_after_acquiring_the_lock() {
     publish_mock_tag(&routes, &input_digest.to_string(), &digest, manifest);
     fs::write(state.join("release"), "go").unwrap();
 
-    let built1 = built(first);
+    let built1 = finish(first).unwrap();
     let TryStarted::Found(built2) = buildkit
         .try_start_pending(*pending, &mut (), &|| false)
         .unwrap()
@@ -436,7 +437,7 @@ fn buildkit_file_drift_switches_lock_and_reprobes_new_digest() {
         Err(TryLockError::WouldBlock)
     ));
     fs::write(state.join("release"), "go").unwrap();
-    let built = built(building);
+    let built = finish(building).unwrap();
     assert_eq!(built.tag(), format!("pumpkin/drift:{d2}"));
 
     shutdown(&addr);
@@ -484,4 +485,68 @@ fn buildkit_parent_tag_drift_recomputes_child_digest_before_locking() {
 
     shutdown(&addr);
     server.join().unwrap();
+}
+
+#[test]
+#[ignore = "needs BuildKit: run cargo xtask live containerd"]
+fn a_base_image_is_pulled_with_its_registrys_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("docker-credential-base");
+    let login = r#"{"Username":"puller","Secret":"pull-me"}"#;
+    fs::write(&helper, format!("#!/bin/sh\necho '{login}'\n")).unwrap();
+    fs::set_permissions(&helper, Permissions::from_mode(0o755)).unwrap();
+    let _env = EnvGuard::set_all(vec![
+        ("PATH", EnvGuard::prepended_path(dir.path())),
+        ("XDG_RUNTIME_DIR", dir.path().into()),
+    ]);
+    let (base, asked, base_end) = spawn_mock_http(|_| {
+        Some(MockResponse {
+            status: "401 Unauthorized",
+            headers: vec![(
+                "WWW-Authenticate".to_owned(),
+                "Basic realm=\"any\"".to_owned(),
+            )],
+            body: Vec::new(),
+        })
+    });
+    let (roles, _, _, roles_end) = spawn_dynamic_registry();
+
+    let host = BuildKitHost::try_from(test_support::buildkit_host()).unwrap();
+    let address = RegistryAddress::try_from(base.clone()).unwrap();
+    let helper = CredentialHelper::try_from("base".to_owned()).unwrap();
+    let helpers = BTreeMap::from([(address, helper)]);
+    let kit = BuildKit::connect(host, helpers, dir.path()).unwrap();
+    let prepared = PreparedBuild::prepare(
+        &BuildContext::default(),
+        &Recipe::Text(format!("FROM {base}/any@{}\n", sha256_image(b"any"))),
+        &Given::default(),
+        "pumpkin/based",
+        Some(&Platform::sandboxd()),
+    )
+    .unwrap();
+    let targets = loopback_targets(&roles);
+    let TryStarted::Building(building) = kit
+        .try_start_prepared_to_registry(prepared, BTreeMap::new(), targets, &|| false)
+        .unwrap()
+    else {
+        unreachable!("the registry of roles holds nothing");
+    };
+    let refused = finish(building).unwrap_err();
+
+    let asked = asked.lock().unwrap();
+    let mut headers = asked.iter().flat_map(|(_, headers)| headers);
+    assert!(
+        headers.any(|(name, _)| name == "authorization"),
+        "{refused}"
+    );
+    drop(asked);
+    assert!(
+        refused.contains(&format!("registry `{base}` refused")),
+        "{refused}"
+    );
+
+    for (addr, end) in [(base, base_end), (roles, roles_end)] {
+        shutdown(&addr);
+        end.join().unwrap();
+    }
 }

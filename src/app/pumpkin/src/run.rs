@@ -6,9 +6,10 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use config::BuildKitConfig;
 use containerd_provider::Containerd;
 use embedded::Embedded;
-use engine::{BuildKit, BuildKitConfig, Registry, RegistryTarget};
+use engine::{BuildKit, Registry, RegistryTarget};
 use lang::SourceMap;
 use placement::{ByProvider, Placed};
 use progress::ending::{Printed, closing, end, follow, followed, following};
@@ -323,7 +324,7 @@ fn build_containerd_images(
 
 fn connect_buildkit(config: BuildKitConfig, offered: &Offered<'_>) -> Result<BuildKit, String> {
     let workspace = Workspace::find()?;
-    let buildkit = BuildKit::connect(config, &workspace.buildkit())?;
+    let buildkit = BuildKit::connect(config.host, config.helpers, &workspace.buildkit())?;
     let staging = match offered {
         Offered::Here { .. } => None,
         Offered::Controller { .. } => controller_host::staging_dir(workspace.parent())?,

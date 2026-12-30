@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File, Permissions};
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -12,7 +13,7 @@ use tempfile::TempDir;
 
 use super::buildkit::{lookup_registry_targets, parse_metadata_digest};
 use super::{Built, RegistryTargets};
-use crate::registry::Tag;
+use crate::registry::{CredentialHelper, RegistryAddress, Tag};
 
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
@@ -110,6 +111,7 @@ pub struct Building {
     scratch: Scratch,
     recipe: String,
     output: BuildOutput,
+    helpers: BTreeMap<RegistryAddress, CredentialHelper>,
     _inflight_lock: File,
 }
 
@@ -155,6 +157,7 @@ fn finish_ended(mut ended: Building, status: io::Result<ExitStatus>) -> Result<B
                                  into Pumpkin assets, or free space on the engine's disk"
                                     .to_owned()
                             }
+                            FailureOutput::Refused { image } => ended.refusal(&image),
                             FailureOutput::Other => format!("fix what {PROGRAM} reports"),
                         };
                         Err(format!(
@@ -192,6 +195,7 @@ pub fn building(
     scratch: Scratch,
     recipe: String,
     output: BuildOutput,
+    helpers: BTreeMap<RegistryAddress, CredentialHelper>,
     inflight_lock: File,
 ) -> Building {
     Building {
@@ -199,6 +203,7 @@ pub fn building(
         scratch,
         recipe,
         output,
+        helpers,
         _inflight_lock: inflight_lock,
     }
 }
@@ -208,7 +213,7 @@ impl Building {
         let path = self.scratch.build_dir().join("output");
         let mut output = File::open(&path).context(path.display())?;
         let mut relay = Relay::new(io::stderr().lock());
-        let mut scanner = EnospcScan::new();
+        let mut scanner = FailureScan::default();
         let mut buf = [0_u8; 8192];
         loop {
             match io::Read::read(&mut output, &mut buf) {
@@ -224,6 +229,30 @@ impl Building {
         }
         let _ = relay.end_line();
         Ok(scanner.outcome())
+    }
+
+    /// Asks the registry's helper again, as BuildKit says little of one that gives no login.
+    fn refusal(&self, image: &str) -> String {
+        let registry = image.split('/').next().unwrap_or_default();
+        let address = RegistryAddress::try_from(registry.to_owned());
+        let named = address
+            .ok()
+            .and_then(|address| self.helpers.get_key_value(&address));
+        let Some((address, helper)) = named else {
+            return format!(
+                "registry `{registry}` refused to give `{image}`: check that name, and if it needs \
+                 a login, name a `credential_helper` whose login may pull it, in a \
+                 `[registries.<name>]` with `address = \"{registry}\"`"
+            );
+        };
+        match helper.check(address) {
+            Ok(()) => format!(
+                "registry `{registry}` refused to give `{image}`: check that name, and that the \
+                 login that `{}` gives for `{registry}` may pull it",
+                helper.program()
+            ),
+            Err(error) => format!("`{image}` needs a login: {error}"),
+        }
     }
 
     fn recover_immutable(&self) -> Option<Built> {
@@ -335,42 +364,53 @@ fn removed<T>(scratch: TempDir, task: &str, done: Result<T, String>) -> Result<T
 
 const NO_SPACE: &[u8] = b"no space left on device";
 
+// Has room for what BuildKit ends a failed build with: the step, the recipe's lines, and the error.
+const TAIL_BYTES: usize = 16 * 1024;
+
 enum FailureOutput {
     NoSpace,
+    Refused { image: String },
     Other,
 }
 
-enum EnospcScan {
-    Scanning(Vec<u8>),
-    Found,
+#[derive(Default)]
+struct FailureScan {
+    no_space: bool,
+    tail: Vec<u8>,
 }
 
-impl EnospcScan {
-    fn new() -> Self {
-        Self::Scanning(Vec::new())
-    }
-
+impl FailureScan {
     fn push(&mut self, bytes: &[u8]) {
-        let Self::Scanning(tail) = self else {
-            return;
-        };
-        let mut window = Vec::with_capacity(tail.len() + bytes.len());
-        window.extend_from_slice(tail);
-        window.extend(bytes.iter().map(u8::to_ascii_lowercase));
-        if window.windows(NO_SPACE.len()).any(|w| w == NO_SPACE) {
-            *self = Self::Found;
-            return;
-        }
-        let keep = NO_SPACE.len() - 1;
-        let start = window.len().saturating_sub(keep);
-        tail.clear();
-        tail.extend_from_slice(&window[start..]);
+        self.tail.extend_from_slice(bytes);
+        let mut windows = self.tail.windows(NO_SPACE.len());
+        self.no_space |= windows.any(|window| window.eq_ignore_ascii_case(NO_SPACE));
+        let surplus = self.tail.len().saturating_sub(TAIL_BYTES);
+        self.tail.drain(..surplus);
     }
 
-    fn outcome(self) -> FailureOutput {
-        match self {
-            Self::Found => FailureOutput::NoSpace,
-            Self::Scanning(_) => FailureOutput::Other,
+    fn outcome(&self) -> FailureOutput {
+        if self.no_space {
+            return FailureOutput::NoSpace;
+        }
+        match refused_image(&String::from_utf8_lossy(&self.tail)) {
+            Some(image) => FailureOutput::Refused {
+                image: image.to_owned(),
+            },
+            None => FailureOutput::Other,
         }
     }
+}
+
+fn refused_image(output: &str) -> Option<&str> {
+    let (_, failed) = output.rsplit_once("\n > [internal] load metadata for ")?;
+    let (image, rest) = failed.split_once(":\n")?;
+    let (_, error) = rest.rsplit_once("\nerror: failed to solve: ")?;
+    let error = error.to_ascii_lowercase();
+    let refused = [
+        "error getting credentials",
+        "unauthorized",
+        "forbidden",
+        "denied",
+    ];
+    (refused.iter().any(|word| error.contains(word))).then_some(image)
 }

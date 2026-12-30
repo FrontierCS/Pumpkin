@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub mod controller;
 mod unknown;
 
-use engine::{BuildKitConfig, RegistryConfig};
+use engine::{BuildKitHost, CredentialHelper, RegistryAddress, RegistryConfig};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
 use schema::ir::{Api, ApiRoute, Argv, ModelName, ModelRoute, Name};
@@ -14,6 +14,11 @@ use schema::workflow::{ByRole, Workflow};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use stdx::Context;
 pub use unknown::remove_unknown;
+
+pub struct BuildKitConfig {
+    pub host: BuildKitHost,
+    pub helpers: BTreeMap<RegistryAddress, CredentialHelper>,
+}
 
 pub enum Execution {
     Local {
@@ -55,8 +60,9 @@ struct Controllers {
 struct Tables {
     /// A standalone BuildKit daemon, reached through `buildctl`, that builds every provider's
     /// images.
-    buildkit: Option<BuildKitConfig>,
-    /// The OCI registries of remote providers' images, by name.
+    buildkit: Option<BuildKitTable>,
+    /// The OCI registries that remote providers' images are pushed to, and those that a build has
+    /// to log in to for a base image, by name.
     registries: Option<BTreeMap<Name, RegistryConfig>>,
     /// The providers that the machine's runs may place roles on, by name, each under the key of
     /// its kind.
@@ -67,6 +73,14 @@ struct Tables {
     upstreams: Upstreams,
     /// The person's controllers, by a name that the person chooses.
     controllers: Option<BTreeMap<controller::Name, ControllerTable>>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+struct BuildKitTable {
+    /// The daemon's address: `unix://<absolute-path>`, such as
+    /// `unix:///run/buildkit/buildkitd.sock`, or `tcp://<host>:<port>`.
+    host: BuildKitHost,
 }
 
 /// The keys of `pumpkin.toml`.
@@ -219,7 +233,7 @@ impl Execution {
     fn of(
         buildkit: BuildKitConfig,
         raw: BTreeMap<Name, RawKind>,
-        registries: Option<BTreeMap<Name, RegistryConfig>>,
+        registries: &BTreeMap<Name, RegistryConfig>,
     ) -> Result<Self, String> {
         let mut local = Vec::new();
         let mut remote = Vec::new();
@@ -230,7 +244,7 @@ impl Execution {
             }
         }
         let Some((provider, containerd)) = local.pop() else {
-            return Self::remote(buildkit, remote, &registries.unwrap_or_default());
+            return Self::remote(buildkit, remote, registries);
         };
         if !local.is_empty() {
             let others: Vec<String> = local.iter().map(|(name, _)| format!("`{name}`")).collect();
@@ -247,13 +261,6 @@ impl Execution {
                  roles either locally on one `containerd` provider or on remote providers, of kind \
                  `program`, so keep `{provider}` alone, or remove it",
                 remote.join(" and ")
-            ));
-        }
-        if registries.is_some() {
-            return Err(format!(
-                "`[registries]` can't be used with provider `{provider}`, of kind `containerd`, \
-                 whose images stay on this machine: remove `[registries]`, or replace \
-                 `{provider}` with remote providers, of kind `program`"
             ));
         }
         containerd.validate(&provider)?;
@@ -598,7 +605,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
             ],
         );
     }
-    let execution = execution_of(path, buildkit, registries, providers)?;
+    let execution = execution_of(path, buildkit, &registries.unwrap_or_default(), providers)?;
     Ok(Target::Machine(Config {
         execution,
         upstreams,
@@ -607,11 +614,11 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
 
 fn execution_of(
     path: &Path,
-    buildkit: Option<BuildKitConfig>,
-    registries: Option<BTreeMap<Name, RegistryConfig>>,
+    buildkit: Option<BuildKitTable>,
+    registries: &BTreeMap<Name, RegistryConfig>,
     providers: Option<BTreeMap<Name, RawKind>>,
 ) -> Result<Execution, String> {
-    let Some(buildkit) = buildkit else {
+    let Some(BuildKitTable { host }) = buildkit else {
         return Err(format!(
             "{}: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as {} says",
             path.display(),
@@ -626,7 +633,29 @@ fn execution_of(
             reference()
         ));
     };
+    let helpers = helpers(registries).context(path.display())?;
+    let buildkit = BuildKitConfig { host, helpers };
     Execution::of(buildkit, providers, registries).context(path.display())
+}
+
+fn helpers(
+    registries: &BTreeMap<Name, RegistryConfig>,
+) -> Result<BTreeMap<RegistryAddress, CredentialHelper>, String> {
+    let mut helpers = BTreeMap::new();
+    for registry in registries.values() {
+        let Some(helper) = &registry.credential_helper else {
+            continue;
+        };
+        let other = helpers.insert(registry.address.clone(), helper.clone());
+        if let Some(other) = other.filter(|other| other != helper) {
+            return Err(format!(
+                "`[registries]` gives `{}` two credential helpers, `{other}` and `{helper}`, but a \
+                 build logs in to a registry with one: keep one of them",
+                registry.address
+            ));
+        }
+    }
+    Ok(helpers)
 }
 
 fn controllers_target(

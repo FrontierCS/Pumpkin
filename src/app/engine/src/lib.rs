@@ -12,7 +12,7 @@ pub mod inputs;
 pub mod prune;
 mod registry;
 
-pub use build::buildkit::{BuildKit, BuildKitConfig, BuildKitHost, PendingBuild, TryStarted};
+pub use build::buildkit::{BuildKit, BuildKitHost, PendingBuild, TryStarted};
 pub use build::{
     Building, Built, Hold, PreparedBuild, Recipe, RegistryTarget, RegistryTargets, cancel_all,
     sweep_dir, try_finish,

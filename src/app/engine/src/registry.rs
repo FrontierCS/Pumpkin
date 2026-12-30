@@ -244,11 +244,16 @@ impl TryFrom<String> for RepositoryName {
 pub struct CredentialHelper(String);
 
 impl CredentialHelper {
+    /// Why it gives no login for `registry`, if it gives none.
+    pub fn check(&self, registry: &RegistryAddress) -> Result<(), String> {
+        helper::get(self, registry).map(drop)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    fn program(&self) -> String {
+    pub fn program(&self) -> String {
         format!("docker-credential-{}", self.0)
     }
 }

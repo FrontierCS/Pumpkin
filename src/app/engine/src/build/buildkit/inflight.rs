@@ -11,8 +11,8 @@ use schema::ir::Image;
 use stdx::{Context as _, WaitError};
 
 use super::{
-    BuildKit, RegistryTargets, collect_helpers, local_image_name, local_output_spec,
-    lookup_registry_targets, registry_output_spec,
+    BuildKit, RegistryTargets, local_image_name, local_output_spec, lookup_registry_targets,
+    registry_output_spec,
 };
 use crate::Platform;
 use crate::build::{
@@ -208,13 +208,12 @@ impl BuildKit {
         pending: PendingBuild,
     ) -> Result<TryStarted, WaitError> {
         let given = pending.prepared.given_built(&pending.contexts);
-        let (output_spec, helpers, prefer_local, output) = match pending.target {
+        let (output_spec, prefer_local, output) = match pending.target {
             ExportTarget::Containerd(_) => {
                 let name = local_image_name(&pending.prepared.repository, &digest);
                 let spec = local_output_spec(&name);
                 (
                     spec,
-                    BTreeMap::new(),
                     true,
                     BuildOutput::Containerd {
                         name,
@@ -224,10 +223,8 @@ impl BuildKit {
             }
             ExportTarget::Registry(targets) => {
                 let spec = registry_output_spec(&targets, &digest);
-                let helpers = collect_helpers(&targets, &given);
                 (
                     spec,
-                    helpers,
                     false,
                     BuildOutput::Registry {
                         targets: Box::new(targets),
@@ -241,7 +238,6 @@ impl BuildKit {
             recipe: &pending.prepared.recipe,
             given: &given,
             output_spec: &output_spec,
-            helpers: &helpers,
             prefer_local,
             platform: &pending.platform,
         };
@@ -251,6 +247,7 @@ impl BuildKit {
                 scratch,
                 shown,
                 output,
+                self.helpers.clone(),
                 pending.lock_file,
             ))),
             Err(error) => scratch.remove(Err(error)).map_err(WaitError::Failed),
