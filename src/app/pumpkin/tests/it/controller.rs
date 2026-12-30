@@ -156,7 +156,7 @@ dd oflag=nonblock count=0 status=none >&2
 while :; do
     case $1 in
         -o) shift 2 ;;
-        -G) exit 0 ;;
+        -G) [ ! -f "$dir/misconfigured" ]; exit ;;
         *) break ;;
     esac
 done
@@ -168,6 +168,10 @@ first=$(printf '%s\n' "$command" | head --lines=1)
 printf '%s\n' "$first" >> "$dir/scripts"
 calls=$(wc --lines < "$dir/scripts")
 if [ -f "$dir/before-$calls" ]; then sh "$dir/before-$calls"; rm "$dir/before-$calls"; fi
+if [ -f "$dir/misconfigured" ]; then
+    echo "config: terminating, 1 bad configuration options" >&2
+    exit 255
+fi
 if [ -f "$dir/off" ]; then
     echo "ssh: connect to host ${at#*@} port 22: Connection timed out" >&2
     exit 255
@@ -2110,6 +2114,24 @@ fn a_failing_start_ends_a_wait_unless_it_had_a_link() {
     assert!(!scratch.0.join("bin/leaving").exists());
 }
 
+#[test]
+fn a_misconfigured_ssh_is_no_controller_that_is_off() {
+    let scratch = Scratch::new();
+    let client = set_up_client(&scratch);
+    turned_off(&scratch, 2);
+    scratch.write("bin/misconfigured", "");
+    let id = "20261107-120000-1b8a0001";
+    for args in [&["ls"][..], &["show", id], &["cancel", id]] {
+        let ran = on_client(&scratch, &client, args).output().unwrap();
+        assert_eq!(ran.status.code(), Some(1), "{args:?}: {ran:?}");
+        let said = String::from_utf8(ran.stderr).unwrap();
+        assert!(said.contains("bad configuration options"), "{said}");
+        assert!(!said.contains("may be off"), "{said}");
+    }
+    let off = fs::read_to_string(scratch.0.join("bin/off")).unwrap();
+    assert_eq!(off.lines().count(), 2, "`start` ran");
+}
+
 fn turned_off(scratch: &Scratch, starts: usize) {
     let bin = scratch.0.join("bin");
     let config = "client/.config/pumpkin/pumpkin.toml";
@@ -3255,6 +3277,10 @@ fn view_starts_a_controller_only_when_asked_to() {
     let off = served.ask("GET", "/api/runs", &[]);
     let still_off = served.ask("GET", "/api/runs", &[]);
     assert_eq!(off, still_off);
+    scratch.write("bin/misconfigured", "");
+    let (status, said) = served.ask("GET", "/api/runs", &[]);
+    assert!(status.contains("502"), "{status}: {said}");
+    fs::remove_file(scratch.0.join("bin/misconfigured")).unwrap();
     let down: serde_json::Value = serde_json::from_str(&off.1).unwrap();
     let start = down["start"].as_str().unwrap();
     let page = format!("http://127.0.0.1:{}", served.port);
