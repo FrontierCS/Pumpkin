@@ -14,8 +14,8 @@ program! {
     src "./src/cli/admin/flags.rs"
     cmd pumpkin-admin ("Administer a Pumpkin controller", "controller.md", None) {
         cmd install ("Install the controller host's software as root", "controller.md#installing") {}
-        cmd idle ("Stop an idle controller", "controller.md#the-controllers-own-commands") {}
-        cmd members ("Refresh the members' SSH keys", "controller.md#the-controllers-own-commands") {}
+        cmd idle ("Stop an idle controller as root", "controller.md#the-controllers-own-commands") {}
+        cmd members ("Refresh the members' SSH keys as root", "controller.md#the-controllers-own-commands") {}
         cmd release ("Sync the pinned controller release as root", "controller.md#the-controllers-own-commands") {}
         cmd active ("List active jobs as root", "controller.md#the-controllers-own-commands") {
             [optional --wait] "Wait until no jobs remain.";

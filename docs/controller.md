@@ -29,7 +29,7 @@ From the directory containing a member's launcher, run `./pumpkin ls --controlle
 
 The installer sets up a systemd timer for each command that the controller runs by itself. A member's `pumpkin ls` names those that fail:
 
-- `pumpkin-admin members` refreshes the members' keys. Run it yourself to refresh them immediately.
+- `pumpkin-admin members` refreshes the members' keys. Run it yourself, as root, to refresh them immediately.
 - `pumpkin-admin release`, with `own_machine`, updates the controller to the release that its settings pin.
 - `pumpkin-admin idle`, with `own_machine`, powers it off after 30 minutes without a job, a login other than a member's, or a member's request that works on a run. `ls`, `show` and an open page of `view` don't count.
 

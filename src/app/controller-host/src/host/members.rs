@@ -11,6 +11,7 @@ const DIR: &str = "/etc/ssh/pumpkin";
 pub const MEMBERS: &str = "/etc/ssh/pumpkin/members";
 
 pub fn members() -> Result<Exit, String> {
+    super::as_root("members")?;
     copy(&Deployment::read()?)?;
     Ok(Exit::Success)
 }

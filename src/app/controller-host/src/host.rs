@@ -65,13 +65,17 @@ const SSHD: [(&str, &str); 2] = [
     ),
 ];
 
-pub fn install() -> Result<Exit, String> {
-    if !rustix::process::geteuid().is_root() {
-        return Err(
-            "this `pumpkin-admin install` doesn't run as root: run it as root, as with sudo"
-                .to_owned(),
-        );
+fn as_root(command: &str) -> Result<(), String> {
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
     }
+    Err(format!(
+        "this `pumpkin-admin {command}` doesn't run as root: run it as root, as with sudo"
+    ))
+}
+
+pub fn install() -> Result<Exit, String> {
+    as_root("install")?;
     let deployment = Deployment::read()?;
     deployment.refuse_unknown()?;
     // First, so that a release that can't read them leaves the one before in place.
@@ -97,17 +101,13 @@ pub fn install() -> Result<Exit, String> {
 }
 
 pub fn idle() -> Result<Exit, String> {
+    as_root("idle")?;
     Deployment::owned()?;
     idle::idle()
 }
 
 pub fn release() -> Result<Exit, String> {
-    if !rustix::process::geteuid().is_root() {
-        return Err(
-            "this `pumpkin-admin release` doesn't run as root: run it as root, as with sudo"
-                .to_owned(),
-        );
-    }
+    as_root("release")?;
     release::release(&Deployment::owned()?)
 }
 
