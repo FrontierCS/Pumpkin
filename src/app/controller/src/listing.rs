@@ -22,7 +22,7 @@ pub fn ls(
 ) -> Result<Exit, String> {
     let reached = Reached::reach(client);
     let name = &reached.name;
-    let build = Build::of_this("expected to send it to the controller, to list the runs there")?;
+    let build = Build::of_this()?;
     let now = progress::now();
     let since = progress::listed_since(prefixes, all, now);
     let answers = if_on(|| answered(&reached, &build, prefixes, all));

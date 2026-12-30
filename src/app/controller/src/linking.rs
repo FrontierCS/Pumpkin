@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use std::{fs, mem, thread};
 
@@ -11,6 +10,7 @@ use schema::ir::Sha256Digest;
 use stdx::terminal::Text;
 use stdx::{Context as _, Deadline};
 use voice::{advise, say};
+use workspace::SELF_EXE;
 
 use super::{CONNECT_TIMEOUT, Reached, SHORT_TIMEOUT, when};
 use crate::link::Link;
@@ -22,15 +22,13 @@ const COMING: Duration = Duration::from_mins(5);
 const ANSWERING: Duration = Duration::from_mins(3);
 
 pub struct Build {
-    pumpkin: PathBuf,
     pub digest: Sha256Digest,
 }
 
 impl Build {
-    pub fn of_this(expected: &str) -> Result<Self, String> {
-        let pumpkin = workspace::exe(expected)?;
-        let (digest, _) = manifest::file_sha256(&pumpkin)?;
-        Ok(Self { pumpkin, digest })
+    pub fn of_this() -> Result<Self, String> {
+        let (digest, _) = manifest::file_sha256(SELF_EXE.as_ref())?;
+        Ok(Self { digest })
     }
 }
 
@@ -380,8 +378,7 @@ fn install(reached: &Reached, build: &Build) -> Result<(), Unlinked> {
     say(format_args!(
         "controller `{name}` has no serve of this pumpkin: installing it there"
     ));
-    let pumpkin = &build.pumpkin;
-    let bytes = fs::read(pumpkin).context(pumpkin.display())?;
+    let bytes = fs::read(SELF_EXE).context(SELF_EXE)?;
     let mut ssh = reached.ssh(&[], &installing(&build.digest));
     let how = Run::new(Bound::Within(SHORT_TIMEOUT)).input(&bytes);
     match process::run(&mut ssh, how) {
@@ -419,7 +416,7 @@ made=$(mktemp --directory .made.XXXXXX) || exit 1
 trap 'rm --recursive --force "$made"' EXIT
 cat > "$made/{pumpkin}" || exit 1
 if ! printf '%s  {pumpkin}\n' {hex} | (cd "$made" && sha256sum --check --status); then
-    echo "the pumpkin that arrived differs from the one that this pumpkin hashed, as it changed while it was sent: run the command again" >&2
+    echo "the pumpkin that arrived isn't whole: run the command again" >&2
     exit 1
 fi
 chmod 0555 "$made/{pumpkin}" || exit 1
