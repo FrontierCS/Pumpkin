@@ -94,7 +94,7 @@ aws ec2-instance-connect ssh --region "$region" --instance-id "$id" --os-user ub
 3. Within a minute the controller loads the list. If it can't, it keeps the last one, and [`ls` says so](#checking-a-deployment).
 4. The member configures the client with the [team outputs](#what-the-outputs-feed), and runs `./pumpkin view` from a task repository pinned to the release. It starts the controller if that is off, stops at the unknown host key, and names the `ssh` command that shows it. The member runs that, accepts the key if its fingerprint is that one, and runs `./pumpkin view` again.
 
-**Revoke a key.** The administrator removes its line and applies. Within a minute the controller refuses new logins with that key. Open connections stay open, but an idle `serve` connection closes after a minute.
+**Revoke a key.** The administrator removes its line and applies. Within a minute the controller refuses new logins with that key. Open connections stay open, but an idle `serve` connection closes after a minute. One behind a visible list of runs in `view` is never idle.
 
 If a former member may be hostile, replace the controller and its data volumes, because they had root access. Follow the [cutover](#cutover) with `-replace=module.pumpkin.aws_instance.controller`, `-replace=module.pumpkin.aws_ebs_volume.controller`, and `-replace=module.pumpkin.aws_ebs_volume.engine`. This deletes the run records, SSH host key, BuildKit's cache, and build staging. Also have members rotate the upstream keys and Modal tokens that their jobs sent while that member was admitted. A run sent before a member replaces an upstream key or a Modal token keeps using the old one until it ends.
 
