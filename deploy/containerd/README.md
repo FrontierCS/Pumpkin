@@ -1,6 +1,6 @@
 # Containerd deployment
 
-This page is for the administrator running a team's Pumpkin [controller](../../docs/glossary.md#controller) in one privileged container on a dedicated Linux x86-64 host. Members use the same `pumpkin` commands as on an [EC2 controller](../../docs/examples/aws/controller/README.md), but jobs run on the controller's own containerd and BuildKit daemons without any cloud service.
+This page is for the administrator running a team's Pumpkin [controller](../../docs/glossary.md#controller) in one privileged container on a dedicated Linux x86-64 host. Jobs run on the controller's own containerd and BuildKit daemons, without any cloud service.
 
 ## Trust
 

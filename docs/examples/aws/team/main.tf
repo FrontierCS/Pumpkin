@@ -39,6 +39,9 @@ module "pumpkin" {
     bob = ["ssh-ed25519 not+a+key/put+the+one+of+bobs+machine+here++++++++++++++++++++++++++ bob"]
   }
   pumpkin_release = var.pumpkin_release
+
+  # Without sandboxes on EC2, leave out this line and `sandboxes.tf`.
+  settings = module.sandboxes.settings
 }
 
 # No default, so that `terraform plan` asks for it, while `terraform validate` needs none.

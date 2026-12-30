@@ -2,7 +2,7 @@
 
 For whoever wants sandboxes to run in a place that Pumpkin doesn't know, such as their own cloud: write a program for it, in the language that the place's own library is in. Any release may change what this guide says.
 
-Start from [pumpkin-docker](../src/providers/docker/src/main.rs), which Pumpkin ships.
+Start from one of the [examples](examples/README.md), each one file of Python, or in Rust from [pumpkin-docker](../src/providers/docker/src/main.rs).
 
 Pumpkin runs the program once for each call, as `<program> <call> <request>`, with the request in one argument of JSON. A [JSON Schema](provider-programs.schema.json) describes each request and answer.
 
@@ -40,7 +40,7 @@ settings = { size = "large" }
 
 The program exits with 0 once it has done what it is asked. Otherwise it says on its standard error why not, and what to do, and exits with another status. An agent may read that, so put no secret there. The last 4 KiB, progress included, become the run's reason.
 
-- **Many calls run at once,** in any directory, with `HOME`, `PATH` and what the table's [`environment`](configuration.md#keys) names.
+- **Many calls run at once,** in any directory, with `HOME`, `PATH` and what the table's [`environment`](configuration.md#keys) names. A hundred that each load a large library fill the machine. So take a file lock around what needs it, and wait for the lock before you load it, as [an example](examples/aws/sandboxes/pumpkin-ec2) does.
 - **A process that you leave behind** needs a session of its own, such as by `setsid`, as Pumpkin ends a call by its process group. It has to close the standard output and error, which Pumpkin reads to their end. And a controller's job lasts until it has exited.
 
 ## Check
@@ -90,7 +90,7 @@ It can't see two ways out that you have to close: to the machine that the contai
 
 Execute `command` in `container`, and carry its standard input and output, byte by byte and without a terminal. If you can, run it as another user than the image's, such as `65534:65534`, so that the role's commands can't kill it. That takes a kernel that keeps users apart: in gVisor, they can still end the container's first process.
 
-A session can take hours, mostly silent, and a run may hold hundreds at once. So if a small program can carry it, such as `ssh`, let that replace yours.
+A session can take hours, mostly silent, and a run may hold hundreds at once. So if a small program can carry it, such as `ssh`, let that replace yours. If only a large library can, let one process carry all sessions of a run, behind a small one for each.
 
 - **When the input ends,** end that of `command`. It then exits, and the sandbox with it.
 - **When the connection dies without a word,** have both sides notice within three minutes. Here, the program exits, or the run waits until its deadline. There, the input of `command` ends, and the sandbox with it. If your platform takes longer, the sandbox runs on that long, and is paid for, so tell your users. For `ssh`, set `ServerAliveInterval` here and `ClientAliveInterval` in the `sshd_config` there.

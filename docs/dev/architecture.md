@@ -28,6 +28,8 @@ rg --no-heading '^description' --glob Cargo.toml src
 
 A crate under `src/libs/` depends on no crate of the workspace outside that directory, except in its tests, so any crate can use it. The rest of the workspace knows a provider only through `provider::Provider`, so only the crates that choose among the providers depend on a provider's crate. A provider that is a program, as Docker's is, depends on libraries alone, such as `provider-calls`, which defines [what it is asked](../provider-programs.md), and no crate depends on it.
 
+Pumpkin ships what needs no account, and no cloud holds up its tests or a release. So a cloud's program and deployment are an [example](../examples/README.md), which people copy and own.
+
 ## Cross-cutting concerns
 
 ### Boundaries

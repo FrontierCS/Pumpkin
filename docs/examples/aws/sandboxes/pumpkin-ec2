@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "boto3==1.45.10",
+#     # What it needs, named too, so that no later release runs unseen.
+#     "botocore==1.45.10",
+#     "jmespath==1.1.0",
+#     "python-dateutil==4.0.0",
+#     "s3transfer==0.19.5",
+#     "tzdata==2026.6",
+#     "urllib3==2.8.1",
+# ]
+# ///
+"""Runs each sandbox's containers in Docker, on an EC2 instance of its own.
+
+`create` makes keys in `~/.cache/pumpkin-ec2/<id>`, by which `session` reaches the instance.
+
+A process that has loaded boto3 holds 50 MB, and many sandboxes start or end at once. So this file
+runs itself again with boto3 for what asks AWS, a few at a time, and does all the waiting without.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+HAS_BOTO3 = sys.argv[1] == "--has-boto3"
+if HAS_BOTO3:
+    import boto3
+    import botocore.session
+    from botocore.config import Config
+    from botocore.exceptions import BotoCoreError, ClientError, HTTPClientError
+    from botocore.exceptions import ConnectionError as Unreached
+
+
+class Settings(NamedTuple):
+    timers: str
+    timer_role: str
+    pull_role: str
+    profile: str | None = None
+    # Of a class, so a delete gets neither.
+    template: str = ""
+    version: int = 0
+
+
+# So many have boto3 at once, of each call by itself: a launch that waits for room must not hold up
+# the delete that makes it.
+TURNS = 16
+
+# The status of a process with boto3 if AWS can't do yet what it asked.
+NOT_YET = 75
+
+# There while EC2 may have launched an instance that it doesn't list yet, even if `create` is
+# killed. `delete` then looks for longer.
+LAUNCHING = "launching"
+
+# AWS's CLI waits as long for EC2 to list an instance:
+# https://github.com/aws/aws-cli/blob/1e29ade904104db39b204e32edb566b008140f23/awscli/botocore/data/ec2/2016-11-15/waiters-2.json#L4-L7
+LISTS_WITHIN_SECONDS = 200
+
+# Together under the three minutes that Pumpkin gives a dead connection.
+ASKS_EVERY = 15
+ASKS = 9
+
+RUNS = "pumpkin: this instance runs, and soon takes connections"
+
+# By one of its timers, AWS's image for Cloud9 updates Docker, which would end the containers. By
+# the agent of Systems Manager, an account may give each instance a role, or open a shell there.
+PREPARE = r"""
+mkdir --parents /run/systemd/system/timer.d
+printf '[Unit]\nConditionPathExists=!/\n' > /run/systemd/system/timer.d/none.conf
+systemctl mask --no-reload amazon-ssm-agent
+systemctl daemon-reload
+systemctl stop '*.timer' amazon-ssm-agent
+echo "$1" > /dev/console
+"""
+
+# After an hour without a container, `docker wait` fails, and the instance ends: a create that was
+# killed may have left it. It holds no `${}`, which systemd would fill in.
+END = """
+for _ in $(seq 3600); do [ -e /home/pumpkin/started ] && break; sleep 1; done
+docker wait "$1"
+# For the session, which may still say what became of it.
+sleep 2
+poweroff
+"""
+
+# The login is gone before a container runs.
+PULL = """
+echo "the instance has booted, and pulls the images" >&2
+DOCKER_CONFIG=$(mktemp -d)
+export DOCKER_CONFIG
+cat > "$DOCKER_CONFIG/config.json"
+for image; do
+    docker pull --quiet "$image" > /dev/null &
+    pulls="$pulls $!"
+done
+for pull in $pulls; do wait "$pull"; done
+rm -r "$DOCKER_CONFIG"
+"""
+
+
+def main() -> None:
+    call, request = sys.argv[-2], json.loads(sys.argv[-1])
+    directory = Path.home() / ".cache/pumpkin-ec2" / request["id"]
+    if call == "session":
+        # In place of this process, so that no Python stays for as long as the session does.
+        os.execvp("ssh", ssh(directory, session_script(request)))
+    if call == "create":
+        return create(request, directory)
+    if not HAS_BOTO3:
+        sys.exit(ask_aws(call, request).returncode)
+    try:
+        settings = Settings(**request["settings"])
+    except TypeError as wrong:
+        sys.exit(f"the provider's settings don't fit this program: {wrong}")
+    calls = {"check": check, "launch": launch, "look": look, "delete": delete}
+    try:
+        calls[call](settings, request, directory)
+    except (BotoCoreError, ClientError) as error:
+        sys.exit(str(error))
+
+
+def ask_aws(call: str, request: dict, stdout=None) -> subprocess.CompletedProcess:
+    """Runs this file again with boto3, in its turn, until AWS has done or refused the `call`."""
+    turns = Path.home() / ".cache/pumpkin-ec2/turns"
+    turns.mkdir(mode=0o700, parents=True, exist_ok=True)
+    while True:
+        with open(turns / f"{call}-{random.randrange(TURNS)}", "w") as turn:
+            fcntl.flock(turn, fcntl.LOCK_EX)
+            command = [python_with_boto3(), __file__, "--has-boto3", call, json.dumps(request)]
+            asked = subprocess.run(command, stdout=stdout, text=True)
+        if asked.returncode != NOT_YET:
+            return asked
+        time.sleep(random.uniform(5, 10))
+
+
+def python_with_boto3() -> str:
+    """The interpreter of the environment that `uv` makes, with what this file's first lines name."""
+    # Rather than `uv run`, which would stay beside it.
+    script = ["--no-config", "--script", __file__]
+    sync = ["uv", "sync", "--quiet", *script]
+    try:
+        # `uv` asks PyPI again every ten minutes even for what it has, and a delete can't wait for
+        # PyPI.
+        if subprocess.run([*sync, "--offline"], stderr=subprocess.DEVNULL).returncode:
+            subprocess.run(sync, check=True)
+        found = subprocess.run(["uv", "python", "find", *script], stdout=subprocess.PIPE, text=True)
+    except FileNotFoundError:
+        sys.exit(
+            "this program gets boto3 by `uv`, which isn't in the PATH: install it, as "
+            "https://docs.astral.sh/uv/ says"
+        )
+    except subprocess.CalledProcessError:
+        sys.exit("`uv` didn't get boto3")
+    return found.stdout.strip()
+
+
+def create(request: dict, directory: Path) -> None:
+    directory.mkdir(mode=0o700, parents=True)
+    for key in ("host", "admitted"):
+        make = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", directory / key]
+        subprocess.run(make, check=True)
+    launched = ask_aws("launch", request, stdout=subprocess.PIPE)
+    if launched.returncode:
+        sys.exit(launched.returncode)
+    address, login = json.loads(launched.stdout)
+    write_ssh_config(directory, address)
+    images = sorted({container["image"] for container in request["containers"]})
+    script = f"set -e -- {shlex.join(images)}{PULL}{create_script(request)}"
+    looked = time.monotonic()
+    while True:
+        if takes_connections(address):
+            status = subprocess.run(ssh(directory, script), input=login, text=True).returncode
+            if status == 0:
+                return
+            # `sshd` takes connections before it admits anybody.
+            if status != 255:
+                sys.exit("starting the containers on the instance failed")
+        elif time.monotonic() - looked > 60:
+            looked = time.monotonic()
+            if ask_aws("look", request).returncode:
+                sys.exit(1)
+        time.sleep(0.1)
+
+
+def check(settings: Settings, request: dict, _: Path) -> None:
+    aws = reach(settings)
+    lent_to_pull(aws, settings)
+    try:
+        once(aws).run_instances(**launch_of(settings), DryRun=True)
+    except ClientError as answer:
+        # EC2's answer if it would launch the instance:
+        # https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html
+        if answer.response["Error"]["Code"] != "DryRunOperation" and not may_pass(answer):
+            raise
+    print(json.dumps({"version": 1}))
+
+
+def launch(settings: Settings, request: dict, directory: Path) -> None:
+    """Prints the address of the instance that it launches, and the login that it pulls with."""
+    aws = reach(settings)
+    instance = run_instance(once(aws), settings, request, directory)
+    set_timer(aws, settings, request, instance["InstanceId"])
+    aws.client("ec2").get_waiter("instance_exists").wait(
+        Filters=named(request), WaiterConfig={"Delay": 1, "MaxAttempts": LISTS_WITHIN_SECONDS}
+    )
+    (directory / LAUNCHING).unlink()
+    ecr = aws.client("ecr", **lent_to_pull(aws, settings))
+    token = ecr.get_authorization_token()["authorizationData"][0]["authorizationToken"]
+    registry = request["containers"][0]["image"].split("/")[0]
+    login = json.dumps({"auths": {registry: {"auth": token}}})
+    address = instance["PrivateIpAddress"]
+    say(f"waiting for the instance {instance['InstanceId']} at {address} to boot")
+    print(json.dumps([address, login]))
+
+
+def look(settings: Settings, request: dict, _: Path) -> None:
+    """Says why the instance takes no connection yet, and fails if it never will."""
+    ec2 = reach(settings).client("ec2")
+    for instance in described(ec2, request):
+        if has_ended(instance):
+            # As EC2 takes a launch and then ends the instance if the account has no room for its
+            # volumes, or may not use their key.
+            sys.exit(f"the instance ended before its sandbox ran: {state(instance)}")
+        output = {}
+        # Not each instance type shows it while the instance runs.
+        with contextlib.suppress(ClientError):
+            output = ec2.get_console_output(InstanceId=instance["InstanceId"], Latest=True)
+        lines = [line for line in output.get("Output", "").splitlines() if line.strip()]
+        if lines:
+            say("\n".join(["its console ends:", *lines[-5:]]))
+        if any(RUNS in line for line in lines):
+            say(
+                "it runs, but this machine doesn't reach its port 22: run the driver on one in "
+                "its VPC, and in the security group that the Terraform module has as `driver`'s"
+            )
+
+
+def delete(settings: Settings, request: dict, directory: Path) -> None:
+    aws = reach(settings)
+    _, account, timers = place(settings)
+    reached = aws.client("sts").get_caller_identity()["Account"]
+    if reached != account:
+        sys.exit(f"the credentials are of the AWS account {reached}, and `timers` names {account}")
+    ec2 = aws.client("ec2")
+    instances = described(ec2, request)
+    launching = directory / LAUNCHING
+    if not instances and launching.exists():
+        if time.time() - launching.stat().st_mtime < LISTS_WITHIN_SECONDS:
+            say("waiting for EC2 to list the instance that it was asked for")
+            sys.exit(NOT_YET)
+    found = []
+    for instance in instances:
+        if not has_ended(instance):
+            terminate(ec2, instance["InstanceId"])
+        # Without an instance, the timer stays, as it may have to end one that EC2 lists later.
+        with contextlib.suppress(BotoCoreError, ClientError):
+            aws.client("scheduler").delete_schedule(Name=request["id"], GroupName=timers)
+        found.append(state(instance))
+    shutil.rmtree(directory, ignore_errors=True)
+    print(json.dumps({"found": ", ".join(found) or None}))
+
+
+def create_script(request: dict) -> str:
+    id, containers = request["id"], request["containers"]
+    script = []
+    if len(containers) == 1:
+        network = ["--network=none"]
+    else:
+        network = [f"--network={id}"]
+        # So that the instance has no address there, nor one by IPv6.
+        closed = ["--internal", "--opt=com.docker.network.bridge.inhibit_ipv4=true", "--ipv6=false"]
+        script.append(["docker", "network", "create", *closed, id])
+    limits = [
+        f"--cpus={request['cpu_millis'] / 1000}",
+        f"--memory={request['memory_bytes']}",
+        f"--memory-swap={request['memory_bytes']}",
+        "--pids-limit=4096",
+    ]
+    for container in containers:
+        name = container["name"]
+        run = ["docker", "run", "--detach", f"--name={id}.{name}", *limits, *network]
+        if len(containers) > 1:
+            run.append(f"--network-alias={name}")
+        script.append([*run, container["image"], *container["command"]])
+    lines = [f"{shlex.join(command)} > /dev/null" for command in script]
+    return "\n".join([*lines, "touch /home/pumpkin/started"])
+
+
+def session_script(request: dict) -> str:
+    name = request["container"]
+    container = f"{request['id']}.{name}"
+    # Not the role's user, whose commands could kill the session.
+    run = ["docker", "exec", "--interactive", "--user=65534:65534", container, *request["command"]]
+    # Docker takes a moment to notice that a container has ended.
+    return f"""
+{shlex.join(run)} && exit
+sleep 0.5
+{{
+    docker ps --all --filter='name=^{container}$' --format='{name} {{{{.Status}}}}'
+    docker logs --tail=5 '{container}'
+}} >&2
+exit 1
+"""
+
+
+def reach(settings: Settings) -> boto3.Session:
+    region, _, _ = place(settings)
+    core = botocore.session.Session(profile=settings.profile)
+    core.set_config_variable("region", region)
+    # By its one try of a second, a third of 170 calls that began together found no credentials.
+    core.set_config_variable("metadata_service_num_attempts", 10)
+    # Pumpkin ends a call that takes too long.
+    retries = {"mode": "standard", "total_max_attempts": 1000}
+    core.set_default_client_config(Config(connect_timeout=5, read_timeout=30, retries=retries))
+    core.register("needs-retry", refused)
+    return boto3.Session(botocore_session=core)
+
+
+def place(settings: Settings) -> tuple:
+    arn = re.fullmatch(r"arn:.+:scheduler:(.+):(\d+):schedule-group/(.+)", settings.timers)
+    if not arn:
+        sys.exit(
+            f"`timers` is `{settings.timers}`: give the ARN of a schedule group, such as "
+            "`arn:aws:scheduler:us-west-1:123456789012:schedule-group/pumpkin`"
+        )
+    return arn.groups()
+
+
+def refused(response, caught_exception, attempts: int, endpoint, **_) -> float | None:
+    """Says why AWS didn't do what it was asked, and returns when boto3 asks again.
+
+    It does so by itself, but not after a 403. For minutes after a right was given, some of AWS's
+    hosts don't know it, and another connection may lead to one that does.
+    """
+    if caught_exception:
+        say(caught_exception)
+    elif response[0].status_code >= 300:
+        say(f"AWS answered {response[1]['Error']['Code']}")
+        if response[0].status_code == 403 and attempts <= 5:
+            endpoint.close()
+            return random.random() * attempts
+    return None
+
+
+def lent_to_pull(aws: boto3.Session, settings: Settings) -> dict:
+    """The credentials of the role that may only pull the images, as an instance gets its login."""
+    lent = aws.client("sts").assume_role(
+        RoleArn=settings.pull_role, RoleSessionName="pumpkin", DurationSeconds=900
+    )["Credentials"]
+    return {
+        "aws_access_key_id": lent["AccessKeyId"],
+        "aws_secret_access_key": lent["SecretAccessKey"],
+        "aws_session_token": lent["SessionToken"],
+    }
+
+
+def once(aws: boto3.Session):
+    """A client that asks EC2 for a launch once, as `run_instance` has to know of each answer."""
+    return aws.client("ec2", config=Config(retries={"total_max_attempts": 1}))
+
+
+def may_pass(refusal: ClientError) -> bool:
+    """Whether EC2 may launch the instance later. The end of any other in the account makes room."""
+    status = refusal.response["ResponseMetadata"]["HTTPStatusCode"]
+    return status >= 500 or refusal.response["Error"]["Code"] == "VcpuLimitExceeded"
+
+
+def is_no_launch(refusal: ClientError) -> bool:
+    # EC2 counts these two among its own errors:
+    # https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html
+    sure = ("RequestLimitExceeded", "InsufficientInstanceCapacity")
+    status = refusal.response["ResponseMetadata"]["HTTPStatusCode"]
+    return status < 500 or refusal.response["Error"]["Code"] in sure
+
+
+def launch_of(settings: Settings) -> dict:
+    template = {"LaunchTemplateId": settings.template, "Version": str(settings.version)}
+    return {"MinCount": 1, "MaxCount": 1, "LaunchTemplate": template}
+
+
+def run_instance(ec2, settings: Settings, request: dict, directory: Path) -> dict:
+    tags = [{"Key": "Name", "Value": request["id"]}]
+    asked = {
+        **launch_of(settings),
+        "ClientToken": request["id"],
+        "InstanceInitiatedShutdownBehavior": "terminate",
+        "TagSpecifications": [
+            {"ResourceType": "instance", "Tags": tags},
+            {"ResourceType": "volume", "Tags": tags},
+        ],
+        "UserData": user_data(directory, request),
+    }
+    launching = directory / LAUNCHING
+    for _ in range(5):
+        unsure = launching.exists()
+        launching.touch()
+        try:
+            return ec2.run_instances(**asked)["Instances"][0]
+        except ClientError as refusal:
+            # An error of EC2's own may hide a launch, and so may an answer that got lost before.
+            if not unsure and is_no_launch(refusal):
+                launching.unlink()
+            if not may_pass(refusal):
+                raise
+            say(refusal)
+        except (Unreached, HTTPClientError):
+            # The next answers for this one too, by its token.
+            pass
+        time.sleep(random.uniform(1, 4))
+    sys.exit(NOT_YET)
+
+
+def user_data(directory: Path, request: dict) -> str:
+    host, host_public, admitted = (
+        (directory / name).read_text() for name in ("host", "host.pub", "admitted.pub")
+    )
+    main = f"{request['id']}.main"
+    # The sessions begin together, and by default `sshd` refuses some of so many.
+    sshd_config = f"""
+MaxStartups 1000
+ClientAliveInterval {ASKS_EVERY}
+ClientAliveCountMax {ASKS}
+"""
+    config = {
+        "bootcmd": [
+            ["sh", "-c", PREPARE, "sh", RUNS],
+            # Without `--no-block`, this would wait for what systemd starts only once this is over.
+            ["systemd-run", "--no-block", "--unit=pumpkin-end", "sh", "-c", END, "sh", main],
+        ],
+        "ssh_keys": {"ed25519_private": host, "ed25519_public": host_public},
+        "users": [
+            {"name": "pumpkin", "groups": "docker", "ssh_authorized_keys": [admitted.strip()]},
+        ],
+        "write_files": [
+            {"path": "/etc/ssh/sshd_config.d/00-pumpkin.conf", "content": sshd_config},
+        ],
+    }
+    return f"#cloud-config\n{json.dumps(config)}"
+
+
+def set_timer(aws: boto3.Session, settings: Settings, request: dict, instance: str) -> None:
+    _, _, timers = place(settings)
+    # A schedule may start at any second of its minute.
+    at = -(-request["until_unix_seconds"] // 60) * 60
+    aws.client("scheduler").create_schedule(
+        Name=request["id"],
+        GroupName=timers,
+        ScheduleExpression=time.strftime("at(%Y-%m-%dT%H:%M:%S)", time.gmtime(at)),
+        FlexibleTimeWindow={"Mode": "OFF"},
+        ActionAfterCompletion="DELETE",
+        Target={
+            "Arn": "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances",
+            "RoleArn": settings.timer_role,
+            "Input": json.dumps({"InstanceIds": [instance]}),
+        },
+    )
+
+
+def named(request: dict) -> list:
+    return [{"Name": "tag:Name", "Values": [request["id"]]}]
+
+
+def described(ec2, request: dict) -> list:
+    reservations = ec2.describe_instances(Filters=named(request))["Reservations"]
+    return [instance for of in reservations for instance in of["Instances"]]
+
+
+def has_ended(instance: dict) -> bool:
+    return instance["State"]["Name"] in ("shutting-down", "terminated")
+
+
+def state(instance: dict) -> str:
+    why = instance.get("StateReason", {}).get("Message")
+    return f"{instance['State']['Name']}: {why}" if why else instance["State"]["Name"]
+
+
+def terminate(ec2, instance: str) -> None:
+    try:
+        ec2.terminate_instances(InstanceIds=[instance], SkipOsShutdown=True)
+    except ClientError as refusal:
+        # Some instance types, such as `t2.small`, refuse to skip it.
+        if "SkipOsShutdown" not in str(refusal):
+            raise
+        ec2.terminate_instances(InstanceIds=[instance])
+
+
+def write_ssh_config(directory: Path, address: str) -> None:
+    (directory / "known_hosts").write_text(f"machine {(directory / 'host.pub').read_text()}")
+    (directory / "ssh_config").write_text(f"""
+HostName {address}
+HostKeyAlias machine
+User pumpkin
+IdentityFile "{directory}/admitted"
+IdentitiesOnly yes
+UserKnownHostsFile "{directory}/known_hosts"
+GlobalKnownHostsFile none
+StrictHostKeyChecking yes
+BatchMode yes
+ConnectTimeout 30
+ServerAliveInterval {ASKS_EVERY}
+ServerAliveCountMax {ASKS}
+""")
+
+
+def ssh(directory: Path, script: str) -> list:
+    return ["ssh", "-F", str(directory / "ssh_config"), "machine", script]
+
+
+def takes_connections(address: str) -> bool:
+    try:
+        socket.create_connection((address, 22), timeout=1).close()
+    except OSError:
+        return False
+    return True
+
+
+def say(line: object) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+if __name__ == "__main__":
+    main()

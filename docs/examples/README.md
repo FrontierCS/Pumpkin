@@ -1,6 +1,6 @@
 # Pumpkin examples
 
-These tasks show Pumpkin's features. Start with Hello, which the README's [Start](../../README.md#start) runs on local containerd and BuildKit. `./pumpkin examples` lists them all, and the text at the top of each entry file says what the task does and needs. For a task that takes `--arg model=<name>`, the `api` under `egress` in its [harness](harness/)'s file is the one that the model's upstream must serve.
+These tasks show Pumpkin's features, and [aws](aws/README.md) shows how a team can run it on a cloud. Start with Hello, which the README's [Start](../../README.md#start) runs on local containerd and BuildKit. `./pumpkin examples` lists them all, and the text at the top of each entry file says what the task does and needs. For a task that takes `--arg model=<name>`, the `api` under `egress` in its [harness](harness/)'s file is the one that the model's upstream must serve.
 
 ## Running locally
 

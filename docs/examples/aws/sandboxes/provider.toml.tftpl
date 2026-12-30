@@ -1,0 +1,23 @@
+[providers.aws.program]
+program = ${jsonencode(program)}
+images = { registry = "aws", repository = ${jsonencode(repository)} }
+
+[providers.aws.program.settings]
+timers = ${jsonencode(timers)}
+timer_role = ${jsonencode(timer_role)}
+pull_role = ${jsonencode(pull_role)}
+%{ for name, class in classes ~}
+
+[providers.aws.program.classes.${name}]
+cpu_millis = ${class.cpu_millis}
+memory_bytes = ${class.memory_bytes}
+startup_seconds = ${class.startup_seconds}
+cpu_features = ${jsonencode(sort(class.cpu_features))}
+settings = { template = ${jsonencode(class.template)}, version = ${class.version} }
+%{ if class.cpu_model != null ~}
+cpu_model = ${jsonencode(class.cpu_model)}
+%{ endif ~}
+%{ if class.usd_per_hour != null ~}
+usd_per_hour = ${class.usd_per_hour}
+%{ endif ~}
+%{ endfor ~}

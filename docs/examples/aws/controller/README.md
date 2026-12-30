@@ -121,7 +121,7 @@ The settings carry an `envelope` version, `M.m`. This module writes `4.0`. A job
 
 ### Providers
 
-`settings` in the team's module call gives the tables of the controller's providers, by [programs](../../../providers.md#a-provider-as-a-program), as they stand in `pumpkin.toml`. The next job uses a change. For example:
+`settings` in the team's module call gives the tables of the controller's providers, by [programs](../../../providers.md#a-provider-as-a-program), as they stand in `pumpkin.toml`. The next job uses a change. For [sandboxes on EC2](../sandboxes/README.md), the root passes on what that module gives. Another program's could be:
 
 ```hcl
 settings = <<-EOT
@@ -154,7 +154,7 @@ A cutover drains the controller first, so that no active job meets the change. [
 
 ### From a deployment by `deploy/aws`
 
-Earlier releases have the module there, and it also makes what sandboxes on EC2 need. So leave out `classes` and `root_volume_gib`. If the apply says that a name is taken, such as a launch template's, apply again: Terraform hadn't deleted the old one yet.
+Earlier releases have the module there, and it also makes what sandboxes on EC2 need. So take the calls of both modules from the [team's root](../team), and move `classes` and `root_volume_gib` to that of the [sandboxes](../sandboxes/README.md). If the apply says that a name is taken, such as a launch template's, apply again: Terraform hadn't deleted the old one yet.
 
 Follow the [cutover](#cutover), and plan with `-replace=module.pumpkin.aws_instance.controller`. The commands here use `team` and `region`, as [above](#logging-in-to-the-controller). Before you apply:
 

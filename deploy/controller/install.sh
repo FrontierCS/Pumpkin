@@ -71,7 +71,7 @@ install_buildkit() {
     mkdir --parents /opt/cni/bin /etc/buildkit
     tar --extract --gzip --file="$tmp/cni.tgz" --directory=/opt/cni/bin
     # Bridge + masquerade isolates build containers in their own network namespace (1 extra routed
-    # hop), so EC2's IMDSv2 hop limit of 1 blocks 169.254.169.254 from build containers.
+    # hop), so a cloud's metadata at 169.254.169.254, if it allows one hop, is out of their reach.
     cat > /etc/buildkit/cni.json <<'CNI'
 {
   "cniVersion": "1.0.0",

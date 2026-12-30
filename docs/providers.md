@@ -54,7 +54,7 @@ To run `pumpkin` as yourself, not as root, give the number of a group that you a
 
 ## A provider as a program
 
-A provider can be a program that Pumpkin runs, which [`providers.<name>.program`](configuration.md#keys) names. The one for [Docker](../src/providers/docker/README.md) ships with Pumpkin. For your own cloud, [write one](provider-programs.md).
+A provider can be a program that Pumpkin runs, which [`providers.<name>.program`](configuration.md#keys) names. The one for [Docker](../src/providers/docker/README.md) ships with Pumpkin. For your own cloud, [write one](provider-programs.md), or copy one of the [examples](examples/README.md), such as that for AWS.
 
 BuildKit, 0.12 or newer, puts a role's assets into its image, as root's, and an empty `/pumpkin`, in place of what the image has there. So hold no asset below a link, or a directory that the role's user may write to, such as `/tmp`.
 

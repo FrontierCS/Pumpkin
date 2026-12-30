@@ -1,0 +1,91 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LogInToRegistry",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PushAndPullImages",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:CompleteLayerUpload",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:InitiateLayerUpload",
+        "ecr:PutImage",
+        "ecr:UploadLayerPart"
+      ],
+      "Resource": "${repository_arn}"
+    },
+    {
+      "Sid": "LaunchFromTemplates",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "*",
+      "Condition": {
+        "ArnEquals": { "ec2:LaunchTemplate": ${jsonencode(launch_template_arns)} },
+        "Bool": { "ec2:IsLaunchTemplateResource": "true" },
+        "StringEqualsIfExists": { "ec2:InstanceType": ${jsonencode(instance_types)} }
+      }
+    },
+    {
+      "Sid": "NameSandboxesAtLaunch",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "${ec2}:instance/*",
+        "${ec2}:network-interface/*",
+        "${ec2}:volume/*"
+      ],
+      "Condition": {
+        "StringEquals": { "ec2:CreateAction": "RunInstances" }
+      }
+    },
+    {
+      "Sid": "FindSandboxes",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeInstances",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadAndEndSandboxes",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:GetConsoleOutput",
+        "ec2:TerminateInstances"
+      ],
+      "Resource": "${ec2}:instance/*",
+      "Condition": {
+        "StringEquals": { "ec2:ResourceTag/aws:ec2launchtemplate:id": ${jsonencode(launch_template_ids)} }
+      }
+    },
+    {
+      "Sid": "SetAndDeleteTimers",
+      "Effect": "Allow",
+      "Action": [
+        "scheduler:CreateSchedule",
+        "scheduler:DeleteSchedule"
+      ],
+      "Resource": "${timers}/*"
+    },
+    {
+      "Sid": "GiveTimersTheirRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "${timer_role_arn}",
+      "Condition": {
+        "StringEquals": { "iam:PassedToService": "scheduler.amazonaws.com" }
+      }
+    },
+    {
+      "Sid": "TakeLoginsToPull",
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "${pull_role_arn}"
+    }
+  ]
+}

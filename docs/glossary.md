@@ -50,7 +50,7 @@ An isolated set of processes in a [sandbox](#sandbox), started from an [image](#
 
 ### Controller
 
-A [team](#team)'s shared computer, an EC2 instance or a privileged container, that runs its members' [runs](#run) ([the controller](providers.md#the-controller)).
+A [team](#team)'s shared computer, a machine or a privileged container, that runs its members' [runs](#run) ([the controller](providers.md#the-controller)).
 
 ### Driver
 
@@ -66,7 +66,7 @@ The Starlark file of a [task](#task) that `pumpkin check` and `pumpkin run` take
 
 ### Envelope
 
-What a deployment makes for its [controller](#controller)'s jobs: their settings and, on AWS, what EC2 [sandboxes](#sandbox) need. The settings give its version ([versions on AWS](examples/aws/controller/README.md#versions), [on containerd](../deploy/containerd/README.md#versions)).
+The settings that a deployment gives its [controller](#controller)'s jobs. They name its version ([versions on containerd](../deploy/containerd/README.md#versions)).
 
 ### Event
 
@@ -106,7 +106,7 @@ A packaged OCI container filesystem built from a [recipe](#recipe) by BuildKit.
 
 ### Instance
 
-In EC2, a virtual machine. In a [workflow](#workflow), a role's [sandbox](#sandbox).
+A role's [sandbox](#sandbox).
 
 ### IR
 
