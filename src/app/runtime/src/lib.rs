@@ -222,7 +222,6 @@ impl<'r, H: Host> Run<'r, H> {
             sandboxes: &sandboxes,
             bodies,
             clock,
-            unix_start: unix,
             log,
             payloads: Payloads::create(&self.record)?,
             agents: BTreeMap::new(),
@@ -321,8 +320,6 @@ struct Runtime<'r, H: Host> {
     sandboxes: &'r Sandboxes<'r, H>,
     bodies: &'r dyn Bodies,
     clock: H::Clock,
-    /// When the run started, by this host's clock.
-    unix_start: UnixTime,
     log: Log<H::Clock>,
     payloads: Payloads,
     agents: BTreeMap<AgentId, Agent<H::Clock>>,
@@ -494,12 +491,6 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             self.log.entry(Entry::AgentLaunched(id, at))?;
         }
         Ok(())
-    }
-
-    /// `at`, a time since the run started, by this host's clock: a sandbox's hard end, as its
-    /// create takes it ([`Create::hard_end`](provider::Create::hard_end)).
-    fn unix_at(&self, at: Duration) -> UnixTime {
-        self.unix_start.saturating_add(at)
     }
 
     fn next_event<'s>(

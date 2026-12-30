@@ -58,3 +58,39 @@ pub fn left(clock: &impl Clock, at: Duration) -> Option<Duration> {
         None => Duration::MAX,
     })
 }
+
+/// The wall-clock time at `at`, a time on `clock`, or now if `at` has passed.
+///
+/// It is counted from now, since the two clocks part when the machine sleeps or its clock is set.
+pub fn realtime_at(clock: &impl Clock, at: Duration) -> SystemTime {
+    clock.realtime() + left(clock, at).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl Clock for (Duration, SystemTime) {
+        fn now(&self) -> Duration {
+            self.0
+        }
+
+        fn realtime(&self) -> SystemTime {
+            self.1
+        }
+
+        fn look(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_time_to_come_is_as_far_off_by_either_clock() {
+        const HOUR: Duration = Duration::from_hours(1);
+        let (began, now) = (SystemTime::UNIX_EPOCH + 1000 * HOUR, 2 * HOUR);
+        let (slept, set_back) = (began + 10 * HOUR, began - 10 * HOUR);
+        for realtime in [slept, set_back] {
+            assert_eq!(realtime_at(&(now, realtime), 5 * HOUR), realtime + 3 * HOUR);
+        }
+    }
+}

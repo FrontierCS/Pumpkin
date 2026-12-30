@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use decision::{CallResult, Caller, Core, Event, JobId, Request};
 use gateway::{Arrival, IncomingModelRequest, Trees};
-use provider::UnixTime;
 use schema::workflow::{ContainerId, OpPayloadLimit};
 use stdx::time::Clock as _;
 
@@ -27,9 +26,6 @@ use super::{Asked, Clock, Host, Inbox, Input, Runtime};
 pub struct Child<'r, H: Host, O: Send + 'static> {
     pub which: Which,
     pub deadlines: Deadlines,
-    /// Its sandbox's hard end, when what it holds is to be collected, as its create takes it
-    /// ([`Create::hard_end`](provider::Create::hard_end)).
-    pub hard_end: UnixTime,
     pub files: crate::record::SandboxFiles,
     pub sandboxes: &'r Sandboxes<'r, H>,
     pub clock: H::Clock,
@@ -144,7 +140,7 @@ pub fn run<H: Host, O: Send + 'static>(
     let inbox = child.inbox.sender();
     let stamp = child.clock.clone();
     let wrap = move |container, arrival| Message::Session(container, stamp.now(), arrival);
-    let started = (child.sandboxes).start(which, ops, by, child.hard_end, inbox, wrap);
+    let started = (child.sandboxes).start(which, ops, by, child.deadlines.collect, inbox, wrap);
     let mut sandbox = match started {
         Ok(sandbox) => sandbox,
         Err(failure) => match failure.dispose(child.sandboxes) {
