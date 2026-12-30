@@ -1,6 +1,5 @@
-// The runs, newest first, a page of them at a time, as `GET /api/runs?before=<id>` gives them;
-// the first page read again while a run in it is live, each row's cells changed where they differ,
-// so that a selection of a row's text stays.
+// The runs, newest first. A later read changes only the cells that differ, so that a selection of a
+// row's text stays.
 
 import { count, fill, follow, get, h, plural, POLL_MS, sentence, setKeys, setText, show, shown, tone, typing } from "./h.js";
 import { returnedView } from "./returned.js";
@@ -75,15 +74,16 @@ const faded = (cls, text) => (text === "-" || text === "0" || text === "" ? cls 
 
 export async function runsView() {
   const body = h("tbody");
-  const more = h("div", { class: "more" });
+  const summary = h("span", { class: "empty" });
+  const button = h("button", { title: "Read the next page of runs, those older than the last one shown", onclick: () => older() }, "Older runs");
   const head = h("tr", {});
   const table = h("table", { class: "runs" }, h("thead", {}, head), body);
   // Whether the columns hold the member's, as `ls` shows it only when some run names one.
   /** @type {boolean | null} */
   let membered = null;
   const columns = () => (membered ? [...COLUMNS.slice(0, 3), MEMBER, ...COLUMNS.slice(3)] : COLUMNS);
-  /** @type {{ first: Array<ListedRun | Unlisted>, older: Array<ListedRun | Unlisted>, next: string | null, cursor: number }} */
-  const state = { first: [], older: [], next: null, cursor: -1 };
+  /** @type {Runs & { pages: number, marked: string | null }} */
+  const state = { runs: [], next: null, pages: 1, marked: null };
   // Each run's row, by its id, made once and changed after.
   /** @type {Map<string, HTMLTableRowElement>} */
   const rows = new Map();
@@ -171,8 +171,7 @@ export async function runsView() {
     if (value === null) node.removeAttribute(name);
     else if (node.getAttribute(name) !== value) node.setAttribute(name, value);
   };
-  // Run `run`'s row, at `index`, made or changed where it differs from what it shows.
-  const row = (/** @type {ListedRun | Unlisted} */ run, /** @type {number} */ index) => {
+  const row = (/** @type {ListedRun | Unlisted} */ run) => {
     const want = cells(run);
     let tr = rows.get(run.id);
     if (!tr || tr.children.length !== want.length) {
@@ -183,7 +182,7 @@ export async function runsView() {
     // Set at each draw, as a job's row turns into its run's once the run's record is begun.
     tr.onclick = (event) => (event.target instanceof Element && event.target.closest("td.toggle") ? toggle(run.id) : opens(run) && open(run.id));
     const listed = opens(run) ? /** @type {ListedRun} */ (run) : null;
-    attr(tr, "class", (listed ? "link" : "unread") + (index === state.cursor ? " on" : ""));
+    attr(tr, "class", (listed ? "link" : "unread") + (run.id === state.marked ? " on" : ""));
     attr(tr, "title", listed ? (LIVE.has(listed.state) ? "Live: open it to follow it" : "Open this run") : null);
     want.forEach((cell, at) => {
       const td = /** @type {HTMLElement} */ (tr.children[at]);
@@ -197,7 +196,7 @@ export async function runsView() {
     return tr;
   };
   const draw = () => {
-    const runs = [...state.first, ...state.older];
+    const { runs } = state;
     if (!runs.length) return show(h("p", { class: "empty" }, "No runs here yet."));
     const members = runs.some((run) => run.error === undefined && run.member !== null);
     if (members !== membered) {
@@ -206,10 +205,10 @@ export async function runsView() {
     }
     // Each run's row, under it the row that says its log started over, if it did, and the row of
     // its result, if that is open.
-    const shown = runs.flatMap((run, index) => {
+    const shown = runs.flatMap((run) => {
       const detail = opened.get(run.id);
       if (detail) /** @type {HTMLTableCellElement} */ (detail.firstElementChild).colSpan = columns().length;
-      return [row(run, index), ...note(run), ...(detail ? [detail] : [])];
+      return [row(run), ...note(run), ...(detail ? [detail] : [])];
     });
     // Rows are moved only where the order changed, and the rows of unlisted runs removed.
     shown.forEach((tr, index) => {
@@ -220,54 +219,50 @@ export async function runsView() {
     for (const id of rows.keys()) if (!ids.has(id)) rows.delete(id);
     for (const id of opened.keys()) if (!ids.has(id)) opened.delete(id);
     for (const id of notes.keys()) if (!ids.has(id)) notes.delete(id);
-    fill(
-      more,
-      h("span", { class: "empty" }, plural(runs.length, "run") + (state.next ? " shown, the newest; older ones left out " : "")),
-      state.next ? h("button", { title: "Read the next page of runs, those older than the last one shown", onclick: older }, "Older runs") : null,
-    );
-    if (!table.isConnected) show(table, more);
-    rows.get(runs[state.cursor]?.id)?.scrollIntoView({ block: "nearest" });
+    setText(summary, plural(runs.length, "run") + (state.next ? " shown, the newest; older ones left out" : ""));
+    button.hidden = !state.next;
+    if (!table.isConnected) show(table, h("div", { class: "more" }, summary, button));
   };
-  const older = async () => {
-    const last = state.older.length ? state.older[state.older.length - 1] : state.first[state.first.length - 1];
+  const read = async (/** @type {() => boolean} */ current) => {
     /** @type {Runs} */
-    let page;
+    const list = await get("/api/runs");
     try {
-      page = await get("/api/runs?before=" + encodeURIComponent(last.id));
+      // The older pages too, as their runs may have ended or been deleted since.
+      for (let page = 1; page < state.pages && list.next && current(); page++) {
+        /** @type {Runs} */
+        const { runs, next } = await get("/api/runs?before=" + encodeURIComponent(list.next));
+        list.runs.push(...runs);
+        list.next = next;
+      }
     } catch (error) {
-      more.append(h("span", { class: "error" }, " Reading them failed: " + (error instanceof Error ? error.message : String(error))));
-      return;
+      if (current()) fill(summary, h("span", { class: "error" }, "Reading older runs failed: " + (error instanceof Error ? error.message : String(error))));
+      return POLL_MS;
     }
-    state.older.push(...page.runs);
-    state.next = page.next;
+    if (!current()) return null;
+    Object.assign(state, list);
     draw();
+    return list.runs.some((run) => run.error === undefined && LIVE.has(run.state)) ? POLL_MS : 10 * POLL_MS;
+  };
+  const older = () => {
+    state.pages += 1;
+    follow(read);
   };
   setKeys((event) => {
     if (typing()) return;
-    const runs = [...state.first, ...state.older];
+    const { runs } = state;
+    const at = runs.findIndex((run) => run.id === state.marked);
     const step = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }[event.key];
     if (step && runs.length) {
       event.preventDefault();
-      state.cursor = Math.max(0, Math.min(runs.length - 1, state.cursor + step));
+      state.marked = runs[Math.max(0, Math.min(runs.length - 1, at + step))].id;
       draw();
-    } else if (event.key === "Enter" && runs[state.cursor] && opens(runs[state.cursor])) {
-      open(runs[state.cursor].id);
+      rows.get(state.marked)?.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && runs[at] && opens(runs[at])) {
+      open(runs[at].id);
     } else if (event.key === "Escape") {
-      state.cursor = -1;
+      state.marked = null;
       draw();
     }
   });
-  follow(async (current) => {
-    /** @type {Runs} */
-    const page = await get("/api/runs");
-    if (!current()) return null;
-    // The older pages start below the first page's last run: once that is another, a run came or
-    // went, and they would skip or repeat one, so they are dropped, to be read again from here.
-    const last = (/** @type {Array<ListedRun | Unlisted>} */ runs) => (runs.length ? runs[runs.length - 1].id : null);
-    if (state.older.length && last(page.runs) !== last(state.first)) state.older = [];
-    state.first = page.runs;
-    if (!state.older.length) state.next = page.next;
-    draw();
-    return page.runs.some((run) => run.error === undefined && LIVE.has(run.state)) ? POLL_MS : null;
-  });
+  follow(read);
 }
