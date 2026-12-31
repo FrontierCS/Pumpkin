@@ -1,0 +1,30 @@
+# A cluster for sandboxes alone, for `eksctl create cluster --config-file=eks.yaml`.
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata: { name: pumpkin, region: us-west-1, version: "1.37" }
+vpc:
+  # The nodes have public addresses, by which they pull images. No NAT gateway has to be paid.
+  nat: { gateway: Disable }
+  clusterEndpoints: { publicAccess: true, privateAccess: true }
+  publicAccessCIDRs: [203.0.113.7/32] # The driver's machine.
+addons:
+  # So that the policy in `cluster.yaml` holds.
+  - { name: vpc-cni, configurationValues: '{"enableNetworkPolicy":"true"}' }
+managedNodeGroups:
+  - name: sandboxes
+    instanceType: m6a.2xlarge
+    minSize: 1
+    desiredCapacity: 1
+    maxSize: 2
+    volumeSize: 80
+    # Or a pod could take the node's role.
+    disablePodIMDS: true
+    overrideBootstrapCommand: |
+      apiVersion: node.eks.aws/v1alpha1
+      kind: NodeConfig
+      spec:
+        kubelet:
+          config:
+            # A sandbox of whole CPUs has them to itself.
+            cpuManagerPolicy: static
+            podPidsLimit: 4096

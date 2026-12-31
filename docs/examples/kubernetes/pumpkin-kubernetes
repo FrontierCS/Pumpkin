@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Runs each of a sandbox's containers in a Kubernetes pod of its own, by `kubectl`.
+
+A pod always has a network, which its containers share. So an init container, the only one with a
+right to, closes the pod's network before the role's container starts. This program keeps nothing
+on its machine: a label of the pods holds the sandbox's ID.
+"""
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from typing import NamedTuple
+
+# Public, of 5 MB, with a shell, `ip`, `arp`, `nc` and `nft`. `cluster.yaml` names it too.
+NETWORK_IMAGE = (
+    "docker.io/rancher/klipper-lb:v0.4.18"
+    "@sha256:fb8981e8c235a6e276dc94033948e60f1a82219c579629b957dfa1d640b64a72"
+)
+LABEL = "pumpkin.sandbox"
+
+# Leaves a pod no interface but loopback and `$keep`.
+CLOSE = """
+for link in /sys/class/net/*; do
+    link=${link##*/}
+    [ "$link" = lo ] || [ "$link" = "$keep" ] || ip link set "$link" down
+done
+"""
+
+# Until `create` has joined the pod to its peers. It never does if it was killed.
+WAIT = "timeout 3600 sh -c 'until [ -e /network/hosts ]; do sleep 0.1; done'"
+
+# Leaves a pod the way to its peers alone. It gets the node's address, then each peer's with its
+# name.
+#
+# `sandboxd` refuses a route by a gateway. So each peer seems to be on the link, but is given the
+# gateway's hardware address, as it may be on another node. The node too asks by ARP where the pod
+# is, minutes later, and `rp_filter` drops what comes from where no route leads.
+#
+# What closes the network is the filter, as `SO_BINDTODEVICE` lets a process send past all routes.
+JOIN = f"""
+keep=$(ip -4 route show default | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p')
+via=$(ip -4 route show default | sed -n 's/.* via \\([^ ]*\\).*/\\1/p')
+{CLOSE}
+if [ "$via" ]; then
+    nc -w 1 "$via" 1 < /dev/null || true
+    hardware=$(ip neigh show "$via" | sed -n 's/.* lladdr \\([^ ]*\\).*/\\1/p')
+fi
+ip -4 route flush table main
+ip -6 route flush table main || true
+for node in "$1" $via; do
+    ip route add "$node/32" dev "$keep" || true
+done
+shift
+echo 127.0.0.1 localhost > /network/new
+while [ "$1" ]; do
+    ip route add "$1/32" dev "$keep"
+    [ -z "$hardware" ] || arp -i "$keep" -s "$1" "$hardware"
+    echo "$1 $2" >> /network/new
+    peers="$peers $1,"
+    shift 2
+done
+nft -f - << END
+table inet pumpkin {{
+    chain input {{
+        type filter hook input priority 0; policy drop;
+        iif lo accept
+        ip saddr {{ $peers }} accept
+    }}
+    chain output {{
+        type filter hook output priority 0; policy drop;
+        oif lo accept
+        ip daddr {{ $peers }} accept
+    }}
+}}
+END
+mv /network/new /network/hosts
+"""
+
+
+class Settings(NamedTuple):
+    kubeconfig: str
+    namespace: str
+    # Of the namespace, as no other cluster has it.
+    namespace_uid: str
+    # Of a class: the most that a container may write, and more keys of its pods' `spec`, and
+    # their annotations. The policy in `cluster.yaml` has to know each.
+    disk: str = "10Gi"
+    pod: dict = {}
+    annotations: dict = {}
+
+
+def main() -> None:
+    call, request = sys.argv[1], json.loads(sys.argv[2])
+    try:
+        settings = Settings(**request["settings"])
+    except TypeError as wrong:
+        sys.exit(f"the provider's settings don't fit this program: {wrong}")
+    calls = {"check": check, "create": create, "session": session, "delete": delete}
+    calls[call](settings, request)
+
+
+def check(settings: Settings, request: dict) -> None:
+    see_place(settings)
+    make(settings, request, "--dry-run=server")
+    print(json.dumps({"version": 1}))
+
+
+def create(settings: Settings, request: dict) -> None:
+    make(settings, request)
+    if len(request["containers"]) > 1:
+        join(settings, follow(settings, request, "initContainerStatuses"))
+    follow(settings, request, "containerStatuses")
+
+
+def session(settings: Settings, request: dict) -> None:
+    pod = name(request, request["container"])
+    # By itself, it notices within about a minute that the connection has died.
+    carry = ["exec", "--stdin", "--quiet", "--container=role", pod, "--"]
+    state = "{.status.phase} {.status.message} {.status.containerStatuses[*].state}"
+    look = ["get", "pod", pod, f"--output=jsonpath={request['container']}: {state}"]
+    # A shell, so that no Python stays for as long as the session does.
+    script = f"""
+{shlex.join(kubectl(settings, *carry, *request["command"]))} && exit
+sleep 2
+{shlex.join(kubectl(settings, *look))} >&2
+exit 1
+"""
+    os.execvp("sh", ["sh", "-c", script])
+
+
+def delete(settings: Settings, request: dict) -> None:
+    pods = json.loads(run(settings, "get", "pods", selector(request), "--output=json"))["items"]
+    if pods:
+        # It returns once the pods' nodes have said that the containers are gone.
+        run(settings, "delete", "pods", selector(request), "--now", "--timeout=570s")
+    else:
+        see_place(settings)
+    found = "; ".join(f"{pod['spec']['hostname']} {describe(pod)}" for pod in pods)
+    print(json.dumps({"found": found or None}))
+
+
+def see_place(settings: Settings) -> None:
+    uid = "--output=jsonpath={.metadata.uid}"
+    reached = run(settings, "get", "namespace", settings.namespace, uid)
+    if reached != settings.namespace_uid:
+        sys.exit(
+            f"the UID of the namespace `{settings.namespace}` is `{reached}` in the cluster of "
+            f"{settings.kubeconfig}, and `{settings.namespace_uid}` in the settings: set "
+            "`namespace_uid` to the former if the sandboxes are to run there"
+        )
+
+
+def make(settings: Settings, request: dict, *flags: str) -> None:
+    pods = [pod(settings, request, container) for container in request["containers"]]
+    pods = json.dumps({"apiVersion": "v1", "kind": "List", "items": pods})
+    run(settings, "create", "--filename=-", "--output=name", *flags, given=pods)
+
+
+def pod(settings: Settings, request: dict, container: dict) -> dict:
+    count = len(request["containers"])
+    cpu, memory = request["cpu_millis"], request["memory_bytes"]
+    # Each container may use all that the sandbox may. Together they set that aside once.
+    resources = {
+        "limits": {"cpu": f"{cpu}m", "memory": memory, "ephemeral-storage": settings.disk},
+        "requests": {"cpu": f"{cpu // count}m", "memory": memory // count, "ephemeral-storage": 0},
+    }
+    closed = {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
+    user = {"runAsUser": container["user"]["uid"], "runAsGroup": container["user"]["gid"]}
+    volume = {"name": "network", "mountPath": "/network"}
+    network = {
+        "name": "network",
+        "image": NETWORK_IMAGE,
+        "command": ["sh", "-ec", f"chmod 700 /network\n{CLOSE if count == 1 else WAIT}"],
+        "securityContext": {**closed, "capabilities": {"drop": ["ALL"], "add": ["NET_ADMIN"]}},
+        "resources": resources,
+        "volumeMounts": [volume],
+    }
+    role = {
+        "name": "role",
+        "image": container["image"],
+        "command": container["command"],
+        "securityContext": {**closed, **user},
+        "resources": resources,
+        "volumeMounts": [volume],
+        # A file of the node's that all may write and no limit counts, so it is where only root can.
+        "terminationMessagePath": "/network/ended",
+        "terminationMessagePolicy": "FallbackToLogsOnError",
+    }
+    if count > 1:
+        hosts = {"mountPath": "/etc/hosts", "subPath": "hosts", "readOnly": True}
+        role["volumeMounts"].append({"name": "network", **hosts})
+    linux = {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
+    spec = {
+        "restartPolicy": "Never",
+        "activeDeadlineSeconds": max(1, request["until_unix_seconds"] - int(time.time())),
+        "terminationGracePeriodSeconds": 1,
+        "automountServiceAccountToken": False,
+        "enableServiceLinks": False,
+        "hostname": container["name"],
+        # A pod has to name a server. None answers there.
+        "dnsPolicy": "None",
+        "dnsConfig": {"nameservers": ["127.0.0.1"]},
+        "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
+        "volumes": [{"name": "network", "emptyDir": {"sizeLimit": "1Mi"}}],
+        "initContainers": [network],
+        "containers": [role],
+        **settings.pod,
+        "nodeSelector": {**linux, **settings.pod.get("nodeSelector", {})},
+    }
+    metadata = {
+        "name": name(request, container["name"]),
+        "labels": {LABEL: request["id"]},
+        "annotations": settings.annotations,
+    }
+    return {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
+
+
+def name(request: dict, container: str) -> str:
+    # `kubectl` warns of a pod whose name has a dot.
+    return f"{request['id']}-{container}".replace(".", "-")
+
+
+def selector(request: dict) -> str:
+    return f"--selector={LABEL}={request['id']}"
+
+
+def follow(settings: Settings, request: dict, kind: str) -> list:
+    """The sandbox's pods, once in each a container of this `kind` runs."""
+    watch = ["get", "pods", selector(request), "--watch", "--output=jsonpath={}{'\\n'}"]
+    pods, said = {}, {}
+    while True:
+        watching = subprocess.Popen(kubectl(settings, *watch), stdout=subprocess.PIPE)
+        try:
+            for line in watching.stdout:
+                pod = json.loads(line)
+                container, status = pod["spec"]["hostname"], describe(pod)
+                if status.startswith(("Succeeded", "Failed")):
+                    sys.exit(f"{container} {status}")
+                if status not in ("Pending", "Running", said.get(container)):
+                    print(f"{container} {status}", file=sys.stderr, flush=True)
+                said[container], pods[container] = status, pod
+                if len(pods) == len(request["containers"]) and all(
+                    any("running" in of["state"] for of in pod["status"].get(kind, []))
+                    for pod in pods.values()
+                ):
+                    return list(pods.values())
+        finally:
+            watching.kill()
+        # An API server ends each watch at some time.
+        time.sleep(1)
+
+
+def join(settings: Settings, pods: list) -> None:
+    peers = []
+    for pod in pods:
+        addresses = [at["ip"] for at in pod["status"]["podIPs"] if ":" not in at["ip"]]
+        if not addresses:
+            sys.exit("a sandbox with companions needs a cluster whose pods have IPv4 addresses")
+        peers += [addresses[0], pod["spec"]["hostname"]]
+    joining = []
+    for pod in pods:
+        into = ["exec", "--container=network", pod["metadata"]["name"], "--"]
+        script = ["sh", "-ec", JOIN, "sh", pod["status"]["hostIP"], *peers]
+        joining.append(subprocess.Popen(kubectl(settings, *into, *script)))
+    if any([joined.wait() for joined in joining]):
+        sys.exit("closing the pods' networks failed")
+
+
+def describe(pod: dict) -> str:
+    """How a pod stands: what it waits for, or how its container ended and what that wrote last."""
+    status = pod["status"]
+    said = [status["phase"], status.get("reason"), status.get("message")]
+    for condition in status.get("conditions", []):
+        if condition["type"] == "PodScheduled" and condition["status"] == "False":
+            said.append(condition["message"])
+    for container in status.get("initContainerStatuses", []) + status.get("containerStatuses", []):
+        [state] = container["state"].values()
+        if state.get("reason") in (None, "PodInitializing", "ContainerCreating"):
+            continue
+        if container["name"] == "network" and state.get("exitCode") == 0:
+            continue
+        said += [str(state.get(key, "")) for key in ("reason", "exitCode", "finishedAt", "message")]
+    return " ".join(filter(None, said))
+
+
+def kubectl(settings: Settings, *arguments: str) -> list:
+    place = [f"--kubeconfig={settings.kubeconfig}", f"--namespace={settings.namespace}"]
+    return ["kubectl", *place, *arguments]
+
+
+def run(settings: Settings, *arguments: str, given: str = "") -> str:
+    command = kubectl(settings, *arguments)
+    done = subprocess.run(command, input=given, stdout=subprocess.PIPE, text=True)
+    if done.returncode:
+        sys.exit(f"`kubectl {arguments[0]}` failed")
+    return done.stdout
+
+
+if __name__ == "__main__":
+    main()

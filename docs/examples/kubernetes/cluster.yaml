@@ -1,0 +1,124 @@
+# What an administrator applies once: a namespace for the sandboxes, and an account that may make
+# them there and nothing else.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pumpkin
+  labels:
+    # No stricter level lets a container close its pod's network. The policy below is stricter.
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: driver, namespace: pumpkin }
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: driver
+  namespace: pumpkin
+  annotations: { kubernetes.io/service-account.name: driver }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: driver, namespace: pumpkin }
+rules:
+  - { apiGroups: [""], resources: [pods], verbs: [create, get, list, watch, delete] }
+  - { apiGroups: [""], resources: [pods/exec], verbs: [create, get] }
+  - { apiGroups: [""], resources: [namespaces], resourceNames: [pumpkin], verbs: [get] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: driver, namespace: pumpkin }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: driver }
+subjects: [{ kind: ServiceAccount, name: driver, namespace: pumpkin }]
+---
+# Whoever may make any pod is root on its node. So this lets through a sandbox's alone: the keys that
+# `pumpkin-kubernetes` and the API server give one, and those that are fit for the setting `pod`.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: pumpkin }
+spec:
+  matchConstraints:
+    resourceRules:
+      - { apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [pods] }
+  variables:
+    - { name: role, expression: "object.spec.containers[0]" }
+    - { name: network, expression: "object.spec.initContainers[0]" }
+    - name: ofContainer
+      expression: >-
+        ['command', 'image', 'imagePullPolicy', 'name', 'resizePolicy', 'resources',
+        'securityContext', 'terminationMessagePath', 'terminationMessagePolicy', 'volumeMounts']
+    - name: strange
+      expression: >-
+        dyn(object.spec).filter(key, !(key in ['activeDeadlineSeconds',
+        'automountServiceAccountToken', 'containers', 'dnsConfig', 'dnsPolicy',
+        'enableServiceLinks', 'hostUsers', 'hostname', 'imagePullSecrets', 'initContainers',
+        'nodeSelector', 'overhead', 'preemptionPolicy', 'priority', 'priorityClassName',
+        'restartPolicy', 'runtimeClassName', 'schedulerName', 'securityContext', 'serviceAccount',
+        'serviceAccountName', 'terminationGracePeriodSeconds', 'tolerations',
+        'topologySpreadConstraints', 'volumes']))
+        + dyn(variables.role).filter(key, !(key in variables.ofContainer))
+        + dyn(variables.network).filter(key, !(key in variables.ofContainer))
+        + dyn(variables.role.securityContext).filter(key, !(key in ['allowPrivilegeEscalation',
+        'capabilities', 'runAsGroup', 'runAsUser']))
+        + dyn(variables.network.securityContext).filter(key, !(key in ['allowPrivilegeEscalation',
+        'capabilities']))
+        + dyn(object.metadata.?annotations.orValue({})).filter(key,
+        !(key in ['karpenter.sh/do-not-disrupt']))
+  validations:
+    - message: a sandbox's pod has one container, and before it the one that closes its network
+      expression: >-
+        size(object.spec.containers) == 1 && size(object.spec.?initContainers.orValue([])) == 1
+        && variables.network.image == 'docker.io/rancher/klipper-lb:v0.4.18@sha256:fb8981e8c235a6e276dc94033948e60f1a82219c579629b957dfa1d640b64a72'
+    - messageExpression: "'a sandbox has no ' + variables.strange.join(', ')"
+      expression: size(variables.strange) == 0
+    - message: a sandbox has no right but to close its network, and no user `root`
+      expression: >-
+        dyn(object.spec.securityContext) == {'seccompProfile': {'type': 'RuntimeDefault'}}
+        && [variables.role, variables.network].all(c, !c.securityContext.allowPrivilegeEscalation)
+        && dyn(variables.role.securityContext.capabilities) == {'drop': ['ALL']}
+        && dyn(variables.network.securityContext.capabilities)
+        == {'drop': ['ALL'], 'add': ['NET_ADMIN']}
+        && variables.role.securityContext.runAsUser > 0
+    - message: a sandbox has no volume but `emptyDir`, and no token
+      expression: object.spec.volumes.all(volume, has(volume.emptyDir))
+    - message: a sandbox takes no other pod's place, so its priority is 0 at most
+      expression: object.spec.?priority.orValue(0) <= 0
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: pumpkin }
+spec:
+  policyName: pumpkin
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: pumpkin } }
+---
+# Each pod closes itself. Where the cluster's network keeps policies, this is a second lock, for the
+# moment in which a pod that ended has left its address to another.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: sandboxes, namespace: pumpkin }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: [{ from: [{ podSelector: {} }] }]
+  egress: [{ to: [{ podSelector: {} }] }]
+---
+# A drain, an autoscaler or a node group's update waits until a sandbox has ended, as nothing makes it
+# anew. For pods without an owner, Kubernetes takes no share, but a number: one never reached.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: sandboxes, namespace: pumpkin }
+spec: { minAvailable: 1000000, selector: {} }
+---
+# The largest sandbox that one of your nodes has room for: a run that needs more is refused at once,
+# rather than wait for a node until its time is up.
+apiVersion: v1
+kind: LimitRange
+metadata: { name: sandboxes, namespace: pumpkin }
+spec:
+  limits: [{ type: Container, max: { cpu: "4", memory: 14Gi, ephemeral-storage: 20Gi } }]
