@@ -280,7 +280,7 @@ impl Plan {
     /// failure.
     pub fn with_targets<T, E>(
         self,
-        mut assign: impl FnMut(&[ImageUse], &[&T]) -> Result<T, E>,
+        mut assign: impl FnMut(&Recipe, &[ImageUse], &[&T]) -> Result<T, E>,
     ) -> Result<Result<TargetedPlan<T>, E>, Problems> {
         let count = self.images.len();
         let (workflow, _, refs) = self
@@ -311,7 +311,7 @@ impl Plan {
             if uses[index].is_empty() && downstream.is_empty() {
                 continue;
             }
-            match assign(&uses[index], &downstream) {
+            match assign(&self.images[index].image.recipe, &uses[index], &downstream) {
                 Ok(target) => targets[index] = Some(target),
                 Err(error) => return Ok(Err(error)),
             }
@@ -335,7 +335,7 @@ impl Plan {
         jobs: NonZeroUsize,
         resolver: &mut R,
     ) -> Result<Workflow, Problems> {
-        let targeted = match self.with_targets(|_, _| Ok::<(), core::convert::Infallible>(()))? {
+        let targeted = match self.with_targets(|_, _, _| Ok::<(), core::convert::Infallible>(()))? {
             Ok(targeted) => targeted,
             Err(never) => match never {},
         };

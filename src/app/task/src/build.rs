@@ -462,7 +462,16 @@ struct ResolvedTarget {
     cached: Option<RegistryTarget>,
 }
 
-fn resolve_targets(
+/// Whether each image that `plan` needs has a repository to go to. It asks no registry.
+pub fn check_targets(
+    placed: &placement::Placed,
+    plan: Plan,
+    provider_targets: &placement::ByProvider<RegistryTarget>,
+) -> Result<Result<(), Problems>, String> {
+    Ok(targeted(placed, plan, provider_targets)?.map(drop))
+}
+
+fn targeted(
     placed: &placement::Placed,
     plan: Plan,
     provider_targets: &placement::ByProvider<RegistryTarget>,
@@ -471,11 +480,28 @@ fn resolve_targets(
         .iter()
         .map(|(_, t)| (t.registry.address().clone(), t.registry.clone()))
         .collect();
-    let targeted = match plan.with_targets(|uses, downstream: &[&ResolvedTarget]| {
-        assign_image_target(placed, provider_targets, &all_registries, uses, downstream)
+    match plan.with_targets(|recipe, uses, downstream: &[&ResolvedTarget]| {
+        let image = &recipe.repository;
+        assign_image_target(
+            placed,
+            provider_targets,
+            &all_registries,
+            (image, uses),
+            downstream,
+        )
     }) {
-        Ok(Ok(targeted)) => targeted,
-        Ok(Err(error)) => return Err(error),
+        Ok(targeted) => targeted.map(Ok),
+        Err(problems) => Ok(Err(problems)),
+    }
+}
+
+fn resolve_targets(
+    placed: &placement::Placed,
+    plan: Plan,
+    provider_targets: &placement::ByProvider<RegistryTarget>,
+) -> Result<Result<TargetedPlan<ResolvedTarget>, Problems>, String> {
+    let targeted = match targeted(placed, plan, provider_targets)? {
+        Ok(targeted) => targeted,
         Err(problems) => return Ok(Err(problems)),
     };
     let mut checked = BTreeSet::new();
@@ -493,7 +519,7 @@ fn assign_image_target(
     placed: &placement::Placed,
     provider_targets: &placement::ByProvider<RegistryTarget>,
     all_registries: &BTreeMap<RegistryAddress, Registry>,
-    uses: &[ImageUse],
+    (image, uses): (&str, &[ImageUse]),
     downstream: &[&ResolvedTarget],
 ) -> Result<ResolvedTarget, String> {
     let mut direct = Vec::new();
@@ -523,12 +549,9 @@ fn assign_image_target(
         });
     }
     let target = if registries.is_empty() {
-        pick_cache_target(
-            all_registries,
-            "an image referenced outside a role or companion",
-        )?
+        pick_cache_target(all_registries, image)?
     } else {
-        pick_cache_target(&registries, "a shared context image")?
+        pick_cache_target(&registries, image)?
     };
     Ok(ResolvedTarget {
         targets: RegistryTargets::single(target.clone()),
@@ -539,7 +562,7 @@ fn assign_image_target(
 
 fn pick_cache_target(
     registries: &BTreeMap<RegistryAddress, Registry>,
-    what: &str,
+    image: &str,
 ) -> Result<RegistryTarget, String> {
     if let Some(target) = registries.values().find_map(|registry| {
         registry.cache().map(|cache| RegistryTarget {
@@ -554,8 +577,8 @@ fn pick_cache_target(
         .next()
         .map_or_else(|| "a configured registry".to_owned(), |a| format!("`{a}`"));
     Err(format!(
-        "building {what} with `[buildkit]` requires a `cache` repository on registry {named}: set \
-         `cache = \"...\"` in its `[registries.<name>]` table"
+        "neither a role nor a companion runs the image `{image}`, so it needs a `cache` repository on registry \
+         {named}: set `cache = \"...\"` in its `[registries.<name>]` table"
     ))
 }
 

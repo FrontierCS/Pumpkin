@@ -20,7 +20,7 @@ mod build;
 mod style;
 
 pub use bodies::{Bodies, Sources};
-pub use build::BuildMode;
+pub use build::{BuildMode, check_targets};
 pub use lang::Args;
 pub use style::{Formatter, formatted, star_files};
 
@@ -313,15 +313,17 @@ pub fn reached(entry: &Entry, args: &Args) -> Result<Result<Reach, Problems>, St
 
 pub struct Checked {
     pub lint: Result<(), Problems>,
+    pub plan: Plan,
     pub workflow: Workflow,
     pub source_map: SourceMap,
 }
 
-pub fn check(
+pub fn check<T: Send>(
     entry: &Entry,
     args: &Args,
     formatter: &Formatter,
-) -> Result<Result<Checked, Problems>, String> {
+    then: impl FnOnce(Checked) -> T + Send,
+) -> Result<Result<T, Problems>, String> {
     evaluated(
         entry,
         args,
@@ -334,11 +336,12 @@ pub fn check(
                 let linted = style::lint(formatter, text);
                 linted.map_err(|error| format!("linting `{}` failed: {error}", label.path()))
             })?;
-            Ok(Ok(Checked {
+            Ok(Ok(then(Checked {
                 lint,
+                plan,
                 workflow,
                 source_map,
-            }))
+            })))
         },
     )
 }

@@ -5321,7 +5321,7 @@ fn plan_image_uses_and_skips_unused() {
 
     let mut assigned = Vec::new();
     let targeted = plan
-        .with_targets(|uses, downstream: &[&String]| {
+        .with_targets(|_, uses, downstream: &[&String]| {
             let label = match (uses, downstream) {
                 ([lang::ImageUse::Role(role)], []) if *role == roles["agent"] => "agent".to_owned(),
                 ([lang::ImageUse::Role(role)], []) if *role == roles["runner"] => {
@@ -5417,7 +5417,10 @@ fn plan_distinguishes_literal_images_from_declarations() {
         );
 
         let mut resolver = DagProbeResolver::new([]);
-        let targeted = plan.with_targets(|_, _| Ok::<_, ()>(())).unwrap().unwrap();
+        let targeted = plan
+            .with_targets(|_, _, _| Ok::<_, ()>(()))
+            .unwrap()
+            .unwrap();
         let built = targeted.resolve(JOBS, &mut resolver).unwrap();
         expected[index] = &built_id;
         assert_eq!(role_images(&built), expected);
@@ -5437,7 +5440,7 @@ fn plan_refuses_a_runner_using_the_targets_image() {
             problem.to_string().contains("runs target `judge`'s image"),
             "{problem}"
         );
-        let failure = plan.with_targets(|_, _| Ok::<_, ()>(())).err().unwrap();
+        let failure = plan.with_targets(|_, _, _| Ok::<_, ()>(())).err().unwrap();
         assert_eq!(failure.to_string(), problem.to_string());
     }
     for (cached, digest) in [(false, 0xb000), (true, 0xc000)] {

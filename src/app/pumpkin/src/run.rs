@@ -488,6 +488,7 @@ fn select_remote<'a>(
 
 pub fn check_placement(
     workflow: Workflow,
+    plan: lang::Plan,
     source_map: &SourceMap,
     execution: &config::Execution,
     entry: &Path,
@@ -499,7 +500,11 @@ pub fn check_placement(
             .check(&workflow, provider)
             .map_err(|errors| misplaced(errors, source_map, &offered)),
         config::Execution::Remote { providers, .. } => {
-            select_remote(workflow, source_map, providers, &offered).map(drop)
+            let (placed, selected) = select_remote(workflow, source_map, providers, &offered)?;
+            let targets = selected.try_map(|_, remote| target(remote))?;
+            let of = format!("{}: {}", entry.display(), config.display());
+            let checked = task::check_targets(&placed, plan, &targets).context(of)?;
+            checked.map_err(|problems| problems.to_string())
         }
     }
 }

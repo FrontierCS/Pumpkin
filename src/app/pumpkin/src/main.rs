@@ -339,39 +339,42 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
     let settings = check_config(config.as_deref())?;
     let mut failed = Vec::new();
     for entry in &entries {
-        match task::check(entry, &args, &formatter) {
-            Ok(Ok(task::Checked {
+        let passes = |checked: task::Checked| {
+            let task::Checked {
                 lint,
+                plan,
                 workflow,
                 source_map,
-            })) => {
-                let mut passed = true;
-                if let Err(problems) = lint {
-                    say(task::problems(entry, &problems));
+            } = checked;
+            let mut passed = true;
+            if let Err(problems) = lint {
+                say(task::problems(entry, &problems));
+                passed = false;
+            }
+            if let Some((path, config)) = &settings {
+                if let Err(error) = config.upstreams.models(&workflow) {
+                    say(format_args!("{entry}: {}: {error}", path.display()));
                     passed = false;
                 }
-                if let Some((path, config)) = &settings {
-                    if let Err(error) = config.upstreams.models(&workflow) {
-                        say(format_args!("{entry}: {}: {error}", path.display()));
-                        passed = false;
-                    }
-                    if let Some(execution) = &config.local
-                        && let Err(error) = run::check_placement(
-                            workflow,
-                            &source_map,
-                            execution,
-                            Path::new(entry.path()),
-                            path,
-                        )
-                    {
-                        say(error);
-                        passed = false;
-                    }
-                }
-                if passed {
-                    continue;
+                if let Some(execution) = &config.local
+                    && let Err(error) = run::check_placement(
+                        workflow,
+                        plan,
+                        &source_map,
+                        execution,
+                        Path::new(entry.path()),
+                        path,
+                    )
+                {
+                    say(error);
+                    passed = false;
                 }
             }
+            passed
+        };
+        match task::check(entry, &args, &formatter, passes) {
+            Ok(Ok(true)) => continue,
+            Ok(Ok(false)) => {}
             Ok(Err(problems)) => say(task::problems(entry, &problems)),
             Err(error) => say(format_args!("{entry}: {error}")),
         }
