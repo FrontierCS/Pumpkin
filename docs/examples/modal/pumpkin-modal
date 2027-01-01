@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#     "modal==1.7.1",
+#     # What it needs, named too, so that no later release runs unseen.
+#     "aiohappyeyeballs==2.7.1",
+#     "aiohttp==3.14.5",
+#     "aiosignal==1.4.0",
+#     "anyio==4.17.0",
+#     "attrs==26.2.0",
+#     "cbor2==6.4.0",
+#     "certifi==2026.11.20",
+#     "click==8.5.1",
+#     "frozenlist==1.8.0",
+#     "grpclib==0.4.9",
+#     "h2==4.4.1",
+#     "hpack==4.2.0",
+#     "hyperframe==6.2.1",
+#     "idna==3.22",
+#     "markdown-it-py==4.4.0",
+#     "mdurl==0.1.2",
+#     "multidict==7.3.0",
+#     "propcache==0.5.4",
+#     "protobuf==7.37.1",
+#     "pygments==2.21.1",
+#     "rich==15.0.0",
+#     "synchronicity==0.12.7",
+#     "types-certifi==2021.10.8.3",
+#     "typing-extensions==4.16.0",
+#     "watchfiles==1.3.0",
+#     "yarl==1.25.1",
+# ]
+# ///
+"""Runs each sandbox as one of Modal's, with `main` as its main container, and a sidecar for each
+companion. The sandbox's ID is its name there. `~/.cache/pumpkin-modal/<id>` holds the environment
+that it was made in, so that no delete looks for it in another.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+HAS_MODAL = sys.argv[1] == "--has-modal"
+if HAS_MODAL:
+    import modal
+    from modal.exception import NotFoundError, SandboxTimeoutError
+
+APP = "pumpkin"
+
+# Modal starts each container as root, behind an init of its own, and shows it no `memory.max`. So
+# each image gets one more program, which starts the container's command as `sandboxd` wants it.
+BUSYBOX = "/.modal/busybox"
+ADD_BUSYBOX = [
+    "COPY --from=public.ecr.aws/docker/library/busybox"
+    "@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d "
+    f"/bin/busybox {BUSYBOX}",
+    "ENTRYPOINT []",
+]
+
+# Gets the names of the sandbox's other containers, the user, the memory in bytes, and the command.
+#
+# Modal blocks what leaves a sandbox, but not the lookups of its name servers, nor the gateway. No
+# route leads there once each container is left with those to the others.
+#
+# In gVisor only a process that enters a user namespace after that got its map has rights there. So
+# another one holds it until then.
+START = r"""
+b=$0
+for peer in $1; do
+    until at=$($b awk -v name="$peer" '$2 == name { print $1 }' /etc/hosts) && [ "$at" ]; do
+        $b sleep 0.1
+    done
+    $b ip route add "$at" dev eth0
+done
+if [ "$1" ]; then
+    $b ip route del default
+    $b ip route | while read -r to _; do case $to in */*) $b ip route del "$to" ;; esac; done
+fi
+shift
+$b unshare -U $b sleep 9 &
+for map in uid gid; do
+    until echo 0 0 4294967295 > /proc/$!/${map}_map; do $b sleep 0.01; done 2> /dev/null
+done
+exec $b nsenter -t $! -U $b unshare -m -p -f --mount-proc $b sh -ec '
+    $0 mount -t tmpfs -o size=4k,mode=755 tmpfs /sys/fs/cgroup
+    echo "$2" > /sys/fs/cgroup/memory.max
+    user=$1
+    shift 2
+    exec $0 setuidgid "$user" "$@"
+' $b "$@"
+"""
+
+# Enters the namespaces that `START` made, by their first process: the init's child's child.
+ENTER = r"""
+b=$0
+until first=$($b pgrep -P "$($b pgrep -P 1)" "${1##*/}"); do $b sleep 0.05; done 2> /dev/null
+exec $b nsenter -t $first -U -m -p $b setuidgid 65534:65534 "$@"
+"""
+
+# Modal lets a command run on whose client has vanished. So this ends the sandbox once no line has
+# come for a while. A line that isn't empty is the last.
+BEAT_SECONDS = 30
+SILENT_SECONDS = 150
+END_IF_SILENT = f"""
+while read -r -t {SILENT_SECONDS} last; do
+    if [ "$last" ]; then exit; fi
+done
+$0 kill -9 $($0 pgrep -P 1)
+"""
+
+# The SDK takes at most four times as much at once.
+SEND_BYTES = 1 << 22
+
+# All that stays of a session's own process: it waits for the status that the carrier sends.
+WAIT = """
+if ! read -r status; then
+    echo "the process that carries this run's sessions to Modal has died" >&2
+    status=1
+fi
+exit $status
+"""
+
+
+class Settings(NamedTuple):
+    environment: str
+    config: str | None = None
+    profile: str | None = None
+    secret: str | None = None
+    # Of a class.
+    gpu: str | None = None
+    region: str | None = None
+
+
+def main() -> None:
+    call, request = sys.argv[-2:]
+    try:
+        settings = Settings(**json.loads(request)["settings"])
+    except TypeError as wrong:
+        sys.exit(f"the provider's settings don't fit this program: {wrong}")
+    if not HAS_MODAL:
+        log_in(settings)
+        if call == "session":
+            hand_over(settings, request)
+        # Runs this file again in place of itself.
+        command = with_modal(call, request)
+        os.execv(command[0], command)
+    calls = {"check": check, "create": create, "carry": carry, "delete": delete}
+    try:
+        asyncio.run(calls[call](settings, json.loads(request)))
+    except modal.exception.Error as error:
+        sys.exit(f"Modal's SDK failed: {described(error)}")
+    except asyncio.CancelledError:
+        sys.exit("it was told to stop")
+
+
+def log_in(settings: Settings) -> None:
+    if settings.config and not os.path.exists(settings.config):
+        sys.exit(f"{settings.config}, which holds the login to Modal, is missing")
+    # The SDK reads them as it is imported.
+    given = {
+        # Before 2025.06, Modal installs Python packages into each image.
+        "MODAL_IMAGE_BUILDER_VERSION": "2026.10",
+        "MODAL_ENVIRONMENT": settings.environment,
+        "MODAL_CONFIG_PATH": settings.config,
+        "MODAL_PROFILE": settings.profile,
+    }
+    os.environ.update({name: value for name, value in given.items() if value})
+
+
+def hand_over(settings: Settings, request: str) -> None:
+    """Gives the session to the one process that carries all of this run, and starts it if need be.
+
+    A process with Modal's SDK takes 40 MB, and carries a hundred sessions as easily as one.
+    """
+    run = json.loads(request)["id"].split(".")[0]
+    place = json.dumps([run, settings.environment, settings.config, settings.profile])
+    # Abstract, so the name is free again once its last process has died, however it did.
+    name = f"\0pumpkin-modal-{os.getuid()}-{hashlib.sha256(place.encode()).hexdigest()}"
+    while True:
+        carrier, listener = socket.socket(socket.AF_UNIX), None
+        try:
+            carrier.connect(name)
+        except ConnectionRefusedError:
+            listener = socket.socket(socket.AF_UNIX)
+            try:
+                listener.bind(name)
+            except OSError:
+                # Another session is between these two lines.
+                time.sleep(0.01)
+                continue
+            listener.listen(4096)
+            carrier.connect(name)
+        if not same_user(carrier):
+            sys.exit("another user of this machine has taken the name of this run's socket")
+        # It may be ending, as it does with its last session. Then the next turn starts another.
+        with contextlib.suppress(ConnectionError):
+            socket.send_fds(carrier, [b"+"], [0, 1, 2])
+            carrier.sendall(request.encode() + b"\n")
+            if listener:
+                # Pumpkin ends a session by its process group.
+                subprocess.Popen(
+                    with_modal("carry", request),
+                    stdin=listener,
+                    stdout=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                listener.close()
+            if carrier.recv(1):
+                os.dup2(carrier.fileno(), 0)
+                os.execv("/bin/sh", ["sh", "-c", WAIT])
+        if listener:
+            sys.exit("the process that carries this run's sessions to Modal died as it started")
+
+
+def same_user(peer: socket.socket) -> bool:
+    _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    return uid == os.getuid()
+
+
+def with_modal(call: str, request: str) -> list:
+    return [python_with_modal(), __file__, "--has-modal", call, request]
+
+
+def python_with_modal() -> str:
+    """The interpreter of the environment that `uv` makes, with what this file names first."""
+    # Rather than `uv run`, which would stay beside it.
+    script = ["--no-config", "--script", __file__]
+    sync = ["uv", "sync", "--quiet", *script]
+    try:
+        # `uv` asks PyPI again every ten minutes even for what it has, and a delete can't wait for
+        # PyPI.
+        if subprocess.run([*sync, "--offline"], stderr=subprocess.DEVNULL).returncode:
+            subprocess.run(sync, check=True)
+        found = subprocess.run(["uv", "python", "find", *script], stdout=subprocess.PIPE, text=True)
+    except FileNotFoundError:
+        sys.exit(
+            "this program gets Modal's SDK by `uv`, which isn't in the PATH: install it, as "
+            "https://docs.astral.sh/uv/ says"
+        )
+    except subprocess.CalledProcessError:
+        sys.exit("`uv` didn't get Modal's SDK")
+    return found.stdout.strip()
+
+
+async def check(settings: Settings, request: dict) -> None:
+    # https://modal.com/docs/guide/sandboxes#timeouts
+    if request["until_unix_seconds"] - time.time() > 24 * 60 * 60:
+        sys.exit(
+            "Modal runs a sandbox for 24 hours at most, and this run may last longer: give its "
+            "workflow a shorter `deadline_seconds`"
+        )
+    # With a GPU, the most depends on which: https://modal.com/docs/guide/resources
+    cpu, memory = request["cpu_millis"], request["memory_bytes"]
+    if not settings.gpu and not (125 <= cpu <= 64_000 and 2**27 <= memory <= 336 * 2**30):
+        sys.exit(
+            "Modal gives a sandbox without a GPU 0.125 to 64 CPUs, and 128 MiB to 336 GiB of "
+            "memory: have the class offer that"
+        )
+    await reached()
+    if settings.secret:
+        await modal.Secret.from_name(settings.secret).hydrate.aio()
+    print(json.dumps({"version": 1}))
+
+
+async def create(settings: Settings, request: dict) -> None:
+    creating = asyncio.current_task()
+    # The SDK then ends a sandbox that still waits for its GPU. Another signal would keep it from
+    # that.
+    asyncio.get_running_loop().add_signal_handler(
+        signal.SIGTERM, lambda: creating.cancelling() or creating.cancel()
+    )
+    made_in(request).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    made_in(request).write_text(await reached())
+    app = await modal.App.lookup.aio(APP, create_if_missing=True)
+    secret = modal.Secret.from_name(settings.secret) if settings.secret else None
+
+    async def imported(reference: str):
+        say(f"importing {reference}, unless Modal has it")
+        image = modal.Image.from_registry(reference, secret=secret)
+        return await image.dockerfile_commands(ADD_BUSYBOX).build.aio(app)
+
+    containers = {container["name"]: container for container in request["containers"]}
+    references = {container["image"] for container in containers.values()}
+    images = dict(zip(references, await asyncio.gather(*map(imported, references)), strict=True))
+    memory_mib = request["memory_bytes"] // 2**20
+
+    def start(name: str) -> list:
+        container = containers[name]
+        user = "{uid}:{gid}".format(**container["user"])
+        others = " ".join(containers.keys() - {name})
+        given = [others, user, str(memory_mib * 2**20), *container["command"]]
+        return [BUSYBOX, "sh", "-c", START, BUSYBOX, *given]
+
+    everything = modal.OutboundPolicy(routes=[modal.OutboundRoute.any().block()])
+    closed = {"block_network": True} if len(containers) == 1 else {"outbound_policy": everything}
+    say(f"waiting for Modal to start the sandbox, with {settings.gpu or 'no GPU'}")
+    cpus = request["cpu_millis"] / 1000
+    sandbox = await modal.Sandbox.create.aio(
+        *start("main"),
+        app=app,
+        name=request["id"],
+        image=images[containers["main"]["image"]],
+        gpu=settings.gpu,
+        region=settings.region,
+        cpu=(cpus, cpus),
+        memory=(memory_mib, memory_mib),
+        timeout=max(10, request["until_unix_seconds"] - int(time.time())),
+        runtime="gvisor",
+        **closed,
+    )
+
+    async def accompany(name: str) -> None:
+        await sandbox._experimental_sidecars.create.aio(
+            *start(name),
+            name=name,
+            image=images[containers[name]["image"]],
+            outbound_cidr_allowlist=[],
+        )
+
+    await asyncio.gather(*(accompany(name) for name in containers if name != "main"))
+    # Pumpkin ends a create that takes too long.
+    await sandbox.wait_until_ready.aio(timeout=24 * 60 * 60)
+
+
+async def carry(settings: Settings, request: dict) -> None:
+    """Carries every session of a run, until the last one has ended."""
+    # It was the first session's, which Pumpkin reads to its end.
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+    listener = socket.socket(fileno=0)
+    listener.setblocking(False)
+    carried = set()
+
+    def ended(one: asyncio.Task) -> None:
+        carried.remove(one)
+        if not carried:
+            os._exit(0)
+
+    while True:
+        # The first is there already: that of the process that started this one.
+        client, _ = await asyncio.get_running_loop().sock_accept(listener)
+        one = asyncio.create_task(carry_one(client))
+        carried.add(one)
+        one.add_done_callback(ended)
+
+
+async def carry_one(client: socket.socket) -> None:
+    with client, contextlib.suppress(ConnectionError):
+        if not same_user(client):
+            return
+        client.setblocking(True)
+        _, streams, _, _ = await asyncio.to_thread(socket.recv_fds, client, 1, 3)
+        try:
+            request = json.loads(await asyncio.to_thread(client.makefile().readline))
+            client.sendall(b"+")
+            client.setblocking(False)
+            gone = asyncio.create_task(asyncio.get_running_loop().sock_recv(client, 1))
+            running = asyncio.create_task(session(request, *streams))
+            await asyncio.wait([gone, running], return_when=asyncio.FIRST_COMPLETED)
+            gone.cancel()
+            running.cancel()
+            [status] = await asyncio.gather(running, return_exceptions=True)
+            if isinstance(status, Exception):
+                await write(streams[2], f"Modal lost the session: {described(status)}\n".encode())
+        finally:
+            for stream in streams:
+                os.close(stream)
+        client.sendall(b"0\n" if status == 0 else b"1\n")
+
+
+async def session(request: dict, into: int, out: int, errors: int) -> int:
+    sandbox, name = await found(request["id"]), request["container"]
+    main = name == "main"
+    container = sandbox if main else await sandbox._experimental_sidecars.get.aio(name=name)
+    enter = [BUSYBOX, "sh", "-c", ENTER, BUSYBOX]
+    process = await container.exec.aio(*enter, *request["command"], text=False)
+
+    async def feed() -> None:
+        while chunk := await read(into):
+            process.stdin.write(chunk)
+            await process.stdin.drain.aio()
+        process.stdin.write_eof()
+        await process.stdin.drain.aio()
+
+    async def complain() -> None:
+        async for chunk in process.stderr:
+            await write(errors, chunk)
+
+    async def beat() -> None:
+        ends = await sandbox.exec.aio(BUSYBOX, "sh", "-c", END_IF_SILENT, BUSYBOX)
+        try:
+            while True:
+                ends.stdin.write("\n")
+                await asyncio.wait_for(ends.stdin.drain.aio(), SILENT_SECONDS)
+                await asyncio.sleep(BEAT_SECONDS)
+        finally:
+            if status is not None:
+                # The sandbox may have ended by now.
+                with contextlib.suppress(modal.exception.Error, TimeoutError):
+                    ends.stdin.write("last\n")
+                    await asyncio.wait_for(ends.stdin.drain.aio(), 3)
+
+    status, lost = None, []
+    try:
+        async with asyncio.TaskGroup() as group:
+            beside = [feed(), complain(), *([beat()] if main else [])]
+            beside = [group.create_task(each) for each in beside]
+            async for chunk in process.stdout:
+                await write(out, chunk)
+            status = await process.wait.aio()
+            for each in beside:
+                each.cancel()
+    except ExceptionGroup as failed:
+        lost = [f"Modal lost the session: {described(error)}" for error in failed.exceptions]
+    if status != 0:
+        # Modal takes a moment to notice that a sandbox has ended.
+        with contextlib.suppress(TimeoutError, SandboxTimeoutError):
+            await asyncio.wait_for(sandbox.wait.aio(raise_on_termination=False), 3)
+        await write(errors, "\n".join([*lost, await state(sandbox), ""]).encode())
+    return status
+
+
+async def read(stream: int) -> bytes:
+    """All that comes at once. Each send waits for an answer, so many small ones would take long."""
+    loop, data = asyncio.get_running_loop(), bytearray()
+    # A driver that was killed ends its streams with an error.
+    with contextlib.suppress(TimeoutError, ConnectionError):
+        while len(data) < SEND_BYTES:
+            async with asyncio.timeout(0.001 if data else None):
+                await ready(stream, loop.add_reader, loop.remove_reader)
+            more = os.read(stream, SEND_BYTES - len(data))
+            if not more:
+                break
+            data += more
+    return bytes(data)
+
+
+async def write(stream: int, data: bytes) -> None:
+    loop = asyncio.get_running_loop()
+    os.set_blocking(stream, False)
+    # Once nobody reads, the input ends too, and the session by that.
+    with contextlib.suppress(ConnectionError):
+        while data:
+            await ready(stream, loop.add_writer, loop.remove_writer)
+            data = data[os.write(stream, data) :]
+
+
+async def ready(stream: int, add, remove) -> None:
+    is_ready = asyncio.Event()
+    try:
+        add(stream, is_ready.set)
+    except PermissionError:
+        # A file, such as `/dev/null`, always is.
+        return
+    try:
+        await is_ready.wait()
+    finally:
+        remove(stream)
+
+
+async def delete(settings: Settings, request: dict) -> None:
+    here = await reached()
+    there = None
+    if made_in(request).exists() and made_in(request).read_text() != here:
+        sys.exit(
+            f"the sandbox was made in Modal's environment {made_in(request).read_text()}, and this "
+            f"login reaches {here}: give the login that it was made with"
+        )
+    with contextlib.suppress(NotFoundError):
+        sandbox = await found(request["id"])
+        there = await state(sandbox)
+        with contextlib.suppress(SandboxTimeoutError):
+            await sandbox.terminate.aio(wait=True)
+    made_in(request).unlink(missing_ok=True)
+    print(json.dumps({"found": there}))
+
+
+def made_in(request: dict) -> Path:
+    return Path.home() / ".cache/pumpkin-modal" / request["id"]
+
+
+async def reached() -> str:
+    """The ID of the environment that the login leads to, which no other workspace's has."""
+    environment = modal.Environment.from_context()
+    await environment.hydrate.aio()
+    return environment.object_id
+
+
+async def found(id: str):
+    return await modal.Sandbox.from_name.aio(APP, id, include_terminated=True)
+
+
+async def state(sandbox) -> str:
+    """How `main` is, and if it has ended, what it wrote last."""
+    status = await sandbox.poll.aio()
+    if status is None:
+        return "main has not ended"
+    lines = []
+    # There are none if it never started.
+    with contextlib.suppress(modal.exception.Error, TimeoutError):
+        async with asyncio.timeout(10):
+            lines = [entry.message async for entry in sandbox.logs.tail.aio(5)]
+    return f"main ended with status {status} {''.join(lines)}".strip()
+
+
+def described(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+def say(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+if __name__ == "__main__":
+    main()

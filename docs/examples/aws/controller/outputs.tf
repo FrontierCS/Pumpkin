@@ -5,7 +5,7 @@ locals {
     [controllers.${var.name}.providers.modal.program]
     program = "./providers/pumpkin-modal" # The example's, which the team copies.
     images = { registry = "aws", repository = ${jsonencode(aws_ecr_repository.images["roles"].name)} }
-    settings = { environment = "main", environment_id = "", secret = ${jsonencode(local.modal_secret)} } # The first run says the ID.
+    settings = { environment = "main", secret = ${jsonencode(local.modal_secret)} }
     files = { config = "~/.modal.toml" }
     # Then a table [controllers.${var.name}.providers.modal.program.classes.<name>] for each class.
   EOT

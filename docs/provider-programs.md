@@ -92,7 +92,7 @@ It can't see two ways out that you have to close: to the machine that the contai
 
 Execute `command` in `container`, and carry its standard input and output, byte by byte and without a terminal. If you can, run it as another user than the image's, such as `65534:65534`, so that the role's commands can't kill it. That takes a kernel that keeps users apart: in gVisor, they can still end the container's first process.
 
-A session can take hours, mostly silent, and a run may hold hundreds at once. So if a small program can carry it, such as `ssh`, let that replace yours. If only a large library can, let one process carry all sessions of a run, behind a small one for each.
+A session can take hours, mostly silent, and a run may hold hundreds at once. So if a small program can carry it, such as `ssh`, let that replace yours. If only a large library can, let one process carry all sessions of a run, behind a small one for each, as [an example](examples/modal/pumpkin-modal) does.
 
 - **When the input ends,** end that of `command`. It then exits, and the sandbox with it.
 - **When the connection dies without a word,** have both sides notice within three minutes. Here, the program exits, or the run waits until its deadline. There, the input of `command` ends, and the sandbox with it. If your platform takes longer, the sandbox runs on that long, and is paid for, so tell your users. For `ssh`, set `ServerAliveInterval` here and `ClientAliveInterval` in the `sshd_config` there.
