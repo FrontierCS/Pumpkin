@@ -449,7 +449,6 @@ version = "0.0.0"
 dependencies = [
  "retention",
  "sha2",
- "stdx",
  "tempfile",
  "voice",
 ]
@@ -911,7 +910,6 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "stdx",
 ]
 
 [[package]]

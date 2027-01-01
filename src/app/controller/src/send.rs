@@ -5,7 +5,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use controller_protocol::link::store::Missing;
-use controller_protocol::link::{JobStart, StartAnswer, StartRequest};
+use controller_protocol::link::{JobStart, MAX_REQUEST_BODY_BYTES, StartAnswer, StartRequest};
 use controller_protocol::manifest;
 use provider::RunTag;
 use schema::words::size;
@@ -88,18 +88,20 @@ pub fn send(
     args: &task::Args,
 ) -> Result<Build, String> {
     let build = Build::of_this()?;
-    let (sent, keys) = client.sent();
+    let mut sent = client.sent(&tree.workflow)?;
     let mut body = Vec::new();
-    let mut key_bytes = Vec::new();
-    for key in keys {
-        let read = fs::read(&key).map_err(|error| {
-            format!(
-                "the key file {} can't be read ({error}): put the key there",
-                key.display()
-            )
-        })?;
-        key_bytes.push(read.len());
-        body.extend(read);
+    let mut file_bytes = Vec::new();
+    for (_, file) in sent.files() {
+        // Only the controller knows which providers the run uses.
+        let read = fs::read(&*file).inspect_err(|error| {
+            say(format_args!(
+                "{}, which {} names, can't be read ({error}): the run fails if it needs it",
+                file.display(),
+                client.path.display()
+            ));
+        });
+        file_bytes.push(read.as_ref().ok().map(Vec::len));
+        body.extend(read.into_iter().flatten());
     }
     let start = JobStart {
         id: id.clone(),
@@ -111,9 +113,18 @@ pub fn send(
             .chain(["--".to_owned(), tree.entry.clone()])
             .collect(),
         sent,
-        key_bytes,
+        file_bytes,
     };
     let request = StartRequest::encode(&start, &mut body)?;
+    if body.len() > MAX_REQUEST_BODY_BYTES {
+        return Err(format!(
+            "the keys, logins and programs that {} names for the run hold {}, and a job takes {} \
+             along: name a large program by its address, which the controller fetches",
+            client.path.display(),
+            size(body.len() as u64),
+            size(MAX_REQUEST_BODY_BYTES as u64)
+        ));
+    }
     let mut left = None;
     match reached.carrying_on(&build, "starting the job", |reached, linked, advanced| {
         upload::send(linked, reached, &tree.hashed, &build, &mut left, advanced)?;

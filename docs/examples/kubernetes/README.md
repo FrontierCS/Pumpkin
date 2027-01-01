@@ -41,9 +41,9 @@ credential_helper = "example-login" # If it needs a login.
 [providers.kube.program]
 program = "/opt/pumpkin/pumpkin-kubernetes"
 images = { registry = "team", repository = "pumpkin/roles" }
+files = { kubeconfig = "/etc/pumpkin/pumpkin.kubeconfig" }
 
 [providers.kube.program.settings]
-kubeconfig = "/etc/pumpkin/pumpkin.kubeconfig"
 namespace = "pumpkin"
 namespace_uid = "75d35691-67f2-4e02-b2d2-f6886e69d629"
 

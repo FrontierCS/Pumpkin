@@ -9,8 +9,8 @@ use provider::UnixTime;
 use schema::words::counted;
 use voice::{Exit, next, say};
 
+use super::Reached;
 use super::linking::{Build, Linked, Unlinked, if_on};
-use super::{Name, Reached};
 
 const STALE: Duration = Duration::from_secs(10);
 
@@ -42,7 +42,8 @@ pub fn ls(
             unlisted.extend(unlisted_there);
             let rows = listing.runs.values().filter_map(Entry::row);
             let jobs = rows.filter(|row| row.live()).count();
-            say(health.map_or_else(|refused| refused, |health| said(name, &health, jobs)));
+            let named = format!("controller `{name}` in {}", client.path.display());
+            say(health.map_or_else(|refused| refused, |health| said(&named, &health, jobs)));
             (Exit::Success, Some(asked))
         }
         Err(Unlinked::Cut(said)) => {
@@ -99,7 +100,7 @@ fn answered(
     })
 }
 
-fn said(name: &Name, health: &Health, jobs: usize) -> String {
+fn said(named: &str, health: &Health, jobs: usize) -> String {
     let Health {
         up_seconds,
         disks,
@@ -132,7 +133,7 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
         )
     };
     format!(
-        "controller `{name}`: up {}, {}, {disk}{drain}{failing}",
+        "{named}: up {}, {}, {disk}{drain}{failing}",
         progress::span(Duration::from_secs(*up_seconds)),
         counted(jobs, "job")
     )

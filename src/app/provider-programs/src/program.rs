@@ -1,11 +1,10 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
-use std::fs::{self, File, Permissions};
+use std::fs::{self, File};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::thread;
@@ -26,19 +25,30 @@ use crate::{SandboxClass, containers};
 
 pub type Settings = Map<String, Value>;
 
+/// What a run records of its provider, by which a reap reaches the sandboxes, whatever the
+/// configuration says then.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Program {
-    pub program: Executable,
+pub struct Recorded {
+    pub name: String,
+    /// Of the copy that the run keeps.
+    pub sha256: Sha256Digest,
     pub environment: BTreeSet<String>,
     pub settings: Settings,
+    /// The path of each file that the program reads, by the setting that tells it.
+    pub files: BTreeMap<Name, PathBuf>,
 }
 
-/// What runs for each call, as the configuration names it.
+pub struct Program {
+    path: PathBuf,
+    recorded: Recorded,
+}
+
+/// The program, as the configuration names it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Executable {
     Held(Embedded),
-    Path(String),
+    Path(PathBuf),
     Fetched {
         address: String,
         sha256: Sha256Digest,
@@ -50,16 +60,13 @@ impl TryFrom<String> for Executable {
 
     fn try_from(named: String) -> Result<Self, String> {
         let file = |program: &str| {
-            if program.ends_with('/') {
+            if program.ends_with('/') || Path::new(program).file_name().is_none() {
                 return Err(format!(
-                    "`{program}` ends in `/`, as a directory does: name the program in it"
+                    "`{program}` names a directory: name the program in it"
                 ));
             }
             Ok(program.to_owned())
         };
-        if named.starts_with('/') {
-            return file(&named).map(Self::Path);
-        }
         if named.starts_with("https://") {
             let fetched = named.split_once(' ').and_then(|(address, sha256)| {
                 let sha256 = Sha256Digest::from_hex(sha256)?;
@@ -74,12 +81,15 @@ impl TryFrom<String> for Executable {
             let address = file(address)?;
             return Ok(Self::Fetched { address, sha256 });
         }
+        if named.contains('/') && !named.contains("://") {
+            return Ok(Self::Path(file(&named)?.into()));
+        }
         let held = embedded::programs().find(|held| held.name() == named);
         held.map(Self::Held).ok_or_else(|| {
             let held: Vec<_> = embedded::programs().map(Embedded::name).collect();
             format!(
-                "Pumpkin holds no program `{named}`: name one of `{}`, or give an absolute path, \
-                 or `https://<address> <SHA-256>`",
+                "Pumpkin holds no program `{named}`: name one of `{}`, or give a path with a `/`, such \
+                 as `./{named}`, or `https://<address> <SHA-256>`",
                 held.join("`, `")
             )
         })
@@ -90,7 +100,7 @@ impl From<Executable> for String {
     fn from(executable: Executable) -> Self {
         match executable {
             Executable::Held(held) => held.name().to_owned(),
-            Executable::Path(path) => path,
+            Executable::Path(path) => path.to_string_lossy().into_owned(),
             Executable::Fetched { address, sha256 } => format!("{address} {}", sha256.hex()),
         }
     }
@@ -146,16 +156,8 @@ fn failures(asked: Vec<thread::ScopedJoinHandle<'_, Result<(), String>>>) -> Vec
     went.filter_map(Result::err).collect()
 }
 
-fn fetched(address: &str, sha256: &Sha256Digest) -> Result<PathBuf, String> {
-    let held = provider_calls::held(sha256.hex())?;
-    if held.exists() {
-        return Ok(held);
-    }
-    let dir = held.parent().unwrap_or(&held);
-    fs::create_dir_all(dir).context(dir.display())?;
-    let program = tempfile::NamedTempFile::new_in(dir).context(dir.display())?;
-    // Closed, as a file that is open to be written to can't be run.
-    let program = program.into_temp_path();
+fn fetched(address: &str, beside: &Path) -> Result<Vec<u8>, String> {
+    let to = tempfile::NamedTempFile::new_in(beside).context(beside.display())?;
     let mut curl = process::command("curl", CURL);
     curl.args([
         "--fail",
@@ -165,63 +167,119 @@ fn fetched(address: &str, sha256: &Sha256Digest) -> Result<PathBuf, String> {
         "--proto",
         "=https",
     ]);
-    curl.arg("--output").arg(&program).arg(address);
+    curl.arg("--output").arg(to.path()).arg(address);
     let how = Run::new(Bound::Within(FETCH_WITHIN)).interruptible();
     let output = process::run(&mut curl, how);
     output.map_err(|failure| format!("fetching {address} failed: {failure}"))?;
-    let (found, _) = File::open(&program)
-        .and_then(stdx::sha256::read)
-        .context(program.display())?;
-    let found = Sha256Digest::from(found);
-    if found != *sha256 {
-        return Err(format!(
-            "{address} holds the SHA-256 {}, and not {}: give the address of the program that you \
-             checked, or check this one",
-            found.hex(),
-            sha256.hex()
-        ));
-    }
-    fs::set_permissions(&program, Permissions::from_mode(0o555)).context(program.display())?;
-    program.persist(&held).context(held.display())?;
-    Ok(held)
+    fs::read(to.path()).context(to.path().display())
 }
 
-impl Program {
-    fn executable(&self) -> Result<PathBuf, String> {
-        match &self.program {
-            Executable::Held(held) => embedded::path(*held),
-            Executable::Path(path) => Ok(PathBuf::from(path)),
-            Executable::Fetched { address, sha256 } => fetched(address, sha256),
+impl Executable {
+    pub fn name(&self) -> String {
+        let named = match self {
+            Self::Held(held) => Path::new(held.name()),
+            Self::Path(path) => path,
+            // A signed link's signature is in its query.
+            Self::Fetched { address, .. } => {
+                Path::new(address.split('?').next().unwrap_or(address))
+            }
+        };
+        let name = named.file_name().unwrap_or(named.as_os_str());
+        name.to_string_lossy().into_owned()
+    }
+
+    pub fn path(&mut self) -> Option<&mut PathBuf> {
+        match self {
+            Self::Path(path) => Some(path),
+            Self::Held(_) | Self::Fetched { .. } => None,
         }
     }
 
+    /// Copies it into `programs`, by its SHA-256, which this returns. A run goes on with the copy,
+    /// whatever becomes of the program that it was started with.
+    pub fn kept(&self, programs: &Path) -> Result<Sha256Digest, String> {
+        let kept = |sha256: &Sha256Digest| programs.join(sha256.hex());
+        let read = |path: &Path| fs::read(path).context(path.display());
+        let bytes = match self {
+            Self::Held(held) => read(&embedded::path(*held)?)?,
+            Self::Path(path) => read(path)?,
+            Self::Fetched { sha256, .. } if kept(sha256).exists() => read(&kept(sha256))?,
+            Self::Fetched { address, .. } => fetched(address, programs)?,
+        };
+        let (found, _) = stdx::sha256::read(&*bytes).context(self.name())?;
+        let found = Sha256Digest::from(found);
+        if let Self::Fetched { address, sha256 } = self
+            && found != *sha256
+        {
+            return Err(format!(
+                "{address} holds the SHA-256 {}, and not {}: give the address of the program that \
+                 you checked, or check this one",
+                found.hex(),
+                sha256.hex()
+            ));
+        }
+        let copy = kept(&found);
+        if !stdx::whole::converge(&copy, &bytes, 0o555)? {
+            // A prune goes by its time until the run's record names it.
+            let renewed = File::open(&copy).and_then(|it| it.set_modified(SystemTime::now()));
+            renewed.context(copy.display())?;
+        }
+        Ok(found)
+    }
+}
+
+impl Recorded {
+    /// The program, by the copy that its run kept in `programs`.
+    pub fn program(self, programs: &Path) -> Result<Program, Unusable> {
+        let path = programs.join(self.sha256.hex());
+        if !path.exists() {
+            return Err(Unusable::Refused(format!(
+                "the run's copy of `{}`, {}, is gone: put it back there",
+                self.name,
+                path.display()
+            )));
+        }
+        let gone = self.files.iter().find(|(_, path)| !path.exists());
+        if let Some((setting, path)) = gone {
+            return Err(Unusable::Unreached(format!(
+                "`{}` reads its `{setting}` from {}, and no such file is there: have the provider's \
+                 `files` name one that is",
+                self.name,
+                path.display()
+            )));
+        }
+        Ok(Program {
+            path,
+            recorded: self,
+        })
+    }
+
+    /// What the program is told for each call: the settings, and the path of each file.
+    fn settings(&self) -> Settings {
+        let mut settings = self.settings.clone();
+        for (setting, path) in &self.files {
+            settings.insert(setting.to_string(), path.to_string_lossy().into());
+        }
+        settings
+    }
+}
+
+impl Program {
     #[expect(
         clippy::disallowed_methods,
         reason = "the configuration names the variables that a cloud's own tools take from a person"
     )]
     fn given_environment(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = process::command(program, Environment::Only(&["HOME", "PATH"]));
-        let given = self.environment.iter();
+        let given = self.recorded.environment.iter();
         command.envs(given.filter_map(|name| Some((name, std::env::var_os(name)?))));
         command
     }
 
-    fn command(&self, args: [String; 2]) -> Result<Command, String> {
-        let mut command = self.given_environment(self.executable()?);
+    fn command(&self, args: [String; 2]) -> Command {
+        let mut command = self.given_environment(&self.path);
         command.args(args);
-        Ok(command)
-    }
-
-    pub fn name(&self) -> &str {
-        match &self.program {
-            Executable::Held(held) => held.name(),
-            Executable::Path(path) => path.rsplit('/').next().unwrap_or(path),
-            Executable::Fetched { address, .. } => {
-                // A signed link's signature is in its query.
-                let path = address.split('?').next().unwrap_or(address);
-                path.rsplit('/').next().unwrap_or(path)
-            }
-        }
+        command
     }
 
     pub fn check(
@@ -230,9 +288,7 @@ impl Program {
         image: &ImageRef,
         until: UnixTime,
     ) -> Result<(), String> {
-        let name = self.name();
-        // Fetched once, before the questions, which are asked at once.
-        self.executable()?;
+        let name = &self.recorded.name;
         let now = UnixTime::of(SystemTime::now())?;
         let would_do = |&(class_name, class, users): &Used<'_>| {
             let by = now.saturating_add(Duration::from_secs(class.startup_seconds.get()));
@@ -279,7 +335,7 @@ impl Program {
     // As a CNI plugin says by its `VERSION` which versions it was written for:
     // https://github.com/containernetworking/cni/blob/42e11794c073c4a7f3db324a33d266bdd0344e58/SPEC.md#version-probe-plugin-version-support
     fn is_for_this_version(&self, answer: &[u8]) -> Result<(), String> {
-        let name = self.name();
+        let name = &self.recorded.name;
         match serde_json::from_slice(answer) {
             Ok(Checked { version: VERSION }) => Ok(()),
             Ok(Checked { version }) => Err(format!(
@@ -295,8 +351,9 @@ impl Program {
 
     /// Not for a session or a delete, which a reap asks for without knowing the class.
     pub fn settings_for(&self, class: &SandboxClass) -> Settings {
-        let (own, class) = (self.settings.clone(), class.settings.clone());
-        own.into_iter().chain(class).collect()
+        let mut settings = self.recorded.settings();
+        settings.extend(class.settings.clone());
+        settings
     }
 
     fn finds_none(&self) -> Result<(), String> {
@@ -304,7 +361,7 @@ impl Program {
             Found::Something(state) => Err(format!(
                 "`{}` found something, {state}, of a sandbox that never was: let its delete look for \
                  the id that it is given alone",
-                self.name()
+                self.recorded.name
             )),
             Found::Nothing | Found::Unsaid => Ok(()),
         }
@@ -329,14 +386,14 @@ impl Program {
         let mut command = self.given_environment("timeout");
         command.arg(format!("--kill-after={}", GRACE.as_secs()));
         command.arg(within.as_secs().to_string());
-        command.arg(self.executable()?).args(request);
+        command.arg(&self.path).args(request);
         let (null, piped) = (Stdio::null, Stdio::piped);
         let mut program = process::spawn_group(&mut command, null(), null(), piped())?;
         let Some(stderr) = program.stderr.take() else {
             unreachable!("a child has the standard error that it was started with")
         };
         let said = Said::by(stderr)?;
-        let name = self.name();
+        let name = &self.recorded.name;
         let telling = Telling::to(tell);
         loop {
             if let Some(status) = program.try_wait().context("waiting for a program")? {
@@ -367,12 +424,12 @@ impl Program {
 
     pub fn session(&self, id: &str, name: &str) -> Result<(UnixStream, Child, Said), String> {
         let call = Call::Session(Session {
-            settings: &self.settings,
+            settings: &self.recorded.settings(),
             id: id.to_owned(),
             container: name.to_owned(),
             command: [SANDBOXD_PATH, "stdio"].map(str::to_owned).into(),
         });
-        let mut command = self.command(call.args().context(WRITING)?)?;
+        let mut command = self.command(call.args().context(WRITING)?);
         let failed = "connecting a session's program";
         let (ours, theirs) = UnixStream::pair().context(failed)?;
         let input = OwnedFd::from(theirs.try_clone().context(failed)?);
@@ -391,13 +448,16 @@ impl Program {
         how: Run<'_>,
         tell: &dyn Fn(&str),
     ) -> Result<Vec<u8>, String> {
-        let mut command = self.command(request)?;
+        let mut command = self.command(request);
         let (telling, said) = (Telling::to(tell), RefCell::default());
         let watched = |written: &[u8]| {
             said.replace(said::end(written));
             telling.look(|| said.borrow().clone());
         };
-        let output = process::run(&mut command, how.named(self.name()).watched(&watched));
+        let output = process::run(
+            &mut command,
+            how.named(&self.recorded.name).watched(&watched),
+        );
         let output = output.map_err(|failure| match failure {
             Failure::Unended { started: true, .. } => {
                 let last = said::last_words(&said.borrow());
@@ -415,7 +475,7 @@ impl Program {
 
     fn deletion(&self, id: &str) -> Result<[String; 2], String> {
         let call = Call::Delete(Delete {
-            settings: &self.settings,
+            settings: &self.recorded.settings(),
             id: id.to_owned(),
         });
         call.args().context(WRITING)
@@ -425,7 +485,7 @@ impl Program {
         let answer = serde_json::from_slice::<Deleted>(answer);
         let Deleted { found } = answer.context(format_args!(
             "`{}` didn't answer whether it found the sandbox",
-            self.name()
+            self.recorded.name
         ))?;
         Ok(found.map_or(Found::Nothing, |state| Found::Something(plain(&state))))
     }

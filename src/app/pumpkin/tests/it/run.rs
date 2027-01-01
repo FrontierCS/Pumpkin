@@ -722,7 +722,7 @@ fn configurations() {
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/docked.toml <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --runs runs --config conf/unkeyed.toml
             exit status: Some(1)
-            pumpkin: conf/unkeyed.toml: the key file conf/missing can't be read (No such file or directory (os error 2)): name a file that holds the model provider's key
+            pumpkin: conf/unkeyed.toml: the key file <scratch>/conf/missing can't be read (No such file or directory (os error 2)): name a file that holds the model provider's key
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/unkeyed.toml <scratch>/workflow/task.star
             $ PATH=<scratch>/nowhere pumpkin run workflow/task.star --runs runs --config conf/served.toml
             exit status: Some(1)
@@ -1260,10 +1260,10 @@ exit 1
     ])
     .unwrap();
     run.env("PATH", &path);
-    let lines = [
-        ran(run, &scratch.0, false),
-        format!("a record was made: {}", scratch.0.join("runs").exists()),
-    ];
+    let ran = ran(run, &scratch.0, false);
+    let mut made = fs::read_dir(scratch.0.join("runs")).unwrap();
+    let recorded = made.any(|run| run.unwrap().file_name() != ".programs");
+    let lines = [ran, format!("a record was made: {recorded}")];
     check(
         &scratch,
         lines.map(Step::Ran),
@@ -1310,7 +1310,7 @@ address = "registry.example"
 [providers.a100.program]
 program = "/nowhere/gpus"
 images = { registry = "gpus", repository = "pumpkin/roles" }
-classes.a100 = { cpu_millis = 8000, memory_bytes = 85899345920, startup_seconds = 1800 }
+classes.a100 = { gpu = { model = "NVIDIA A100-SXM4-80GB", count = 1 }, cpu_millis = 8000, memory_bytes = 85899345920, startup_seconds = 1800 }
 "#;
 
 #[test]

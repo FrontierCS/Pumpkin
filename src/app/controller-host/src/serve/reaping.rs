@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
@@ -5,14 +6,18 @@ use std::time::Duration;
 
 use controller_link::cancel;
 use controller_link::stream::refuse;
-use controller_protocol::link::{CancelAnswer, CancelRequest, ReapHead, ReapRequest};
+use controller_protocol::link::{
+    CancelAnswer, CancelRequest, ReapHead, ReapRequest, provider_files,
+};
 use members::Member;
 use process::{Bound, Environment, Run};
 use provider::RunTag;
 use reap::Scope;
 use runtime::{Record, Writer};
 use schema::frame;
+use schema::ir::Name;
 use stdx::Context as _;
+use tempfile::NamedTempFile;
 use workspace::Workspace;
 
 use crate::job;
@@ -21,9 +26,10 @@ pub fn cancel(
     output: &mut impl Write,
     home: &Path,
     request: &CancelRequest,
+    body: &[u8],
     member: &Member,
 ) -> io::Result<()> {
-    let answer = cancelled(output, home, request, member);
+    let answer = cancelled(output, home, request, body, member);
     cancel::write(output, answer)
 }
 
@@ -31,6 +37,7 @@ fn cancelled(
     output: &mut impl Write,
     home: &Path,
     request: &CancelRequest,
+    body: &[u8],
     member: &Member,
 ) -> Result<CancelAnswer, String> {
     let id = request.id.as_str();
@@ -44,17 +51,19 @@ fn cancelled(
     if !super::exists(&dir)? {
         return Err(format!("there is no job {id} here"));
     }
-    if !request.any_member {
-        let any = "repeat the cancel command with `--any-member`";
-        match jobs::member(&dir) {
-            Ok(owner) if owner == *member => {}
-            Ok(owner) => return Err(format!("run {id} is {owner}'s: {any}")),
-            Err(error) => {
-                return Err(format!(
-                    "run {id} names a member that can't be read: {error}: {any}"
-                ));
-            }
-        }
+    let whose = match jobs::member(&dir) {
+        Ok(owner) if owner == *member => None,
+        Ok(owner) => Some(format!("run {id} is {owner}'s")),
+        Err(error) => Some(format!(
+            "run {id} names a member that can't be read: {error}"
+        )),
+    };
+    if let Some(whose) = &whose
+        && !request.any_member
+    {
+        return Err(format!(
+            "{whose}: repeat the cancel command with `--any-member`"
+        ));
     }
     let held = jobs.join(id);
     let record = workspace::runs_below(home).join(id);
@@ -87,12 +96,17 @@ fn cancelled(
             return Ok(CancelAnswer::Stopped { writer });
         }
     }
+    let files = in_tmpfs(provider_files(&request.files, body)?)?;
     let runs = Workspace::find()?.runs_utf8()?;
     let record = Record::find(Path::new(&runs), id)?;
     if reap::signalled(&record)? {
         cancel::stopping(output).context("writing that the run stops failed")?;
     }
-    Ok(match Scope::Controller.ended(&record)? {
+    let scope = Scope::Controller {
+        files: paths(&files),
+        own: whose.is_none().then(|| id.to_owned()).into_iter().collect(),
+    };
+    Ok(match scope.ended(&record)? {
         Ok(reaped) => CancelAnswer::Ended { reaped },
         Err(message) => CancelAnswer::EndedUnreaped { message },
     })
@@ -127,16 +141,62 @@ fn stop(id: &RunTag, held: &Path) -> Result<(), String> {
     }
 }
 
-pub fn reap(output: &mut impl Write, home: &Path) -> io::Result<()> {
-    let runs = workspace::runs_below(home);
-    let swept = super::exists(&runs).and_then(|there| {
-        if !there {
-            return Ok(());
-        }
-        Scope::Controller.sweep(&runs, |reaping| {
-            ReapRequest::write_run(output, &reaping).context("writing a run's reap failed")
-        })
-    });
+/// Those that a client sent again for its providers, each by its provider and setting.
+type Files<T> = BTreeMap<(Name, Name), T>;
+
+fn in_tmpfs(sent: Files<&[u8]>) -> Result<Files<NamedTempFile>, String> {
+    if sent.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let runtime = jobs::runtime_dir()?;
+    let mut files = BTreeMap::new();
+    for (named, bytes) in sent {
+        let mut file = tempfile::Builder::new()
+            .prefix("pumpkin-reap.")
+            .tempfile_in(&runtime)
+            .context(runtime.display())?;
+        file.write_all(bytes).context(file.path().display())?;
+        files.insert(named, file);
+    }
+    Ok(files)
+}
+
+fn paths(files: &Files<NamedTempFile>) -> Files<&Path> {
+    (files.iter())
+        .map(|(named, file)| (named.clone(), file.path()))
+        .collect()
+}
+
+/// The runs in `home` that `member` started.
+fn own(home: &Path, member: &Member) -> Result<BTreeSet<String>, String> {
+    let jobs = home.join(jobs::JOBS);
+    let mut ids = jobs::ids(&jobs)?;
+    ids.retain(|id| jobs::member(&jobs.join(id)).is_ok_and(|owner| owner == *member));
+    Ok(ids.into_iter().collect())
+}
+
+pub fn reap(
+    output: &mut impl Write,
+    home: &Path,
+    request: &ReapRequest,
+    body: &[u8],
+    member: &Member,
+) -> io::Result<()> {
+    let swept = provider_files(&request.files, body)
+        .and_then(in_tmpfs)
+        .and_then(|files| {
+            let scope = Scope::Controller {
+                files: paths(&files),
+                own: own(home, member)?,
+            };
+            let runs = workspace::runs_below(home);
+            if !super::exists(&runs)? {
+                return Ok(());
+            }
+            scope.sweep(&runs, |reaping| {
+                ReapRequest::write_run(output, &reaping).context("writing a run's reap failed")
+            })
+        });
     match swept {
         Ok(()) => frame::write(output, &ReapHead::Reaped, &[]),
         Err(message) => refuse(output, message),

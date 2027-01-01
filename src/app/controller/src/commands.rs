@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
 
 use controller_link::stream::Unanswered;
 use controller_protocol::link::{
-    self, Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest,
+    self, Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ProviderFile,
+    ReapRequest,
 };
 use progress::ending::{self, Printed};
 use provider::RunTag;
@@ -253,16 +255,18 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
     let build = Build::of_this()?;
     let jobs = jobs(&mut reached, &build)?;
     let id = to_cancel(&reached, &jobs, run, any_member)?;
+    let mut body = Vec::new();
     let request = CancelRequest {
         id: id.clone(),
         any_member,
+        files: append_files(client, &mut body),
     };
     let name = &client.controller.name;
     let at = reached.at();
     let ask = Ask::Cancel(request);
     let answer = reached.asked(&build, "cancelling the run", |reached, linked| {
         linked.stream(reached, |link| {
-            link.send(&ask, &[])?;
+            link.send(&ask, &body)?;
             link.read_cancel(|| {
                 say(format_args!("stopping run {id}: {}", reap::STOPPING));
                 voice::advise(reap::WAITS, &next::of_run("wait", &at, id.as_str()));
@@ -309,14 +313,43 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
     })
 }
 
+/// Appends the files of the client's providers to `body`. One that can't be read is left out, as
+/// stopping a run, or reaping another, may do without.
+fn append_files(client: &config::Client, body: &mut Vec<u8>) -> Vec<ProviderFile> {
+    let mut files = Vec::new();
+    for (provider, mut brought) in client.controller.providers.clone() {
+        for (setting, path) in brought.files() {
+            match fs::read(&*path) {
+                Ok(read) => {
+                    files.push(ProviderFile {
+                        provider: provider.clone(),
+                        setting: setting.clone(),
+                        bytes: read.len(),
+                    });
+                    body.extend(read);
+                }
+                Err(error) => say(format_args!(
+                    "{} can't be read ({error}), so what needs it on provider `{provider}` can't be \
+                     removed",
+                    path.display()
+                )),
+            }
+        }
+    }
+    files
+}
+
 pub fn reap(client: &config::Client) -> Result<Exit, String> {
     let mut reached = Reached::reach(client);
     let at = reached.at();
     let build = Build::of_this()?;
-    let request = Ask::Reap(ReapRequest {});
+    let mut body = Vec::new();
+    let request = Ask::Reap(ReapRequest {
+        files: append_files(client, &mut body),
+    });
     let reaped = reached.asked(&build, "reaping the runs", |reached, linked| {
         linked.stream(reached, |link| {
-            link.send(&request, &[])?;
+            link.send(&request, &body)?;
             let mut reaped = ReapedRuns::default();
             let read = link.read_reap(|reaping| reaped.said(reaping, &at));
             let read = read.inspect_err(|error| {

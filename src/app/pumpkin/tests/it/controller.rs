@@ -54,7 +54,7 @@ fn check(scratch: &Scratch, text: &str, shown: &[(&str, &str)], expect: &Expect)
     for (value, name) in shown {
         text = text.replace(value, name);
     }
-    let lines = text.lines().map(|line| match line.split_once("`: up ") {
+    let lines = text.lines().map(|line| match line.split_once(": up ") {
         Some((before, after)) => {
             let rest = after.split_once(',').map_or("", |(_, rest)| rest);
             let (rest, disk) = match rest.split_once(", disk ") {
@@ -67,7 +67,7 @@ fn check(scratch: &Scratch, text: &str, shown: &[(&str, &str)], expect: &Expect)
                 }
                 None => (rest, String::new()),
             };
-            format!("{before}`: up <t>,{rest}{disk}")
+            format!("{before}: up <t>,{rest}{disk}")
         }
         None => match (line.strip_suffix(" KiB")).and_then(|rest| rest.rsplit_once(": sending ")) {
             Some((before, _)) => format!("{before}: sending <n> KiB"),
@@ -217,6 +217,13 @@ const SYSTEMD_RUN: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"${0%/*}/argv\"\
 
 const ADDRESS: &str = "[controllers.alice]\naddress = \"ssh://pumpkin@255.255.255.255\"";
 
+fn routed() -> serde_json::Value {
+    let mut ir = workflow(&image('0'), &["true"]);
+    let route = json!([{ "api": "responses", "models": ["model-a"] }]);
+    ir["roles"][0]["runtime"]["agent"]["egress"] = json!({ "model": route });
+    ir
+}
+
 fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
     for (name, script) in [
         ("ssh", SSH),
@@ -236,7 +243,7 @@ fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
     scratch.write("client/.config/pumpkin/pumpkin.toml", &config);
     scratch.write("client/.config/pumpkin/gateway-key", KEY);
     scratch.write("client/.member", "alice\n");
-    scratch.write_task_in("repo", "stand-in", &workflow(&image('0'), &["true"]));
+    scratch.write_task_in("repo", "stand-in", &routed());
     scratch.write("repo/other/data", "another task's\n");
     let path = format!("{}:/usr/bin:/bin", scratch.0.join("bin").display());
     [
@@ -428,6 +435,29 @@ fn keys_on_standard_input() {
 }
 
 #[test]
+fn a_teams_file_beside_the_launcher_is_read_alone_and_asks_only_for_the_keys_that_a_run_uses() {
+    let scratch = Scratch::new();
+    let client = set_up_client(&scratch);
+    scratch.write("client/.config/pumpkin/pumpkin.toml", "read by nobody");
+    let others = "[upstreams.others]\nurl = \"https://api.example/v1\"\nkey_file = \"~/none\"\n\
+                  models = [{ name = \"model-b\", upstream_name = \"model-b\" }]\n";
+    let upstreams = UPSTREAMS.replace("gateway.key", "~/.config/pumpkin/gateway-key");
+    let team = format!("{ADDRESS}\n{upstreams}\n{others}");
+    scratch.write("repo/pumpkin.toml", &team);
+    served(&scratch);
+    let (id, ran) = start(&scratch, &client);
+    assert!(!ran.contains("none"), "{ran}");
+    let job = scratch.0.join(format!("run/pumpkin/{id}"));
+    assert_eq!(fs::read_to_string(job.join("gateway.key")).unwrap(), KEY);
+    let sent = fs::read_to_string(job.join("config.toml")).unwrap();
+    assert!(!sent.contains("others"), "{sent}");
+    let ls = on_client(&scratch, &client, &["ls"]).output().unwrap();
+    let said = String::from_utf8(ls.stderr).unwrap();
+    let named = scratch.0.join("repo/pumpkin.toml").display().to_string();
+    assert!(said.contains(&named), "{said}");
+}
+
+#[test]
 fn start_with_large_arguments_and_model_catalog() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
@@ -445,8 +475,6 @@ fn start_with_large_arguments_and_model_catalog() {
         ),
     )
     .unwrap();
-    let key = b"\0binary key\xff\n";
-    fs::write(scratch.0.join("client/.config/pumpkin/gateway-key"), key).unwrap();
     let task = scratch.0.join("repo/stand-in/task.star");
     let contents = fs::read_to_string(&task).unwrap();
     fs::write(
@@ -477,36 +505,36 @@ fn start_with_large_arguments_and_model_catalog() {
     let gateway = &config["upstreams"]["gateway"];
     assert_eq!(gateway["models"].as_array().unwrap().len(), 1501);
     assert_eq!(gateway["idle_read_timeout_seconds"].as_integer(), Some(600));
-    assert_eq!(fs::read(sent.join("gateway.key")).unwrap(), key);
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     assert!(argv.lines().any(|line| line == word));
 }
 
-fn start_head(body_bytes: usize, key_bytes: usize) -> serde_json::Value {
-    json!({ "type": "start", "body_bytes": body_bytes, "secret_bytes": key_bytes })
+fn start_head(body_bytes: usize, file_bytes: usize) -> serde_json::Value {
+    json!({ "type": "start", "body_bytes": body_bytes, "secret_bytes": file_bytes })
 }
 
-fn start_job(id: &str, key_bytes: usize) -> serde_json::Value {
-    let gateway = json!({
-        "url": "https://gateway.example/v1", "key_file": "gateway.key", "models": [],
+fn start_job(id: &str, login_bytes: usize) -> serde_json::Value {
+    let program = json!({
+        "program": "pumpkin-docker", "images": { "registry": "lab", "repository": "roles" },
+        "files": { "login": "/home/alice/login" }, "classes": {},
     });
     json!({
         "id": id, "project": "tasks", "operator_args": ["/tasks/task.star"],
         "tree": format!("sha256:{EMPTY_TREE}"), "install": format!("sha256:{EMPTY_TREE}"),
         "words": ["--", "task.star"],
-        "sent": { "controller": "alice", "upstreams": { "gateway": gateway } },
-        "key_bytes": [key_bytes],
+        "sent": { "controller": "alice", "providers": { "gpus": { "program": program } } },
+        "file_bytes": [login_bytes],
     })
 }
 
 fn ask_start(scratch: &Scratch, key: &str, path: &str, id: &str, body: &[u8]) -> serde_json::Value {
     let mut request = Vec::new();
-    let key_bytes = body.len();
-    let mut start = start_job(id, key_bytes);
+    let file_bytes = body.len();
+    let mut start = start_job(id, file_bytes);
     start["install"] = json!(format!("sha256:{key}"));
     let mut body = body.to_vec();
     serde_json::to_writer(&mut body, &start).unwrap();
-    schema::frame::write(&mut request, &start_head(body.len(), key_bytes), &[]).unwrap();
+    schema::frame::write(&mut request, &start_head(body.len(), file_bytes), &[]).unwrap();
     for part in body.chunks(schema::frame::MAX_BODY_BYTES) {
         schema::frame::write(&mut request, &(), part).unwrap();
     }
@@ -571,10 +599,10 @@ fn retry_start() {
     ] {
         assert!(!path.exists(), "{}", path.display());
     }
-    let sent = vec![b'k'; schema::frame::MAX_BODY_BYTES + 1];
-    assert_eq!(ask(&sent)["type"], "started");
+    let login = vec![b'l'; schema::frame::MAX_BODY_BYTES + 1];
+    assert_eq!(ask(&login)["type"], "started");
     assert_eq!(ask(b"repeated")["type"], "already_started");
-    assert_eq!(fs::read(tmpfs.join("gateway.key")).unwrap(), sent);
+    assert_eq!(fs::read(tmpfs.join("gpus.login.file")).unwrap(), login);
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     assert_eq!(
         argv.lines()
@@ -1471,6 +1499,59 @@ fn reap_by_writer() {
     );
 }
 
+/// A login reaches another place than another member's, where a sandbox that runs on isn't found.
+#[test]
+fn a_member_reaps_a_provider_of_their_own_by_their_login_and_no_other_members() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let program = "#!/bin/sh\nlogin=$(printf %s \"$2\" | sed 's/.*\"login\":\"\\([^\"]*\\).*/\\1/')\n\
+                   printf '%s %s\\n' \"$2\" \"$(cat \"$login\")\" >> \"${0%/*}/asked\"\n\
+                   echo '{\"found\":null}'\n";
+    let sha256 = sha256(program.as_bytes());
+    let runs = "home/.pumpkin/runs";
+    scratch.write_executable(&format!("{runs}/.programs/{sha256}"), program.as_bytes());
+    let table = "[controllers.alice.providers.gpus.program]\nprogram = \"/home/alice/cloud\"\n\
+                 images = { registry = \"lab\", repository = \"roles\" }\n\
+                 files = { login = \"login\" }\nclasses = {}\n";
+    let config = "client/.config/pumpkin/pumpkin.toml";
+    let kept = fs::read_to_string(scratch.0.join(config)).unwrap();
+    scratch.write(config, &format!("{kept}\n{table}"));
+    scratch.write("client/.config/pumpkin/login", "the login of alice");
+    let (alices, bobs) = (id_ago(0, "0f000001"), id_ago(0, "0f000002"));
+    for (id, member) in [(&alices, "alice\n"), (&bobs, "bob\n")] {
+        ended_job(&scratch, id, "");
+        scratch.write(&format!("home/jobs/{id}/member"), member);
+        let made = json!({
+            "record_version": "pumpkin.record/v1", "pumpkin": runtime::BUILD, "args": [],
+        });
+        scratch.write(&format!("{runs}/{id}/record.json"), &made);
+        let report = json!({
+            "runtime": "program", "name": "cloud", "sha256": format!("sha256:{sha256}"),
+            "environment": [], "settings": {},
+            "files": { "login": scratch.0.join(format!("run/pumpkin/{id}/gpus.login.file")) },
+        });
+        let providers = json!({ "providers": { "gpus": { "report": report } } });
+        scratch.write(&format!("{runs}/{id}/provider.json"), &providers);
+        let sandbox = json!({ "provider": "gpus", "id": format!("{id}.lease-0"), "report": {} });
+        scratch.write(&format!("{runs}/{id}/jobs/0/sandbox.json"), &sandbox);
+    }
+    let reap = on_client(&scratch, &client, &["reap"]).output().unwrap();
+    let said = String::from_utf8(reap.stderr).unwrap();
+    assert_eq!(reap.status.code(), Some(3), "{said}");
+    assert!(
+        said.contains(&format!("run {bobs}'s sandboxes on provider `gpus`")),
+        "{said}"
+    );
+    let asked = fs::read_to_string(scratch.0.join(format!("{runs}/.programs/asked"))).unwrap();
+    assert!(asked.contains(&alices) && !asked.contains(&bobs), "{asked}");
+    assert!(
+        asked
+            .lines()
+            .all(|line| line.ends_with("the login of alice")),
+        "{asked}"
+    );
+}
+
 #[test]
 fn reap_after_a_cut() {
     let scratch = Scratch::new();
@@ -1930,7 +2011,7 @@ fn ls_answered_there() {
         &expect![[r#"
             $ pumpkin ls
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 2 jobs, disk <n>% used
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 2 jobs, disk <n>% used
             printed:
               live
                 20261107-130100-2c9b0005  alice  -  building       <t>   -
@@ -1945,7 +2026,7 @@ fn ls_answered_there() {
               5 runs: 2 live, 2 finished, 1 unstarted · to list the 2 older runs too: pumpkin ls --controller alice --all
             $ pumpkin ls 20261106
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used
             printed:
               ended
                 20261106-130300-2c9b0007  alice  -  unstarted       -  -  its job ended before the run started: to see why: pumpkin wait --controller alice 20261106-130300-2c9b0007
@@ -1954,7 +2035,7 @@ fn ls_answered_there() {
               2 runs: 1 failed, 1 unstarted
             $ pumpkin ls --config ../client/.config/pumpkin/pumpkin.toml 20261107-1302
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
+            pumpkin: controller `alice` in ../client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used
             printed:
               ended
                 20261107-130200-2c9b0006  -  unstarted       -  -  its job ended before the run started: to see why: pumpkin wait --config <scratch>/repo/../client/.config/pumpkin/pumpkin.toml --controller alice 20261107-130200-2c9b0006
@@ -1990,7 +2071,7 @@ fn ls_leaves_its_streams_blocking() {
         &[],
         &expect![[r#"
             exit status: 0
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used
             ended
               20261107-120000-1b8a0001  -  finished       -  -  score=7 +1
             +n counts the values of a result left out: to see them: pumpkin wait --outcome --controller alice <run>
@@ -2045,11 +2126,11 @@ fn ls_installs_its_serve_there() {
             $ pumpkin ls
             exit status: Some(0)
             pumpkin: controller `alice` has no serve of this pumpkin: installing it there
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used
             the calls: serve=.pumpkin/<this build>/bin/pumpkin, install=.pumpkin/<this build>, serve=.pumpkin/<this build>/bin/pumpkin
             $ pumpkin ls
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used
             the calls: serve=.pumpkin/<this build>/bin/pumpkin
             the second serve marked the install as used: true
             the install: bin 700
@@ -2369,7 +2450,7 @@ fn members_attributed() {
             systemd-run --user --quiet --expand-environment=no --unit=pumpkin-job-<id> --working-directory=<scratch>/home/trees/repo/<id> --property=ExitType=cgroup --property=ExecStopPost=/usr/bin/rm --recursive --force <scratch>/bin/../run/pumpkin/<id> --property=StandardOutput=append:<scratch>/home/jobs/<id>/out --property=StandardError=append:<scratch>/home/jobs/<id>/log -- <scratch>/home/.pumpkin/<install>/bin/pumpkin controller job <id> --tree <tree> -- run -- stand-in/task.star
             $ pumpkin ls
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
+            pumpkin: controller `alice` in <scratch>/client-bob/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used
             printed:
               ended
                 <id>  -  unstarted       -  -  its job ended before the run started: to see why: pumpkin wait --controller alice <id>
@@ -2447,7 +2528,7 @@ fn cancel_full_id_refused() {
     scratch.write_executable("bin/systemctl", SYSTEMCTL_NOTED.as_bytes());
     let args = ["cancel", &id];
     let by_bob = ran_by(&scratch, on_repo(&scratch, "repo-bob", &bob, &args), &args);
-    let cancel = json!({ "type": "cancel", "id": id, "any_member": false });
+    let cancel = json!({ "type": "cancel", "id": id, "any_member": false, "files": [] });
     let mut asked = Vec::new();
     schema::frame::write(&mut asked, &cancel, &[]).unwrap();
     let served = serve_fed_for(&scratch, &["--member", "bob"], &asked);
@@ -2528,12 +2609,12 @@ fn ls_says_unread_lines_of_a_run_unlisted() {
         &ls,
         &[(&id, "<id>")],
         &expect![[r#"
-        $ pumpkin ls
-        exit status: Some(1)
-        pumpkin: run <id>: 1 part of its log can't be read by this pumpkin, the first at line 3: EOF while parsing a value, at column 7
-        pumpkin: run <id>: <scratch>/home/jobs/<id>/member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
-        pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
-        pumpkin: 1 run can't be listed, as said above"#]],
+            $ pumpkin ls
+            exit status: Some(1)
+            pumpkin: run <id>: 1 part of its log can't be read by this pumpkin, the first at line 3: EOF while parsing a value, at column 7
+            pumpkin: run <id>: <scratch>/home/jobs/<id>/member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used
+            pumpkin: 1 run can't be listed, as said above"#]],
     );
 }
 
@@ -2557,7 +2638,7 @@ fn member_unread() {
         on_repo(&scratch, "repo-bob", &bob, &args),
         &args,
     ));
-    let cancel = json!({ "type": "cancel", "id": unread, "any_member": false });
+    let cancel = json!({ "type": "cancel", "id": unread, "any_member": false, "files": [] });
     let mut asked = Vec::new();
     schema::frame::write(&mut asked, &cancel, &[]).unwrap();
     lines.push(serve_fed_for(&scratch, &["--member", "bob"], &asked));
@@ -2576,7 +2657,7 @@ fn member_unread() {
             $ pumpkin ls
             exit status: Some(1)
             pumpkin: run <unread>: <scratch>/home/jobs/<unread>/member: `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
+            pumpkin: controller `alice` in <scratch>/client-bob/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used
             pumpkin: 1 run can't be listed, as said above
             printed:
               ended
@@ -2716,12 +2797,12 @@ fn serve_refusals() {
         steps.push(serve_fed(&scratch, &head));
     }
     let mut job = start_job("once", 1);
-    job["key_bytes"] = json!([usize::MAX]);
+    job["file_bytes"] = json!([usize::MAX]);
     let body = serde_json::to_vec(&job).unwrap();
     let mut bad_lengths = Vec::new();
     schema::frame::write(&mut bad_lengths, &start_head(body.len(), 0), &[]).unwrap();
     schema::frame::write(&mut bad_lengths, &(), &body).unwrap();
-    steps.push("lengths of keys that overflow:".to_owned());
+    steps.push("lengths of files that overflow:".to_owned());
     steps.push(serve_fed(&scratch, &bad_lengths));
     check(
         &scratch,
@@ -2751,10 +2832,10 @@ fn serve_refusals() {
             exit status: 1
               {"type":"serving"}, and a body of 0 bytes
               {"message":"a request's body holds at most 16 MiB: expected a request of this pumpkin","type":"refused"}, and a body of 0 bytes
-            lengths of keys that overflow:
+            lengths of files that overflow:
             exit status: 0
               {"type":"serving"}, and a body of 0 bytes
-              {"message":"the job gives a different length for its keys","type":"refused"}, and a body of 0 bytes"#]],
+              {"message":"the job gives a different length for its files","type":"refused"}, and a body of 0 bytes"#]],
     );
 }
 
@@ -3402,7 +3483,7 @@ fn ls_reports_separate_engine_volume() {
         &expect![[r#"
             $ pumpkin ls
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk 12% records, 64% engine"#]],
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk 12% records, 64% engine"#]],
     );
 }
 
@@ -3466,7 +3547,7 @@ fn ls_reports_draining_with_and_without_reason() {
         &expect![[r#"
             $ pumpkin ls
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used; draining"#]],
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used; draining"#]],
     );
 
     let (scratch, output) = ls_with_health(&serde_json::json!({
@@ -3482,7 +3563,7 @@ fn ls_reports_draining_with_and_without_reason() {
         &expect![[r#"
             $ pumpkin ls
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used; draining: upgrading host"#]],
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used; draining: upgrading host"#]],
     );
 
     let (scratch, output) = ls_with_health(&serde_json::json!({
@@ -3498,7 +3579,7 @@ fn ls_reports_draining_with_and_without_reason() {
         &expect![[r#"
             $ pumpkin ls
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used; draining: upgrading host now"#]],
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used; draining: upgrading host now"#]],
     );
 
     let (scratch, output) = ls_with_health(&serde_json::json!({
@@ -3514,6 +3595,6 @@ fn ls_reports_draining_with_and_without_reason() {
         &expect![[r#"
             $ pumpkin ls
             exit status: Some(0)
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used; draining"#]],
+            pumpkin: controller `alice` in <scratch>/client/.config/pumpkin/pumpkin.toml: up <t>, 0 jobs, disk <n>% used; draining"#]],
     );
 }

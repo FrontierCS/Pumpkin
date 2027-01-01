@@ -2,6 +2,7 @@ pub mod copy;
 mod health;
 pub mod store;
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::time::SystemTime;
 
@@ -12,7 +13,7 @@ use progress::{Listing, Unlisted};
 use provider::RunTag;
 use reap::{Reaping, RunReaped};
 use schema::frame;
-use schema::ir::Sha256Digest;
+use schema::ir::{Name, Sha256Digest};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use view::{ContentType, Status, Viewed};
@@ -73,6 +74,9 @@ impl Ask {
         let bytes = match self {
             Self::Copy(copy) => copy.held_bytes,
             Self::Start(start) => start.body_bytes,
+            Self::Cancel(CancelRequest { files, .. }) | Self::Reap(ReapRequest { files }) => files
+                .iter()
+                .fold(0, |total: usize, file| total.saturating_add(file.bytes)),
             Self::Lacks(request) => request.body_bytes,
             _ => 0,
         };
@@ -204,8 +208,12 @@ pub struct JobStart {
     pub install: Sha256Digest,
     pub words: Vec<String>,
     pub sent: config::Sent,
-    pub key_bytes: Vec<usize>,
+    /// The length of each of the [`Files`] of `sent`, in their order.
+    pub file_bytes: Vec<Option<usize>>,
 }
+
+/// A job's, each `None` if the client couldn't read it.
+pub type Files<'b> = Vec<Option<&'b [u8]>>;
 
 impl StartRequest {
     pub fn encode(start: &JobStart, body: &mut Vec<u8>) -> Result<Self, String> {
@@ -218,22 +226,45 @@ impl StartRequest {
         })
     }
 
-    pub fn decode(self, body: &[u8]) -> Result<(JobStart, Vec<&[u8]>), String> {
-        let (keys, job) = body
+    pub fn decode(self, body: &[u8]) -> Result<(JobStart, Files<'_>), String> {
+        let (files, job) = body
             .split_at_checked(self.secret_bytes)
-            .ok_or("the job's keys exceed its request body")?;
+            .ok_or("the job's files exceed its request body")?;
         let start: JobStart = serde_json::from_slice(job)
             .map_err(|error| format!("reading the job's start: {error}"))?;
-        let keys =
-            split(&start.key_bytes, keys).ok_or("the job gives a different length for its keys")?;
-        Ok((start, keys))
+        let mut read = split(start.file_bytes.iter().copied().flatten(), files)
+            .ok_or("the job gives a different length for its files")?
+            .into_iter();
+        let files = (start.file_bytes.iter()).map(|bytes| bytes.and_then(|_| read.next()));
+        let files = files.collect();
+        Ok((start, files))
     }
 }
 
+/// A file that a provider's program reads, which a client sends again with a cancel or a reap.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProviderFile {
+    pub provider: Name,
+    /// The setting that tells the program its path.
+    pub setting: Name,
+    pub bytes: usize,
+}
+
+/// Each of `files` in `body`, by its provider and setting.
+pub fn provider_files<'b>(
+    files: &[ProviderFile],
+    body: &'b [u8],
+) -> Result<BTreeMap<(Name, Name), &'b [u8]>, String> {
+    let held = split(files.iter().map(|file| file.bytes), body)
+        .ok_or("the request gives a different length for its files")?;
+    let named = (files.iter()).map(|file| (file.provider.clone(), file.setting.clone()));
+    Ok(named.zip(held).collect())
+}
+
 /// `body` in parts of `lengths`, if they are all of it.
-fn split<'b>(lengths: &[usize], mut body: &'b [u8]) -> Option<Vec<&'b [u8]>> {
+fn split(lengths: impl IntoIterator<Item = usize>, mut body: &[u8]) -> Option<Vec<&[u8]>> {
     let mut parts = Vec::new();
-    for &bytes in lengths {
+    for bytes in lengths {
         let (part, rest) = body.split_at_checked(bytes)?;
         parts.push(part);
         body = rest;
@@ -286,10 +317,13 @@ impl Request for StartRequest {
 pub struct CancelRequest {
     pub id: RunTag,
     pub any_member: bool,
+    pub files: Vec<ProviderFile>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct ReapRequest {}
+pub struct ReapRequest {
+    pub files: Vec<ProviderFile>,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

@@ -54,7 +54,7 @@ A sandbox is known by how it meets the gateway. It dials a private socket, or it
 
 No sandbox can reach a model provider key, because the driver adds it. A program's platform pulls the images by a right of its own. The record keeps no request header's value, only dropped header names and the provider's request ID.
 
-Pumpkin puts no secret in a child's arguments, which other processes can read, or in its environment, which its own children inherit. The driver reads model provider keys from files, and a provider's program gets only the paths of those with its logins. The client sends a controller job's keys over SSH standard input.
+Pumpkin puts no secret in a child's arguments, which other processes can read, or in its environment, which its own children inherit. The driver reads model provider keys from files, and a provider's program gets only the paths of those with its logins. The client sends a controller job's keys and logins over SSH standard input.
 
 Each member's SSH key runs a forced command naming them. This prevents accidents, not a hostile member, because every member's jobs run as one Unix user.
 

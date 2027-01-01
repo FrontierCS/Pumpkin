@@ -2,7 +2,6 @@
 //! guides' tests write its table and its JSON Schema from them.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -106,10 +105,6 @@ pub struct Deleted {
     // Else serde would take an answer without it for none.
     #[serde(deserialize_with = "Option::deserialize")]
     pub found: Option<String>,
-}
-
-pub fn held(sha256: &str) -> Result<PathBuf, String> {
-    Ok(stdx::env::cache("programs")?.join(sha256))
 }
 
 const CHECK: &str = "check";

@@ -24,14 +24,14 @@ A section includes its subheadings. Use the part after `#` in a link to the guid
 
 ### Running an example on a controller
 
-Run Hello directly from the release cache. Replace `lab` with the name in your [client configuration](configuration.md#examples). The first command checks the task locally. The second submits a job and can incur charges.
+Run Hello directly from the release cache. Replace `lab` with the name in your [configuration](configuration.md#examples). The first command checks the task locally. The second submits a job and can incur charges.
 
 ```sh
-./pumpkin check "$(./pumpkin examples --path hello)" --config ~/.config/pumpkin/pumpkin.toml
-./pumpkin run "$(./pumpkin examples --path hello)" --config ~/.config/pumpkin/pumpkin.toml --controller lab --wait
+./pumpkin check "$(./pumpkin examples --path hello)"
+./pumpkin run "$(./pumpkin examples --path hello)" --controller lab --wait
 ```
 
-To read the result again, use `./pumpkin wait --outcome` with the same `--config` and `--controller` and the run ID. A unique prefix of the ID or its random digits also works.
+To read the result again, use `./pumpkin wait --outcome` with the same `--controller` and the run ID. A unique prefix of the ID or its random digits also works.
 
 ## Installing
 
@@ -59,7 +59,7 @@ The launcher creates `.pumpkin/` beside itself. It holds build and provider stat
 
 ## The machine's configuration
 
-The machine's configuration is `~/.config/pumpkin/pumpkin.toml`, unless a command's `--config` names another file. [Configuration](configuration.md) gives its forms, keys and examples.
+The configuration is the `pumpkin.toml` beside the launcher, or else your own, `~/.config/pumpkin/pumpkin.toml`. [Configuration](configuration.md) gives its forms, keys and examples.
 
 ## Checking a task
 

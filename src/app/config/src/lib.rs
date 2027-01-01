@@ -3,9 +3,11 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+mod brought;
 pub mod controller;
 mod unknown;
 
+pub use brought::{Brought, Sent};
 use engine::{BuildKitHost, CredentialHelper, RegistryAddress, RegistryConfig};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
@@ -14,6 +16,7 @@ use schema::workflow::{ByRole, Workflow};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use stdx::Context;
 pub use unknown::remove_unknown;
+use workspace::Workspace;
 
 pub struct BuildKitConfig {
     pub host: BuildKitHost,
@@ -93,10 +96,11 @@ pub struct Controller {
     pub name: controller::Name,
     pub address: controller::Address,
     pub start: Option<Argv>,
+    pub providers: BTreeMap<Name, Brought>,
 }
 
 #[derive(Deserialize)]
-#[serde(expecting = "a table of the controller's `address`, and its `start`")]
+#[serde(expecting = "a table of the controller's `address`, and its `start` and `providers`")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 struct ControllerTable {
     /// The address of its sshd.
@@ -106,25 +110,31 @@ struct ControllerTable {
     /// change nothing, while the machine runs or still stops. It gets no terminal, and is killed
     /// after a minute.
     start: Option<Argv>,
+    /// The person's own providers, by name, which their runs there may place roles on too. Each is
+    /// a table `program` with the keys of `providers.<name>.program`. Its `images` are in one of
+    /// the controller's `registries`. A controller that runs its roles on containerd takes none.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "BTreeMap<Name, provider_programs::Settings>")
+    )]
+    providers: BTreeMap<Name, Brought>,
 }
 
 impl Controller {
     fn of(name: controller::Name, table: ControllerTable) -> Self {
-        let ControllerTable { address, start } = table;
+        let ControllerTable {
+            address,
+            start,
+            providers,
+        } = table;
         Self {
             name,
             address,
             start,
+            providers,
         }
     }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sent {
-    pub controller: controller::Name,
-    #[serde(default)]
-    pub upstreams: Upstreams,
 }
 
 #[derive(Deserialize)]
@@ -204,8 +214,8 @@ struct Upstream {
     /// and loses a trailing `/`.
     #[serde(deserialize_with = "base")]
     url: String,
-    /// The file that holds its key, below this file's directory unless the path is absolute. The
-    /// route sends the key in the header that its API takes for it.
+    /// The path of the file that holds its key. The route sends the key in the header that its API
+    /// takes for it. A controller's job is sent the keys alone that its run uses.
     key_file: PathBuf,
     /// The longest a single upstream read may wait, in seconds. The request deadline still applies.
     #[serde(default, skip_serializing_if = "is_default_read_idle")]
@@ -316,6 +326,12 @@ impl Upstreams {
         })
     }
 
+    /// Whether they serve `workflow`. This reads no key, as who checks a task may have none.
+    pub fn suit(&self, workflow: &Workflow) -> Result<(), String> {
+        self.used(workflow)?;
+        runtime::budgets(workflow, &self.prices()).map(drop)
+    }
+
     fn serving(&self, route: &ModelRoute) -> Result<Vec<Serving>, String> {
         route
             .as_slice()
@@ -330,45 +346,54 @@ impl Upstreams {
         priced.collect()
     }
 
-    pub fn key_files(&self) -> impl ExactSizeIterator<Item = String> {
-        self.0.keys().map(key_file)
-    }
-
-    pub fn keys_in(&mut self, dir: &Path) {
-        for (name, upstream) in &mut self.0 {
-            upstream.key_file = dir.join(key_file(name));
+    /// Those that `workflow` reaches. A team's file names more than a member has the keys of.
+    fn used(&self, workflow: &Workflow) -> Result<Self, String> {
+        let mut used = BTreeMap::new();
+        for (role, _) in workflow.roles() {
+            for entry in workflow
+                .model(role)
+                .into_iter()
+                .flat_map(ModelRoute::as_slice)
+            {
+                let (name, upstream) = self.serving_entry(entry)?;
+                used.insert(name.clone(), upstream.clone());
+            }
         }
+        Ok(Self(used))
     }
 
-    fn serves(&self, entry: &ApiRoute) -> Result<Serving, String> {
-        let ApiRoute {
-            api,
-            models,
-            request_headers,
-            response_headers,
-            budget: _,
-        } = entry;
+    fn serving_entry(&self, entry: &ApiRoute) -> Result<(&Name, &Upstream), String> {
+        let models = entry.models.as_slice();
         let serves = |upstream: &Upstream| {
             let served =
                 |model: &ModelName| upstream.models.iter().any(|served| served.name == *model);
-            models.as_slice().iter().all(served)
+            models.iter().all(served)
         };
         let fix = if self.0.is_empty() {
             "add an `[upstreams.<name>]` that lists them"
         } else {
             "list them all under one"
         };
-        let Some((name, upstream)) = self.0.iter().find(|(_, upstream)| serves(upstream)) else {
-            let named: Vec<String> = models
-                .as_slice()
-                .iter()
-                .map(|model| format!("`{model}`"))
-                .collect();
-            return Err(format!(
-                "no upstream serves every model that the workflow's route allows, {}: {fix}",
-                named.join(", ")
-            ));
-        };
+        (self.0.iter())
+            .find(|(_, upstream)| serves(upstream))
+            .ok_or_else(|| {
+                let named: Vec<String> = models.iter().map(|model| format!("`{model}`")).collect();
+                format!(
+                    "no upstream serves every model that the workflow's route allows, {}: {fix}",
+                    named.join(", ")
+                )
+            })
+    }
+
+    fn serves(&self, entry: &ApiRoute) -> Result<Serving, String> {
+        let ApiRoute {
+            api,
+            models: _,
+            request_headers,
+            response_headers,
+            budget: _,
+        } = entry;
+        let (name, upstream) = self.serving_entry(entry)?;
         let Upstream {
             url,
             key_file,
@@ -474,10 +499,17 @@ fn machine(path: &Path, text: &str) -> Result<Config, String> {
 }
 
 pub fn default_path() -> Result<PathBuf, String> {
-    below_home()
+    unnamed()
 }
 
-fn below_home() -> Result<PathBuf, String> {
+/// A team's, beside the launcher in its repository, or else the person's own.
+fn unnamed() -> Result<PathBuf, String> {
+    if let Ok(workspace) = Workspace::find() {
+        let beside = workspace.parent().join("pumpkin.toml");
+        if beside.try_exists().unwrap_or(true) {
+            return Ok(beside);
+        }
+    }
     Ok(workspace::home("name the configuration with `--config`")?
         .join(".config/pumpkin/pumpkin.toml"))
 }
@@ -501,8 +533,8 @@ pub fn client(
 ) -> Result<Option<Client>, Unreached> {
     let path = match (config, controller) {
         (Some(config), _) => PathBuf::from(config),
-        (None, Some(_)) => below_home().map_err(Unreached::Broken)?,
-        (None, None) => match below_home() {
+        (None, Some(_)) => unnamed().map_err(Unreached::Broken)?,
+        (None, None) => match unnamed() {
             Ok(path) => path,
             Err(_) => return Ok(None),
         },
@@ -584,14 +616,29 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
     let Tables {
         buildkit,
         registries,
-        providers,
+        mut providers,
         mut upstreams,
-        controllers,
+        mut controllers,
     } = unknown::parse(path, text)?;
     unique(&upstreams).context(path.display())?;
     let dir = path.parent().unwrap_or(Path::new(""));
-    for upstream in upstreams.0.values_mut() {
-        upstream.key_file = dir.join(&upstream.key_file);
+    let keys = (upstreams.0.values_mut()).map(|upstream| &mut upstream.key_file);
+    let own = providers.iter_mut().flat_map(BTreeMap::values_mut);
+    let own = own.filter_map(|kind| match kind {
+        RawKind::Program(table) => Some(table),
+        RawKind::Containerd(_) => None,
+    });
+    let brought = controllers.iter_mut().flat_map(BTreeMap::values_mut);
+    let brought = brought.flat_map(|table| table.providers.values_mut());
+    let brought = brought.map(|Brought::Program(table)| table);
+    let mut paths: Vec<&mut PathBuf> = keys.collect();
+    for table in own.chain(brought) {
+        table.names_each_once().context(path.display())?;
+        paths.extend(table.program.path());
+        paths.extend(table.files.values_mut());
+    }
+    for named in paths {
+        *named = resolved(dir, named).context(path.display())?;
     }
     if let Some(controllers) = controllers {
         return controllers_target(
@@ -610,6 +657,15 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
         execution,
         upstreams,
     }))
+}
+
+/// A path that a configuration in `dir` names, absolute, as a reap may need it from elsewhere.
+fn resolved(dir: &Path, path: &Path) -> Result<PathBuf, String> {
+    let named = match path.strip_prefix("~") {
+        Ok(below) => workspace::home("give the path without `~`")?.join(below),
+        Err(_) => dir.join(path),
+    };
+    std::path::absolute(&named).context(named.display())
 }
 
 fn execution_of(
@@ -709,26 +765,14 @@ fn resolve_registry(
 }
 
 impl Client {
-    pub fn sent(&self) -> (Sent, Vec<PathBuf>) {
-        let mut upstreams = self.upstreams.clone();
-        let mut keys = Vec::new();
-        for (name, upstream) in &mut upstreams.0 {
-            keys.push(std::mem::replace(
-                &mut upstream.key_file,
-                key_file(name).into(),
-            ));
-        }
-        let controller = self.controller.name.clone();
-        let sent = Sent {
-            controller,
-            upstreams,
-        };
-        (sent, keys)
+    /// What a job that runs `workflow` is sent.
+    pub fn sent(&self, workflow: &Workflow) -> Result<Sent, String> {
+        Ok(Sent {
+            controller: self.controller.name.clone(),
+            upstreams: self.upstreams.used(workflow)?,
+            providers: self.controller.providers.clone(),
+        })
     }
-}
-
-fn key_file(name: &Name) -> String {
-    format!("{name}.key")
 }
 
 fn unique(upstreams: &Upstreams) -> Result<(), String> {

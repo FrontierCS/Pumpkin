@@ -129,6 +129,28 @@ pub fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
             removed.join(", ")
         ));
     }
+    collect_programs(&runs, now)
+}
+
+/// Removes the providers' programs in `runs` that no record names and no run of the last
+/// `KEPT_DAYS` days began with, as such a run may not have written its record yet.
+fn collect_programs(runs: &Path, now: SystemTime) -> Result<(), String> {
+    let dir = runtime::programs(runs)?;
+    let ids = Record::names(runs)?;
+    for program in fs::read_dir(&dir).context(dir.display())?.flatten() {
+        let (path, name) = (program.path(), program.file_name());
+        let named = |id: &String| {
+            let read = fs::read_to_string(runs.join(id).join("provider.json"));
+            read.map_or_else(
+                |error| error.kind() != io::ErrorKind::NotFound,
+                |read| read.contains(&*name.to_string_lossy()),
+            )
+        };
+        let kept = program.metadata().and_then(|it| it.modified()).ok();
+        if retention::jobs::expired(kept, now) && !ids.iter().any(named) {
+            fs::remove_file(&path).context(path.display())?;
+        }
+    }
     Ok(())
 }
 
@@ -154,3 +176,6 @@ fn size_bytes(dir: &Path) -> u64 {
     }
     size_bytes
 }
+
+#[cfg(test)]
+mod tests;

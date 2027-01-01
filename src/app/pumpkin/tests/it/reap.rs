@@ -198,11 +198,16 @@ fn a_provider_that_this_build_cannot_read_is_not_reaped() {
 #[test]
 fn a_program_that_reaches_nothing_leaves_its_sandboxes_to_a_later_reap() {
     let scratch = Scratch::new();
-    let status = |command: &[&str], program: &str| {
-        let report = json!({
-            "runtime": "program", "program": program, "environment": [], "settings": {},
-        });
-        left_on_cloud(&scratch, FINISHED, &report);
+    let sha256 = "0".repeat(64);
+    let unreachable = "#!/bin/sh\necho 'the cloud is down' >&2\nexit 1\n";
+    scratch.write_executable(&format!("runs/.programs/{sha256}"), unreachable.as_bytes());
+    let recorded = json!({
+        "runtime": "program", "name": "cloud", "sha256": format!("sha256:{sha256}"),
+        "environment": [], "settings": {}, "files": {},
+    });
+    let of_another_build = json!({ "runtime": "program", "program": "pumpkin-gone" });
+    let status = |command: &[&str], report: &Value| {
+        left_on_cloud(&scratch, FINISHED, report);
         let mut command = scratch.pumpkin(command);
         command
             .args(["--runs", "runs"])
@@ -211,14 +216,13 @@ fn a_program_that_reaches_nothing_leaves_its_sandboxes_to_a_later_reap() {
             .status
             .code()
     };
-    let of_another_build = "pumpkin-gone";
-    assert_eq!(status(&["cancel", FINISHED], "/nowhere/cloud"), Some(3));
-    assert_eq!(status(&["reap"], "/nowhere/cloud"), Some(3));
-    assert_eq!(status(&["reap"], of_another_build), Some(1));
+    assert_eq!(status(&["cancel", FINISHED], &recorded), Some(3));
+    assert_eq!(status(&["reap"], &recorded), Some(3));
+    assert_eq!(status(&["reap"], &of_another_build), Some(1));
     let gone = json!({ "provider": "cloud", "id": "job-0", "reaped": "removed" });
     scratch.write(&format!("runs/{FINISHED}/reaps.jsonl"), &gone);
-    assert_eq!(status(&["reap"], "/nowhere/cloud"), Some(0));
-    assert_eq!(status(&["reap"], of_another_build), Some(0));
+    assert_eq!(status(&["reap"], &recorded), Some(0));
+    assert_eq!(status(&["reap"], &of_another_build), Some(0));
 }
 
 fn locks(pid: u32, path: &Path) -> Vec<bool> {

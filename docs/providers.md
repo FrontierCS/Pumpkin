@@ -83,11 +83,14 @@ You can [submit a bundled example](running.md#running-an-example-on-a-controller
 
 The client runs `ssh` from `PATH`, with your configuration and keys. If the controller doesn't answer, every command but `ls` and `show` runs its [`start`](configuration.md#keys), and those two read only the runs copied to this machine. The client also uploads its Pumpkin installation if the controller lacks that build. The controller admits a key once the administrator lists it under the member's name in the members' list. The controller builds the images and runs the driver in a separate systemd unit for each job, with the deployment's settings.
 
-With each job, the client sends its `[upstreams]` tables and each upstream's key file, and nothing else of its configuration.
+With each job, the client sends these credentials and settings, and nothing else of its configuration:
 
-The controller writes them to a directory of the job that is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`.
+- the `[upstreams]` tables that the run uses, and each one's key file;
+- its `[controllers.<name>.providers]` tables, and each program and file that they name by a path.
 
-The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy, and only if no reap has changed its outcome or reap receipts since. It also waits until every sandbox named in its record has a confirmed deletion.
+The controller writes them to a directory of the job that is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`. `cancel` and `reap` send the providers' `files` again, which the controller keeps in memory for that request only. So only the member who started a run can reap what it left on a provider of theirs that has `files`.
+
+The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy, and only if no reap has changed its outcome or reap receipts since. It also waits until every sandbox named in its record has a confirmed deletion. Then the copies of providers' programs go that no record names and no run of the last 14 days began with.
 
 ### Following controller runs
 

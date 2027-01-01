@@ -3,26 +3,29 @@
     reason = "a test helper fails the test that calls it"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 
 use provider::{RunTag, SandboxId, Sweep as _, UnixTime};
-use provider_programs::{Program, SandboxClass, Users};
+use provider_programs::{Executable, Program, Recorded, SandboxClass, Users};
 use schema::ir::{CompanionName, Name, User};
 use serde_json::{Map, json};
 use test_support::TestDir;
 
 fn program(dir: &TestDir, answer: &str) -> Program {
     let path = dir.path().join("program");
-    let script = format!("#!/bin/sh\n{answer}\n");
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    Program {
-        program: path.to_str().unwrap().to_owned().try_into().unwrap(),
+    fs::write(&path, format!("#!/bin/sh\n{answer}\n")).unwrap();
+    let sha256 = Executable::Path(path.clone()).kept(dir.path()).unwrap();
+    // A run goes on by its own copy.
+    fs::remove_file(path).unwrap();
+    let recorded = Recorded {
+        name: "program".to_owned(),
+        sha256,
         environment: BTreeSet::new(),
         settings: Map::new(),
-    }
+        files: BTreeMap::new(),
+    };
+    recorded.program(dir.path()).unwrap()
 }
 
 const FOUND_NOTHING: &str = r#"echo '{"found":null}'"#;
@@ -60,19 +63,23 @@ fn a_program_for_another_version_of_the_calls_is_refused() {
 #[test]
 fn a_program_is_named_in_one_of_three_ways() {
     let named = |program: &str| {
-        let program = json!({ "program": program, "environment": [], "settings": {} });
-        serde_json::from_value::<Program>(program).map(|program| json!(program)["program"].clone())
+        serde_json::from_value::<Executable>(json!(program)).map(|program| json!(program))
     };
     let sha256 = "0f".repeat(32);
     let fetched = format!("https://cloud.example/cloud {sha256}");
-    for right in ["/opt/cloud", "pumpkin-docker", &fetched] {
+    for right in [
+        "/opt/cloud",
+        "./cloud",
+        "~/cloud",
+        "pumpkin-docker",
+        &fetched,
+    ] {
         assert_eq!(named(right).unwrap(), right);
     }
     let plain = format!("http://cloud.example/cloud {sha256}");
     let unchecked = "https://cloud.example/cloud not-a-sha256";
     for wrong in [
         "cloud",
-        "./cloud",
         &plain,
         "https://cloud.example/cloud",
         unchecked,

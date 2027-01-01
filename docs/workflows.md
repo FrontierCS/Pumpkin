@@ -229,7 +229,7 @@ Agents, and commands in a `per_call` target that holds sessions, can make [ops](
 | `roles[].needs.cpu_features` |  | The flags of the CPU that the role's commands rely on. A CPU's flag, as `/proc/cpuinfo` names it, such as `avx512f`: lowercase ASCII letters, digits and `_`, at least one. |
 | `roles[].needs.cpu_model` |  | The model of the CPU that the role's sandboxes run on. A CPU's model, as `/proc/cpuinfo` names it in `model name`, such as `AMD EPYC 7R13 Processor`: not empty, and with no control character. |
 | `roles[].needs.gpu` |  | The GPUs, of one model. |
-| `roles[].needs.gpu.count` | yes | How many of them each sandbox needs. |
+| `roles[].needs.gpu.count` | yes | How many of them each sandbox has. |
 | `roles[].needs.gpu.model` | yes | What each of them is, the same for all. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
 | `roles[].runtime` | yes | What runs in the role's sandboxes. |
 | `roles[].runtime.agent` |  | Either: An agent harness, whose `files`, `stdin` and `env` the agent can read and the record keeps: keep secrets out of them. |

@@ -68,7 +68,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The controller then 
 
 ### What the outputs feed
 
-- `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's configuration. Its `start` needs AWS CLI v2 on the member's machine. Members add `[upstreams]`, as [Configuration](../../../configuration.md) explains.
+- `terraform output -raw client_config` prints the controller's tables for the [`pumpkin.toml`](../../../configuration.md#examples) that the team commits, beside its `[upstreams]`. The `start` needs AWS CLI v2 on the member's machine. With `modal_workspaces`, it holds the table of a provider on Modal too, whose program and classes the team adds.
 - `terraform output -raw client_policy_arn` names the IAM policy a member's machine needs. Attach it through the team's root, or set `role` to the machine's IAM role name and run `aws iam attach-role-policy --role-name "$role" --policy-arn "$(terraform output -raw client_policy_arn)"`. For an IAM user, use `attach-user-policy` with `--user-name`. See [the client policy](policies/client.json.tftpl).
 - `terraform output -raw modal_secret_command` prints the `modal secret create` command each Modal workspace runs once so Modal can pull role images from ECR. The secret names a role that Modal assumes, and holds no credentials of yours.
 
@@ -187,7 +187,7 @@ aws ec2 deregister-image --region "$region" --delete-associated-snapshots --imag
 aws logs delete-log-group --region "$region" --log-group-name "/aws/imagebuilder/pumpkin-$team"
 ```
 
-Members need AWS CLI v2, which the `start` in `client_config` runs. They remove `[controllers.<name>.aws.modal]`. To reap a run that the drain left behind, use the build that ran it, with the new address, as `<ip>:22`, in a table named `[controllers.<name>.ssh]`. It logs in with the old key, so leave that listed until then.
+Members need AWS CLI v2, which the `start` in `client_config` runs. What `client_config` prints replaces their `[controllers.<name>]` tables, `[controllers.<name>.aws.modal]` included. To reap a run that the drain left behind, use the build that ran it, with the new address, as `<ip>:22`, in a table named `[controllers.<name>.ssh]`. It logs in with the old key, so leave that listed until then.
 
 ## Teardown
 

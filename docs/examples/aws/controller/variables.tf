@@ -19,7 +19,7 @@ variable "subnet_id" {
 }
 
 variable "modal_workspaces" {
-  description = "The Modal workspace IDs (`ac-…`) allowed to pull the roles' images."
+  description = "The Modal workspace IDs (`ac-…`) allowed to pull the roles' images, for members who bring the provider of `docs/examples/modal`."
   type        = set(string)
   default     = []
 

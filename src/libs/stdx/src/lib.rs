@@ -5,7 +5,6 @@ use std::sync::LockResult;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, io, panic, thread};
 
-pub mod env;
 pub mod net;
 pub mod reactor;
 pub mod sha256;

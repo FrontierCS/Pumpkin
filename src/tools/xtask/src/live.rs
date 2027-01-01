@@ -1,7 +1,8 @@
+use std::ffi::OsString;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use std::{env, fs, process, thread};
 
@@ -76,22 +77,26 @@ fn ends_without_driver(record: &Path) -> Result<()> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let provider = &providers["providers"][text(&sandbox["provider"])]["report"];
     let id = text(&sandbox["id"]);
+    let mut settings = provider["settings"].clone();
+    for (setting, path) in provider["files"].as_object().into_iter().flatten() {
+        settings[setting] = path.clone();
+    }
     let session = Call::Session(Session {
-        settings: &provider["settings"],
+        settings,
         id: id.clone(),
         container: "main".to_owned(),
         command: vec!["/.pumpkin/sandboxd".to_owned(), "--help".to_owned()],
     });
     let session = session.args()?;
-    let program = text(&provider["program"]);
-    let program = if let Some((_, sha256)) = program.split_once(' ') {
-        provider_calls::held(sha256)?
-    } else {
-        binaries::released()?.join(program)
-    };
+    let sha256 = text(&provider["sha256"]);
+    let program = record
+        .with_file_name(".programs")
+        .join(sha256.trim_start_matches("sha256:"));
     let runs = || -> Result<bool> {
         let mut timeout = Command::new("timeout");
         timeout.arg("60").arg(&program).args(&session);
+        // As Pumpkin never gives a session a file, such as `/dev/null`.
+        timeout.stdin(Stdio::piped());
         Ok(timeout.output()?.status.success())
     };
     if !runs()? {
@@ -116,7 +121,11 @@ fn ends_without_driver(record: &Path) -> Result<()> {
 
 fn each_delete_found(runs: &Path) -> Result<()> {
     for record in fs::read_dir(runs)? {
-        let log = fs::read_to_string(record?.path().join("log.jsonl"))?;
+        let record = record?.path();
+        if record.ends_with(".programs") {
+            continue;
+        }
+        let log = fs::read_to_string(record.join("log.jsonl"))?;
         for line in log.lines() {
             // The last line of a killed driver may be cut short.
             let line: Value = serde_json::from_str(line).unwrap_or_default();
@@ -134,8 +143,9 @@ fn each_delete_found(runs: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Runs the example `probe` on a controller that `deploy/containerd` makes from this checkout. If it
-/// fails, the controller stays up for a look, until the next check.
+/// Runs the example `probe` on a controller that `deploy/containerd` makes from this checkout: on
+/// its containerd, and then on Docker there, by a provider that the member brings. If one fails,
+/// the controller stays up for a look, until the next check.
 pub fn controller() -> Result<()> {
     let checkout = env::current_dir()?;
     let live = checkout.join("target/live");
@@ -143,29 +153,18 @@ pub fn controller() -> Result<()> {
         fs::remove_dir_all(&live)?;
     }
     binaries::install(&live.join(".pumpkin"))?;
+    // For the program that the member brings.
+    let docker = binaries::released()?.join("pumpkin-docker");
+    fs::copy(docker, live.join(".pumpkin/bin/pumpkin-docker"))?;
 
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     let home = live.join("home");
-    let config = home.join(".config/pumpkin");
-    fs::create_dir_all(&config)?;
+    fs::create_dir_all(&home)?;
+    // Beside the launcher, as a team commits it.
+    let config = live.join("pumpkin.toml");
     let client = format!("[controllers.lab]\naddress = \"ssh://pumpkin@127.0.0.1:{port}\"\n");
-    fs::write(config.join("pumpkin.toml"), client)?;
-    let mut keygen = Command::new("ssh-keygen");
-    keygen.args(["-q", "-t", "ed25519", "-N", "", "-f"]);
-    run(keygen.arg(home.join("key")))?;
-    let key = fs::read_to_string(home.join("key.pub"))?;
-    // `ssh` finds its configuration by the user, not by `HOME`, and the user's own stays as it is.
-    let ssh = format!(
-        "#!/bin/sh\nexec /usr/bin/ssh -F /dev/null -i '{home}/key' -o IdentitiesOnly=yes \
-         -o UserKnownHostsFile='{home}/known_hosts' -o StrictHostKeyChecking=accept-new \"$@\"\n",
-        home = home.display()
-    );
-    let bin = home.join("bin");
-    fs::create_dir(&bin)?;
-    fs::write(bin.join("ssh"), ssh)?;
-    fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o755))?;
-    let path = env::var_os("PATH").unwrap_or_default();
-    let path = env::join_paths([bin].into_iter().chain(env::split_paths(&path)))?;
+    fs::write(&config, &client)?;
+    let (key, path) = ssh(&home)?;
 
     run(Command::new("cp")
         .args(["--recursive", "deploy"])
@@ -179,7 +178,7 @@ pub fn controller() -> Result<()> {
     fs::write(
         deploy.join("live.yaml"),
         "services:\n  controller:\n    build:\n      additional_contexts:\n        \
-         pumpkin: ../../.pumpkin\n",
+         pumpkin: ../../.pumpkin\n    volumes:\n      - docker:/var/lib/docker\nvolumes:\n  docker:\n",
     )?;
     // One for each checkout, as several may run this check at once.
     let name = checkout.file_name().unwrap_or_default().to_string_lossy();
@@ -197,12 +196,92 @@ pub fn controller() -> Result<()> {
     };
     run(&mut compose(&["down", "--volumes"]))?;
     run(&mut compose(&["up", "--detach", "--build"]))?;
+    let probed = || {
+        let mut pumpkin = Command::new(live.join(".pumpkin/bin/pumpkin"));
+        pumpkin.args(["run", "--wait", PROBE]);
+        run(pumpkin.env("HOME", &home).env("PATH", &path))
+    };
     // It tries again while the controller starts.
-    let mut pumpkin = Command::new(live.join(".pumpkin/bin/pumpkin"));
-    pumpkin.args(["run", "--wait", "--controller", "lab"]);
-    pumpkin.arg(PROBE);
-    run(pumpkin.env("HOME", &home).env("PATH", path))?;
+    probed()?;
+    let on_docker = brought(&format!("{project}-controller-1"))?;
+    fs::write(conf.join("settings.toml"), REMOTE)?;
+    fs::write(config, format!("{client}{on_docker}"))?;
+    fs::write(live.join("program"), PROGRAM)?;
+    fs::write(home.join("login"), "the member's")?;
+    probed()?;
     run(&mut compose(&["down", "--volumes"]))?;
     let image = format!("{project}-controller");
     run(Command::new("nerdctl").args(["image", "rm", &image]))
+}
+
+/// A member's public key in `home`, and the `PATH` by which `ssh` uses it alone.
+fn ssh(home: &Path) -> Result<(String, OsString)> {
+    let mut keygen = Command::new("ssh-keygen");
+    keygen.args(["-q", "-t", "ed25519", "-N", "", "-f"]);
+    run(keygen.arg(home.join("key")))?;
+    let key = fs::read_to_string(home.join("key.pub"))?;
+    // `ssh` finds its configuration by the user, not by `HOME`, and the user's own stays as it is.
+    let ssh = format!(
+        "#!/bin/sh\nexec /usr/bin/ssh -F /dev/null -i '{home}/key' -o IdentitiesOnly=yes \
+         -o UserKnownHostsFile='{home}/known_hosts' -o StrictHostKeyChecking=accept-new \"$@\"\n",
+        home = home.display()
+    );
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    fs::write(bin.join("ssh"), ssh)?;
+    fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o755))?;
+    let path = env::var_os("PATH").unwrap_or_default();
+    let path = env::join_paths([bin].into_iter().chain(env::split_paths(&path)))?;
+    Ok((key, path))
+}
+
+/// The controller's settings in place of containerd's, by which it has no provider of its own.
+const REMOTE: &str = r#"envelope = "4.0"
+
+[buildkit]
+host = "unix:///run/buildkit/buildkitd.sock"
+
+[registries.here]
+address = "localhost:5000"
+"#;
+
+/// Checks that the member's file has come along, and leaves the rest to `pumpkin-docker`.
+const PROGRAM: &str = r#"#!/bin/sh
+login=$(echo "$2" | sed 's/.*"login":"\([^"]*\)".*/\1/')
+if [ "$(cat "$login")" != "the member's" ]; then
+    echo "the member's file isn't at $login" >&2
+    exit 1
+fi
+exec /opt/pumpkin/bin/pumpkin-docker "$1" "$(echo "$2" | sed 's/,"login":"[^"]*"//')"
+"#;
+
+/// Starts Docker and a registry on the controller in `container`. Returns the table of a provider
+/// there, for the member's configuration.
+fn brought(container: &str) -> Result<String> {
+    let there = |script: &str| {
+        let mut nerdctl = Command::new("nerdctl");
+        nerdctl.args(["exec", container, "sh", "-o", "errexit", "-c", script]);
+        nerdctl
+    };
+    run(&mut there(
+        "apt-get update
+         DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \\
+             docker.io docker-registry
+         printf '%s\\n' 'version: 0.1' 'http: { addr: \"localhost:5000\" }' \\
+             'storage: { filesystem: { rootdirectory: /var/lib/docker-registry } }' \\
+             > /etc/docker/registry/config.yml
+         systemctl start docker docker-registry
+         chgrp pumpkin /run/docker.sock",
+    ))?;
+    let daemon = read(&mut there("docker info --format '{{.ID}}'"))?;
+    Ok(format!(
+        r#"
+[controllers.lab.providers.box.program]
+program = "./program"
+images = {{ registry = "here", repository = "pumpkin/roles" }}
+settings = {{ daemon = "{daemon}" }}
+files = {{ login = "~/login" }}
+classes.small = {{ cpu_millis = 4000, memory_bytes = 4294967296, startup_seconds = 120 }}
+"#
+    ))
 }

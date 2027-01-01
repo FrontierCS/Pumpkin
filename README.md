@@ -28,7 +28,7 @@ With the bundled [local configuration](docs/examples/containerd.toml), you can c
 ./pumpkin check "$(./pumpkin examples --path hello)" --config "$(./pumpkin examples --path containerd.toml)"
 ```
 
-To run it, [set up containerd and BuildKit](docs/providers.md#setting-up-the-daemons) and put `buildctl` on `PATH`. If your daemons use other sockets, copy the configuration beside the launcher, edit the copy and pass its path to `--config`.
+To run it, [set up containerd and BuildKit](docs/providers.md#setting-up-the-daemons) and put `buildctl` on `PATH`. If your daemons use other sockets, copy the configuration beside the launcher, as `pumpkin.toml`, edit it and leave out `--config`.
 
 ```sh
 ./pumpkin run "$(./pumpkin examples --path hello)" --config "$(./pumpkin examples --path containerd.toml)" --wait

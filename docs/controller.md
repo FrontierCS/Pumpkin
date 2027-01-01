@@ -15,7 +15,7 @@ members = ["cat", "/etc/pumpkin/conf/members"]
 
 These commands print the controller's settings and its members' list. They run as root, and that of the settings as `pumpkin` too, with no variable but `PATH`. Add `own_machine = true` if the controller has the machine to itself and may [stop it](#the-controllers-own-commands).
 
-The settings are a [configuration](configuration.md) without `[upstreams]`, which each job brings. At their top stand the `envelope` version, `drain` while the controller takes no new job, and `release`, a `pumpkinversion` line, if it updates itself.
+The settings are a [configuration](configuration.md) without `[upstreams]`, which each job brings. Give absolute paths in them, as they belong to no directory. At their top stand the `envelope` version, `drain` while the controller takes no new job, and `release`, a `pumpkinversion` line, if it updates itself.
 
 Each nonblank line of the members' list holds `<member> <key>`. The key is the ed25519 public key that `ssh` uses on that member's machine, such as `~/.ssh/id_ed25519.pub`. To check individual `<member>.pub` files before assembling the list, run `pumpkin-admin check-members <dir>`.
 

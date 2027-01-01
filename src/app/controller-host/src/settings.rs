@@ -1,7 +1,9 @@
 mod envelope;
 mod pin;
 
-use config::Upstreams;
+use std::path::Path;
+
+use config::Sent;
 pub use envelope::{Drain, OLDEST, drained};
 use envelope::{Envelope, NAMED, NEWEST};
 pub use pin::ReleasePin;
@@ -30,25 +32,16 @@ pub fn read(text: &str) -> Result<Settings, String> {
     })
 }
 
-pub fn configuration(settings: Settings, upstreams: Upstreams) -> Result<String, String> {
+/// The configuration of a job that a client sent, whose files are in `dir`.
+pub fn configuration(settings: Settings, sent: Sent, dir: &Path) -> Result<String, String> {
     let Settings {
         envelope,
         mut tables,
         ..
     } = settings;
-    if tables.contains_key("upstreams") {
-        return Err(format!(
-            "{NAMED} hold `[upstreams]`, which each job sets: remove it from them"
-        ));
-    }
-    let upstreams = toml::Value::try_from(upstreams).map_err(|error| written(&error))?;
-    tables.insert("upstreams".to_owned(), upstreams);
+    sent.complete(&mut tables, NAMED, dir)?;
     remove_unknown(&mut tables, envelope)?;
-    toml::to_string(&tables).map_err(|error| written(&error))
-}
-
-fn written(error: &toml::ser::Error) -> String {
-    format!("writing the job's configuration: {error}")
+    toml::to_string(&tables).context("writing the job's configuration")
 }
 
 fn remove_unknown(tables: &mut toml::Table, envelope: Envelope) -> Result<(), String> {

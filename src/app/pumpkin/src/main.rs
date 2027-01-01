@@ -352,7 +352,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
                 passed = false;
             }
             if let Some((path, config)) = &settings {
-                if let Err(error) = config.upstreams.models(&workflow) {
+                if let Err(error) = config.upstreams.suit(&workflow) {
                     say(format_args!("{entry}: {}: {error}", path.display()));
                     passed = false;
                 }

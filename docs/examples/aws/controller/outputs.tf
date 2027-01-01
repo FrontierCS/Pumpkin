@@ -1,9 +1,18 @@
 locals {
   modal_secret = "${local.prefix}-registry"
+  modal_config = length(var.modal_workspaces) == 0 ? "" : <<-EOT
+
+    [controllers.${var.name}.providers.modal.program]
+    program = "./providers/pumpkin-modal" # The example's, which the team copies.
+    images = { registry = "aws", repository = ${jsonencode(aws_ecr_repository.images["roles"].name)} }
+    settings = { environment = "main", environment_id = "", secret = ${jsonencode(local.modal_secret)} } # The first run says the ID.
+    files = { config = "~/.modal.toml" }
+    # Then a table [controllers.${var.name}.providers.modal.program.classes.<name>] for each class.
+  EOT
 }
 
 output "client_config" {
-  description = "The `[controllers.<name>]` table of the `pumpkin.toml` of a member's machine in the VPC, beside its `[upstreams]`. A machine that `ssh_from` lists takes the public address instead."
+  description = "The tables of the controller for the `pumpkin.toml` that the team commits, beside its `[upstreams]`, for machines in the VPC. One that `ssh_from` lists takes the public address instead."
   value       = <<-EOT
     [controllers.${var.name}]
     address = "ssh://pumpkin@${aws_network_interface.controller.private_ip}" # from an address in `ssh_from`: "ssh://pumpkin@${aws_eip.controller.public_ip}"
@@ -19,6 +28,7 @@ output "client_config" {
     *) echo "$1 is on, though it may still be booting" >&2 ;;
     esac
     ''']
+    ${local.modal_config}
   EOT
 }
 

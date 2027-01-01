@@ -20,7 +20,7 @@ session {"settings":{"zone":"b"},"id":"20261228-214116-8de6d5d8.lease-0","contai
 delete {"settings":{"zone":"b"},"id":"20261228-214116-8de6d5d8.lease-0"}
 ```
 
-`settings` come from these tables of [`pumpkin.toml`](configuration.md), beside its `[buildkit]`: for a check or a create, the class's over the provider's, and for a session or a delete, the provider's alone, so keep what names the place out of the classes. Any user of the machine can read them there, so name a secret only by its file:
+`settings` come from these tables of [`pumpkin.toml`](configuration.md), beside its `[buildkit]`: for a check or a create, the class's over the provider's, and for a session or a delete, the provider's alone, so keep what names the place out of the classes. Any user of the machine can read them there, so keep a secret in a file, and have `files` name it:
 
 ```toml
 [registries.mine]
@@ -30,6 +30,7 @@ address = "registry.example"
 program = "/opt/pumpkin/my-cloud"
 images = { registry = "mine", repository = "pumpkin/roles" }
 settings = { zone = "b" }
+files = { login = "~/.config/cloud/login" } # Its path is the setting `login`.
 
 [providers.cloud.program.classes.large]
 cpu_millis = 4000
@@ -40,6 +41,7 @@ settings = { size = "large" }
 
 The program exits with 0 once it has done what it is asked. Otherwise it says on its standard error why not, and what to do, and exits with another status. An agent may read that, so put no secret there. The last 4 KiB, progress included, become the run's reason.
 
+- **The program is one file,** of which a run keeps the copy that it began with. So look for nothing beside it. On a controller, whose jobs bring their members' `files`, a later call may name another path for the same file.
 - **Many calls run at once,** in any directory, with `HOME`, `PATH` and what the table's [`environment`](configuration.md#keys) names. A hundred that each load a large library fill the machine. So take a file lock around what needs it, and wait for the lock before you load it, as [an example](examples/aws/sandboxes/pumpkin-ec2) does.
 - **A process that you leave behind** needs a session of its own, such as by `setsid`, as Pumpkin ends a call by its process group. It has to close the standard output and error, which Pumpkin reads to their end. And a controller's job lasts until it has exited.
 

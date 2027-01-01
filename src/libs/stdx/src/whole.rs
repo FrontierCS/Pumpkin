@@ -50,6 +50,8 @@ fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
         .and_then(|()| aside.write_all(bytes))
         .and_then(|()| aside.as_file().sync_all());
     written.context(aside.path().display())?;
+    // Closed first, as the kernel starts no program that is open for writing.
+    let aside = aside.into_temp_path();
     aside.persist(path).context(path.display())?;
     File::open(dir)
         .and_then(|dir| dir.sync_all())

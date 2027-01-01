@@ -1,14 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use containerd_provider::Containerd;
 use provider::{Each, Found, Listed, RunTag, SandboxId, Sweep, Tell, Unusable};
-use provider_programs::Program;
+use provider_programs::Recorded;
 use runtime::{ReadError, Reaped, Record, Writer};
 use rustix::process::{Pid, Signal};
 use schema::ir::Name;
 use schema::words::counted;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 
@@ -34,16 +35,22 @@ pub fn signalled(record: &Record) -> Result<bool, String> {
     Ok(true)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
+pub enum Scope<'a> {
     Local,
-    Controller,
+    Controller {
+        /// Those that a client sends again for providers of its own, each by its provider and the
+        /// setting that tells the program its path, as a job's go with the job.
+        files: BTreeMap<(Name, Name), &'a Path>,
+        /// The client's own runs. By its login, the program of another member's would look in
+        /// another place, and take a sandbox that runs on for gone.
+        own: BTreeSet<String>,
+    },
 }
 
-impl Scope {
+impl Scope<'_> {
     pub fn ended(self, record: &Record) -> Result<Result<RunReaped, String>, String> {
         record.wait(|| {})?;
-        Ok(reaped(record, &mut Reaching::default()))
+        Ok(reaped(record, &mut Reaching::new(self)))
     }
 
     pub fn sweep(
@@ -51,8 +58,8 @@ impl Scope {
         runs: &Path,
         mut reported: impl FnMut(Reaping) -> Result<(), String>,
     ) -> Result<(), String> {
-        let controller = self == Self::Controller;
-        let mut reaching = Reaching::default();
+        let controller = matches!(self, Self::Controller { .. });
+        let mut reaching = Reaching::new(self);
         for id in Record::names(runs)? {
             let dir = runs.join(&id);
             let mut swept = || -> Result<Option<Reaping>, String> {
@@ -295,9 +302,11 @@ fn printed_id(id: &str) -> Result<(), String> {
     print(format!("{id}\n").as_bytes()).context("printing a reaped run's id failed")
 }
 
-#[derive(Default)]
-struct Reaching {
+struct Reaching<'a> {
     reached: BTreeMap<Reachable, Result<Box<dyn Sweep>, Unusable>>,
+    files: BTreeMap<(Name, Name), &'a Path>,
+    /// On a controller alone.
+    own: Option<BTreeSet<String>>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -343,18 +352,51 @@ fn unread(record: &Record, error: &serde_json::Error) -> Unusable {
     })
 }
 
-impl Reaching {
+impl<'a> Reaching<'a> {
+    fn new(scope: Scope<'a>) -> Self {
+        let (files, own) = match scope {
+            Scope::Local => (BTreeMap::new(), None),
+            Scope::Controller { files, own } => (files, Some(own)),
+        };
+        Self {
+            reached: BTreeMap::new(),
+            files,
+            own,
+        }
+    }
+
     fn reach_containerd(&mut self, report: containerd_provider::Recorded) -> Reachable {
         let entry = self.reached.entry(Reachable::Containerd(report.clone()));
         entry.or_insert_with(|| Containerd::reach(&report).map(|reached| Box::new(reached) as _));
         Reachable::Containerd(report)
     }
 
-    fn reach_program(&mut self, program: Program, recorded: String) -> Reachable {
-        let reachable = Reachable::Program(recorded);
+    fn reach_program(
+        &mut self,
+        record: &Record,
+        name: &Name,
+        mut recorded: Recorded,
+    ) -> Result<Reachable, Unusable> {
+        let own = self.own.as_ref().map(|own| own.contains(record.id()));
+        for (setting, path) in &mut recorded.files {
+            let sent = self.files.get(&(name.clone(), setting.clone()));
+            match (own, sent) {
+                (Some(true), Some(sent)) => *path = sent.to_path_buf(),
+                (Some(false), _) if !path.exists() => {
+                    return Err(Unusable::Unreached(format!(
+                        "only the member whose run it is has its `{setting}`: have them reap"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let reachable = Reachable::Program(json!(recorded).to_string());
         let entry = self.reached.entry(reachable.clone());
-        entry.or_insert_with(|| program.reached().map(|reached| Box::new(reached) as _));
-        reachable
+        entry.or_insert_with(|| {
+            let reached = recorded.program(&record.programs())?.reached()?;
+            Ok(Box::new(reached))
+        });
+        Ok(reachable)
     }
 
     fn reach(
@@ -367,8 +409,8 @@ impl Reaching {
         match Report::deserialize(recorded).map_err(unread)? {
             Report::Containerd(report) => Ok(self.reach_containerd(report)),
             Report::Program {} if record.leaves(name).map_err(Unusable::Refused)? => {
-                let program = Program::deserialize(recorded).map_err(unread)?;
-                Ok(self.reach_program(program, recorded.to_string()))
+                let recorded = Recorded::deserialize(recorded).map_err(unread)?;
+                self.reach_program(record, name, recorded)
             }
             Report::Program {} => {
                 let nothing = || Ok(Box::new(NothingLeft) as _);
@@ -379,7 +421,7 @@ impl Reaching {
     }
 }
 
-fn reaped(record: &Record, reaching: &mut Reaching) -> Result<RunReaped, String> {
+fn reaped(record: &Record, reaching: &mut Reaching<'_>) -> Result<RunReaped, String> {
     let id = record.id();
     let failed = |error| format!("run {id} can't be reaped: {error}");
     let reports = record.provider_reports().map_err(failed)?;

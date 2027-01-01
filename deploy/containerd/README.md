@@ -31,7 +31,7 @@ nerdctl compose up --detach --build
 
 The build verifies `PUMPKIN_RELEASE`'s SHA-256. The container runs `pumpkin-install` at each start, before SSH opens. If that fails, inspect `nerdctl compose exec controller journalctl --unit=pumpkin-install`, fix `conf/`, and run `nerdctl compose restart`.
 
-Members add the controller to `~/.config/pumpkin/pumpkin.toml` and run commands from a task repository pinning this or a compatible later release:
+Members run commands from a task repository that pins this or a compatible later release, and names the controller in the [`pumpkin.toml`](../../docs/configuration.md) beside the launcher:
 
 ```toml
 [controllers.lab]

@@ -291,6 +291,19 @@ fn fill(
     Ok(pid)
 }
 
+// With a dot, as a controller may have any other name, and its records are copied to `runs/<name>`.
+const PROGRAMS: &str = ".programs";
+
+/// Where the runs recorded in `runs` keep their providers' programs, made if missing.
+// Beside the records, and not in a cache, which anybody may clear while a sandbox is left that only
+// its program can delete.
+pub fn programs(runs: &Path) -> Result<PathBuf, String> {
+    create_dirs(runs)?;
+    let programs = checked(runs)?.join(PROGRAMS);
+    create_dirs(&programs)?;
+    Ok(programs)
+}
+
 /// A run's record on disk, which only [`Record::reap`] writes and [`Record::remove`] removes. Its
 /// methods read the files as they are, which change while the run lives.
 #[derive(Debug)]
@@ -401,6 +414,11 @@ impl Record {
     /// The record's directory, absolute.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The programs of the run's providers, each by its SHA-256.
+    pub fn programs(&self) -> PathBuf {
+        self.dir.with_file_name(PROGRAMS)
     }
 
     /// The arguments on the execution host. Reaping needs that host's configuration.

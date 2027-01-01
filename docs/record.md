@@ -36,7 +36,7 @@ If the driver exits without writing `outcome.json`, the run is lost, and a later
 
 - `record.json`, written first, holds `record_version`, which a Pumpkin build refuses if it isn't its own, the arguments that run the task again, and the build that made the record.
 - `driver.pid` is locked while the driver lives, and holds its process ID.
-- `provider.json`, written before the log, holds the providers and classes the run uses, each role's placement, and the model routes with the prices in effect.
+- `provider.json`, written before the log, holds the providers and classes the run uses, each role's placement, and the model routes with the prices in effect. Of a provider's program, it holds the SHA-256, by which `.pumpkin/runs/.programs/` keeps it for a reap.
 - The directory of each sandbox that the run created, among `agents/<role>/`, `shared/<role>/`, `jobs/<n>/` and `leases/<n>/`, holds a `sandbox.json` that names the sandbox and says whether the run confirmed its deletion. If its provider says so, it also holds the state that the deletion `found` the sandbox in, or `null` if nothing of it was there. A reap adds a line to `reaps.jsonl` for each sandbox that it deletes.
 - `sockets/` is where private sandboxes meet the gateway, which a reap removes.
 

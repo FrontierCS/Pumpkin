@@ -201,7 +201,7 @@ impl<M: Copy> Needs<M> {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Gpu {
-    /// How many of them each sandbox needs.
+    /// How many of them each sandbox has.
     pub count: NonZeroU32,
     /// What each of them is, the same for all.
     pub model: GpuModel,

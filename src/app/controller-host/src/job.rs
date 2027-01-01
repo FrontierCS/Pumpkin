@@ -205,29 +205,26 @@ fn point(link: &Path, staged: &Path) -> Result<(), String> {
     fs::rename(staged, link).context(link.display())
 }
 
-fn assemble(sent: &Path) -> Result<(String, config::controller::Name), String> {
+fn assemble(dir: &Path) -> Result<(String, config::controller::Name), String> {
     let settings = settings::read(&Deployment::read()?.settings(None)?)?;
     if let Some(drain) = &settings.drain {
         return Err(drained(drain));
     }
-    let config = sent.join(SENT_CONFIG);
+    let config = dir.join(SENT_CONFIG);
     let text = match fs::read_to_string(&config) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(format!("{}: {error}", config.display())),
     };
-    let config::Sent {
-        controller,
-        mut upstreams,
-    } = toml::from_str(&text).map_err(|error| {
+    let sent: config::Sent = toml::from_str(&text).map_err(|error| {
         let error = error.to_string();
         format!(
             "what the run sent, {SENT_CONFIG}, is refused: {}",
             error.trim_end()
         )
     })?;
-    upstreams.keys_in(sent);
-    Ok((settings::configuration(settings, upstreams)?, controller))
+    let controller = sent.controller.clone();
+    Ok((settings::configuration(settings, sent, dir)?, controller))
 }
 
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {

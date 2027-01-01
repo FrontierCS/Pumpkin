@@ -1,55 +1,59 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Mutex;
-use std::thread;
 use std::time::{Duration, SystemTime};
+use std::{iter, thread};
 
 use engine::{BuildKit, Platform, Registry, RegistryTarget, RepositoryName};
 use provider::{
     Assets, CompanionImage, Connected, Connects, Console, Create, Each, ImageRef, Listed, Meeting,
     Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Tell,
-    UnixTime,
+    UnixTime, Unusable,
 };
 use provider_calls::{Container, User as Runs};
-use schema::ir::{Asset, CpuFlag, CpuModel, Image, Name, User};
+use schema::ir::{Asset, CpuFlag, CpuModel, Gpu, Image, Name, User};
 use schema::sandbox::{SANDBOXCTL_PATH, SANDBOXD_PATH};
 use schema::workflow::{Class, Offers, Resources, StartupSeconds, UsdPerHour};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stdx::{Deadline, unpoisoned};
 
 mod program;
 mod said;
 
-use program::{Executable, Patience, Settings};
-pub use program::{Program, Users};
+use program::Patience;
+pub use program::{Executable, Program, Recorded, Settings, Users};
 use said::Said;
 
 const MAIN: &str = "main";
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Table {
-    /// The program: the name of one that Pumpkin holds, an absolute path, or `https://<address>
-    /// <SHA-256>`, which is fetched once.
+    /// The program, which is one file: its path, such as `./my-cloud`, the name of one that Pumpkin
+    /// holds, or `https://<address> <SHA-256>`. Each run keeps the copy that it began with.
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
-    program: Executable,
+    pub program: Executable,
     /// The variables of this machine's environment that it gets, beside HOME and PATH.
     #[serde(default)]
     environment: BTreeSet<String>,
     /// What it is told with each call, as its guide says. Any user of the machine can read them, so
-    /// name a secret only by its file.
+    /// put a secret into one of its `files`.
     #[serde(default)]
     settings: Settings,
+    /// The paths of the files that it reads, such as one with a login, each by the setting that
+    /// tells it the path.
+    #[serde(default)]
+    pub files: BTreeMap<Name, PathBuf>,
     /// Where the images of the sandboxes are.
     images: Images,
     /// The classes of sandbox that the provider offers roles, by name.
     classes: BTreeMap<Name, SandboxClass>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Images {
     /// The `[registries.<name>]` that holds them, which the provider's platform pulls them from.
@@ -58,7 +62,7 @@ pub struct Images {
     pub repository: RepositoryName,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct SandboxClass {
     /// The most CPU that a role placed in the class may need, in thousandths of a CPU.
@@ -69,6 +73,9 @@ pub struct SandboxClass {
     startup_seconds: StartupSeconds,
     /// What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes.
     usd_per_hour: Option<UsdPerHour>,
+    /// The GPUs of each sandbox. The class then takes only roles that need them. The program knows
+    /// what to ask its platform for by the class's `settings`.
+    gpu: Option<Gpu>,
     /// Its CPU's flags. Without it, the class states none.
     #[serde(default)]
     cpu_features: BTreeSet<CpuFlag>,
@@ -80,6 +87,22 @@ pub struct SandboxClass {
 }
 
 impl Table {
+    /// Refuses a setting that names one of `files` too. That of a class would do so for a create
+    /// alone, and not for its delete.
+    pub fn names_each_once(&self) -> Result<(), String> {
+        let of_classes = self.classes.values().map(|class| &class.settings);
+        let mut settings = iter::once(&self.settings)
+            .chain(of_classes)
+            .flat_map(Settings::keys);
+        match settings.find(|&setting| self.files.keys().any(|file| file.as_str() == setting)) {
+            Some(twice) => Err(format!(
+                "`{}` is given `{twice}` by its `settings` and by its `files`: keep one of them",
+                self.program.name()
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub fn images(&self) -> &Images {
         &self.images
     }
@@ -89,7 +112,7 @@ impl Table {
             let offers = Offers {
                 cpu_millis: class.cpu_millis,
                 memory_bytes: class.memory_bytes,
-                gpu: None,
+                gpu: class.gpu.clone(),
                 cpu_features: class.cpu_features.clone(),
                 cpu_model: class.cpu_model.clone(),
                 companions: true,
@@ -109,16 +132,23 @@ impl Table {
         &self,
         used: &BTreeMap<Name, Users>,
         until: UnixTime,
+        programs: &Path,
         registry: Registry,
         buildkit: &'e BuildKit,
     ) -> Result<Programs<'e>, String> {
         let repository = self.images.repository.clone();
         registry.check_repository(&repository)?;
-        let program = Program {
-            program: self.program.clone(),
+        let recorded = Recorded {
+            name: self.program.name(),
+            sha256: self.program.kept(programs)?,
             environment: self.environment.clone(),
             settings: self.settings.clone(),
+            files: self.files.clone(),
         };
+        let mut report = json!(recorded);
+        report["runtime"] = Value::from("program");
+        let program = recorded.program(programs);
+        let program = program.map_err(|(Unusable::Refused(why) | Unusable::Unreached(why))| why)?;
         let image = format!(
             "{}/{repository}@sha256:{}",
             registry.address(),
@@ -129,9 +159,6 @@ impl Table {
             Some((name, class, users))
         });
         program.check(&classes.collect::<Vec<_>>(), &image.into(), until)?;
-        // A reap reaches the sandboxes by this, whatever the configuration says then.
-        let mut report = json!(program);
-        report["runtime"] = Value::from("program");
         Ok(Programs {
             program,
             buildkit,

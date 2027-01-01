@@ -23,15 +23,16 @@ const START_TIMEOUT: Duration = Duration::from_mins(10);
 
 pub fn start(
     home: &Path,
-    start: JobStart,
-    keys: &[&[u8]],
+    mut start: JobStart,
+    files: &[Option<&[u8]>],
     member: &Member,
 ) -> Result<StartAnswer, String> {
     let name = super::unit_name(&start.id);
     let id = start.id.as_str();
     let dir = home.join(JOBS).join(id);
-    let keys_match = keys.len() == start.sent.upstreams.key_files().len();
-    if preflight::check(&dir, &start.project, keys_match)? == preflight::Decision::AlreadyStarted {
+    let named: Vec<String> = start.sent.files().map(|(path, _)| path).collect();
+    let files_match = files.len() == named.len();
+    if preflight::check(&dir, &start.project, files_match)? == preflight::Decision::AlreadyStarted {
         return Ok(StartAnswer::AlreadyStarted);
     }
     match super::drain_status() {
@@ -66,7 +67,7 @@ pub fn start(
     let tree = new_job_dir(&home.join(TREES).join(&start.project), id, 0o755)?;
     let workspace = home.join(workspace::DIR);
     symlink(&workspace, tree.path().join(workspace::DIR)).context(tree.path().display())?;
-    write_sent(&start, sent.path(), keys)?;
+    write_sent(&start, sent.path(), named.iter().zip(files.iter().copied()))?;
     let mut answer = launch(&pumpkin, &name, start, tree.path(), sent.path(), &job)?;
     let job = DropGuard::dismiss(job);
     drop((sent.keep(), tree.keep()));
@@ -203,7 +204,11 @@ fn unconfirmed(name: &str, sent: &Path, problem: &str) -> StartAnswer {
     }
 }
 
-fn write_sent(start: &JobStart, sent: &Path, keys: &[&[u8]]) -> Result<(), String> {
+fn write_sent<'f>(
+    start: &JobStart,
+    sent: &Path,
+    files: impl Iterator<Item = (&'f String, Option<&'f [u8]>)>,
+) -> Result<(), String> {
     let config = toml::to_string(&start.sent)
         .map_err(|error| format!("writing the job's configuration: {error}"))?;
     let write = |name: &str, bytes: &[u8]| {
@@ -220,8 +225,13 @@ fn write_sent(start: &JobStart, sent: &Path, keys: &[&[u8]]) -> Result<(), Strin
         serde_json::to_vec(&start.operator_args).context("encoding the operator's arguments")?;
     write(super::OPERATOR_ARGS, &args)?;
     write(SENT_CONFIG, config.as_bytes())?;
-    for (name, key) in start.sent.upstreams.key_files().zip(keys) {
-        write(&name, key)?;
+    for (path, file) in files {
+        let Some(file) = file else { continue };
+        if let Some((dir, _)) = path.split_once('/') {
+            let dir = sent.join(dir);
+            fs::create_dir(&dir).context(dir.display())?;
+        }
+        write(path, file)?;
     }
     Ok(())
 }

@@ -139,7 +139,7 @@ pub fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let caught = stdx::signal::catch(&[Signal::INT, Signal::TERM, Signal::HUP]);
     caught.context("setting the handlers of SIGINT, SIGTERM and SIGHUP failed")?;
     let mut buildkit = None;
-    let prepared = build_local(&id, &run, &config, &mut buildkit);
+    let prepared = build_local(&id, &run, &config, Path::new(&runs), &mut buildkit);
     let Prepared {
         placed,
         placed_on,
@@ -235,6 +235,7 @@ fn build_local<'e>(
     id: &RunTag,
     run: &cli::Run,
     config: &Path,
+    runs: &Path,
     buildkit: &'e mut Option<BuildKit>,
 ) -> Result<Prepared<'e>, String> {
     let offered = match &run.recording {
@@ -245,7 +246,7 @@ fn build_local<'e>(
         cli::Recording::On(name) => Offered::Controller { name },
     };
     task::checked(&run.entry, &run.args, |task| {
-        build(id, task, config, &offered, buildkit)
+        build(id, task, config, runs, &offered, buildkit)
     })?
     .map_err(|problems| task::problems(&run.entry, &problems))
 }
@@ -254,6 +255,7 @@ fn connect_remote<'e>(
     name: &Name,
     remote: &config::Remote,
     placed: &Placed,
+    programs: &Path,
     buildkit: &'e BuildKit,
 ) -> Result<(Connected<'e>, RegistryTarget), String> {
     let target = target(remote)?;
@@ -262,7 +264,7 @@ fn connect_remote<'e>(
     ));
     let until = UnixTime::of(SystemTime::now())?.saturating_add(runtime::hard_end(placed));
     let (used, registry) = (used(placed, name), target.registry.clone());
-    let programs = (remote.settings).connect(&used, until, registry, buildkit)?;
+    let programs = (remote.settings).connect(&used, until, programs, registry, buildkit)?;
     Ok((Connected::Programs(Box::new(programs)), target))
 }
 
@@ -379,14 +381,16 @@ fn prepare_remote<'e>(
     task: task::Task<'_>,
     bk_config: BuildKitConfig,
     providers: &BTreeMap<Name, config::Remote>,
+    runs: &Path,
     offered: &Offered<'_>,
     buildkit_slot: &'e mut Option<BuildKit>,
 ) -> Result<BuiltExecution<'e>, String> {
     let (placed, selected) = select_remote(task.workflow, &task.source_map, providers, offered)?;
     let buildkit = buildkit_slot.insert(connect_buildkit(bk_config, offered)?);
+    let programs = runtime::programs(runs)?;
     let (placed_on, targets) = selected
         .try_map(|name, remote| {
-            connect_remote(name, remote, &placed, buildkit)
+            connect_remote(name, remote, &placed, &programs, buildkit)
                 .context(format_args!("reaching provider `{name}` failed"))
         })?
         .unzip();
@@ -408,6 +412,7 @@ fn build<'e>(
     id: &RunTag,
     task: task::Task<'_>,
     config: &Path,
+    runs: &Path,
     offered: &Offered<'_>,
     buildkit: &'e mut Option<BuildKit>,
 ) -> Result<Result<Prepared<'e>, lang::Problems>, String> {
@@ -437,7 +442,7 @@ fn build<'e>(
         config::Execution::Remote {
             buildkit: bk_config,
             providers,
-        } => prepare_remote(task, bk_config, &providers, offered, buildkit)?,
+        } => prepare_remote(task, bk_config, &providers, runs, offered, buildkit)?,
     };
     let (placed, sources) = match built {
         Ok(built) => built,
