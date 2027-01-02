@@ -41,6 +41,7 @@ credential_helper = "example-login" # If it needs a login.
 [providers.kube.program]
 program = "/opt/pumpkin/pumpkin-kubernetes"
 images = { registry = "team", repository = "pumpkin/roles" }
+companions = true
 files = { kubeconfig = "/etc/pumpkin/pumpkin.kubeconfig" }
 
 [providers.kube.program.settings]
@@ -90,7 +91,6 @@ They can't read a secret, reach into another namespace by the API, or get a righ
 ## How a sandbox ends
 
 - **Its session ends,** or its driver does: at once.
-- **The driver's machine falls silent:** after more than five minutes, once the API server gives the connection up.
 - **Its time is over:** at the [hard end](../../providers.md#how-long-a-sandbox-can-last), by the pods' own deadline.
 - **The API server restarts.** That loses every sandbox, as its session goes through there.
 - **Its node goes.** A drain, an autoscaler or a node group's update waits until the sandbox has ended, as the budget in `cluster.yaml` asks. What doesn't heed that, such as the end of a spot instance, loses it.

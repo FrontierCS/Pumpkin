@@ -117,7 +117,6 @@ def create(settings: Settings, request: dict) -> None:
 
 def session(settings: Settings, request: dict) -> None:
     pod = name(request, request["container"])
-    # By itself, it notices within about a minute that the connection has died.
     carry = ["exec", "--stdin", "--quiet", "--container=role", pod, "--"]
     state = "{.status.phase} {.status.message} {.status.containerStatuses[*].state}"
     look = ["get", "pod", pod, f"--output=jsonpath={request['container']}: {state}"]
