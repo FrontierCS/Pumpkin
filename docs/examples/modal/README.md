@@ -28,6 +28,7 @@ credential_helper = "ecr-login"
 [providers.modal.program]
 program = "/opt/pumpkin/pumpkin-modal"
 images = { registry = "aws", repository = "pumpkin/roles" }
+companions = true
 settings = { environment = "pumpkin", secret = "pumpkin-registry" }
 files = { config = "~/.modal.toml" }
 
@@ -70,7 +71,6 @@ Modal runs each container in [gVisor](https://modal.com/docs/guide/sandboxes), a
 ## How a sandbox ends
 
 - **Its session ends,** or its driver does: at once.
-- **The driver's machine falls silent:** within three minutes.
 - **Its time is over.** Modal runs none for longer than 24 hours, and the program refuses a run that may last longer.
 - **Modal moves or loses its machine.** The run then has the reason that Modal gave.
 

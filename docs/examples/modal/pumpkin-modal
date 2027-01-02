@@ -110,17 +110,6 @@ until first=$($b pgrep -P "$($b pgrep -P 1)" "${1##*/}"); do $b sleep 0.05; done
 exec $b nsenter -t $first -U -m -p $b setuidgid 65534:65534 "$@"
 """
 
-# Modal lets a command run on whose client has vanished. So this ends the sandbox once no line has
-# come for a while. A line that isn't empty is the last.
-BEAT_SECONDS = 30
-SILENT_SECONDS = 150
-END_IF_SILENT = f"""
-while read -r -t {SILENT_SECONDS} last; do
-    if [ "$last" ]; then exit; fi
-done
-$0 kill -9 $($0 pgrep -P 1)
-"""
-
 # The SDK takes at most four times as much at once.
 SEND_BYTES = 1 << 22
 
@@ -167,8 +156,6 @@ def main() -> None:
 
 
 def log_in(settings: Settings) -> None:
-    if settings.config and not os.path.exists(settings.config):
-        sys.exit(f"{settings.config}, which holds the login to Modal, is missing")
     # The SDK reads them as it is imported.
     given = {
         # Before 2025.06, Modal installs Python packages into each image.
@@ -382,8 +369,8 @@ async def carry_one(client: socket.socket) -> None:
 
 async def session(request: dict, into: int, out: int, errors: int) -> int:
     sandbox, name = await found(request["id"]), request["container"]
-    main = name == "main"
-    container = sandbox if main else await sandbox._experimental_sidecars.get.aio(name=name)
+    sidecars = sandbox._experimental_sidecars
+    container = sandbox if name == "main" else await sidecars.get.aio(name=name)
     enter = [BUSYBOX, "sh", "-c", ENTER, BUSYBOX]
     process = await container.exec.aio(*enter, *request["command"], text=False)
 
@@ -398,30 +385,15 @@ async def session(request: dict, into: int, out: int, errors: int) -> int:
         async for chunk in process.stderr:
             await write(errors, chunk)
 
-    async def beat() -> None:
-        ends = await sandbox.exec.aio(BUSYBOX, "sh", "-c", END_IF_SILENT, BUSYBOX)
-        try:
-            while True:
-                ends.stdin.write("\n")
-                await asyncio.wait_for(ends.stdin.drain.aio(), SILENT_SECONDS)
-                await asyncio.sleep(BEAT_SECONDS)
-        finally:
-            if status is not None:
-                # The sandbox may have ended by now.
-                with contextlib.suppress(modal.exception.Error, TimeoutError):
-                    ends.stdin.write("last\n")
-                    await asyncio.wait_for(ends.stdin.drain.aio(), 3)
-
     status, lost = None, []
     try:
         async with asyncio.TaskGroup() as group:
-            beside = [feed(), complain(), *([beat()] if main else [])]
-            beside = [group.create_task(each) for each in beside]
+            group.create_task(complain())
+            feeding = group.create_task(feed())
             async for chunk in process.stdout:
                 await write(out, chunk)
             status = await process.wait.aio()
-            for each in beside:
-                each.cancel()
+            feeding.cancel()
     except ExceptionGroup as failed:
         lost = [f"Modal lost the session: {described(error)}" for error in failed.exceptions]
     if status != 0:
