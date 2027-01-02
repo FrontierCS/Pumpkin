@@ -8,8 +8,10 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 mod connected;
+mod heard;
 mod socket;
 
+pub use heard::Heard;
 pub use socket::{Sockets, dial as dial_socket};
 
 const POLL: Duration = Duration::from_millis(10);

@@ -48,11 +48,11 @@ impl Meets<'_> {
         }
     }
 
-    pub fn said(self, id: &SandboxId) -> Option<String> {
+    pub fn said(self, id: &SandboxId, container: &Container) -> Option<String> {
         let Self::Connects(connects) = self else {
             return None;
         };
-        Some(connects.said(id)).filter(|said| !said.is_empty())
+        Some(connects.said(id, container)).filter(|said| !said.is_empty())
     }
 
     pub fn create(
@@ -175,12 +175,27 @@ pub fn publish_companions<'p>(
 /// declares, in that order.
 pub struct Sessions<C> {
     pub main: Session<C>,
-    companions: Vec<Session<C>>,
+    companions: Vec<(CompanionName, Session<C>)>,
 }
 
 impl<C> Sessions<C> {
     pub fn companion(&mut self, id: CompanionId) -> &mut Session<C> {
-        &mut self.companions[id.index()]
+        &mut self.companions[id.index()].1
+    }
+
+    /// The container whose session ended first, if one has.
+    pub fn lost(&self) -> Option<Container> {
+        let companions = self.companions.iter().map(|(name, session)| {
+            let container = Container::Companion(name.clone());
+            (container, session)
+        });
+        let sessions = iter::once((Container::Main, &self.main)).chain(companions);
+        let ended = sessions.filter_map(|(container, session)| {
+            let (_, at) = session.ended()?;
+            Some((at, container))
+        });
+        let first = ended.min_by_key(|(at, _)| *at);
+        first.map(|(_, container)| container)
     }
 }
 
@@ -212,7 +227,7 @@ impl<H: Host> Sandboxes<'_, H> {
         (ops, model): (Option<OpPayloadLimit>, bool),
         arrivals: Sender<T>,
         wrap: impl Fn(ContainerId, Arrival) -> T + Clone + Send + 'static,
-    ) -> Result<Sessions<H::Clock>, String> {
+    ) -> Result<Sessions<H::Clock>, (Container, String)> {
         let Registrations { main, companions } = registrations;
         let (sandbox, alone) = (which.name(), companions.is_empty());
         // Shared by the containers' threads. Each failure sets it. Each wait for a container reads
@@ -220,8 +235,6 @@ impl<H: Host> Sandboxes<'_, H> {
         // it, as errgroup returns the first error of its goroutines:
         // https://github.com/golang/sync/blob/7fc1605a5dde7535a0fc1770ca44238629ff29ac/errgroup/errgroup.go#L64-L83
         let stop = &AtomicBool::new(false);
-        // One thread for each companion, so at most as many as the runner's sandbox holds, which
-        // its provider's `fits` checked (`Role::companions`).
         let (main, companions, ended) = thread::scope(|scope| {
             let meeting: Vec<_> = (companions.into_iter())
                 .map(|(id, name, meeting)| {

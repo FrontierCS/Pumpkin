@@ -1,6 +1,6 @@
 //! Assign each workflow role to the smallest sandbox class it fits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schema::ir::{JsonPointer, Name};
 use schema::words;
@@ -209,9 +209,18 @@ fn refusal(
 fn change_features(fitting: &[&Rejected<'_>]) -> Vec<String> {
     let mut help = Vec::new();
     // Suggest dropping a feature only if that alone would let the role fit.
-    if (fitting.iter()).any(|r| matches!(r.features.as_slice(), [Feature::NoCompanions])) {
+    let alone = (fitting.iter()).filter(|r| matches!(r.features[..], [Feature::NoCompanions]));
+    let alone: Vec<_> = alone.map(|r| r.candidate).collect();
+    if !alone.is_empty() {
         help.push("declare no companions".to_owned());
     }
+    let configurable = alone
+        .iter()
+        .filter(|candidate| matches!(candidate.policy, Policy::Configurable));
+    let providers: BTreeSet<&Name> = configurable.map(|candidate| candidate.provider).collect();
+    help.extend(providers.iter().map(|provider| {
+        format!("set `companions = true` for provider `{provider}`, if its program can start them")
+    }));
     if (fitting.iter()).any(|r| matches!(r.features.as_slice(), [Feature::Assets])) {
         help.push("declare no assets".to_owned());
     }

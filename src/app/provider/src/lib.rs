@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use schema::ir::{Asset, AssetFiles, Image, User};
+use schema::ir::{Asset, AssetFiles, Container, Image, User};
 use schema::sandbox::SocketDial;
 pub use values::{
     AssetDigest, AssetRef, CompanionImage, Connected, Console, Create, Found, HeldAsset, ImageRef,
@@ -120,7 +120,7 @@ pub trait Connects: Sync {
     /// The time after which nothing more can come of `create`, even if the run's driver has died.
     fn settled(&self, create: &Create) -> UnixTime;
 
-    fn said(&self, id: &SandboxId) -> String;
+    fn said(&self, id: &SandboxId, container: &Container) -> String;
 
     /// Should the run's driver die, the sandbox ends by itself by
     /// [`create.hard_end`](Create::hard_end). If this fails, something of it may be left, for the

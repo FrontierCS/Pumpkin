@@ -3,6 +3,7 @@
 
 use std::io::{self, Read};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use op::{OpCall, OpReply};
 use serde::{Deserialize, Serialize};
@@ -150,9 +151,14 @@ pub struct SocketDial {
 
 pub const SOCKET_NAME: &str = "s";
 
+/// A network may forget a connection that says nothing, and tell neither end.
+pub const ALIVE_EVERY: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToSandbox {
+    /// Sent every [`ALIVE_EVERY`], so that `sandboxd` can tell a dead connection from a quiet one.
+    Alive,
     /// `sandboxd` replies once: when the tree has been written, or at the first failure.
     Put {
         stream: u32,
@@ -216,6 +222,8 @@ pub enum ToSandbox {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FromSandbox {
+    /// As [`ToSandbox::Alive`].
+    Alive,
     Done {
         stream: u32,
     },

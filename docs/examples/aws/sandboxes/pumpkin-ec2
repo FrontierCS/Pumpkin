@@ -71,10 +71,6 @@ LAUNCHING = "launching"
 # https://github.com/aws/aws-cli/blob/1e29ade904104db39b204e32edb566b008140f23/awscli/botocore/data/ec2/2016-11-15/waiters-2.json#L4-L7
 LISTS_WITHIN_SECONDS = 200
 
-# Together under the three minutes that Pumpkin gives a dead connection.
-ASKS_EVERY = 15
-ASKS = 9
-
 RUNS = "pumpkin: this instance runs, and soon takes connections"
 
 # By one of its timers, AWS's image for Cloud9 updates Docker, which would end the containers. By
@@ -431,11 +427,7 @@ def user_data(directory: Path, request: dict) -> str:
     )
     main = f"{request['id']}.main"
     # The sessions begin together, and by default `sshd` refuses some of so many.
-    sshd_config = f"""
-MaxStartups 1000
-ClientAliveInterval {ASKS_EVERY}
-ClientAliveCountMax {ASKS}
-"""
+    sshd_config = "MaxStartups 1000\n"
     config = {
         "bootcmd": [
             ["sh", "-c", PREPARE, "sh", RUNS],
@@ -512,8 +504,6 @@ GlobalKnownHostsFile none
 StrictHostKeyChecking yes
 BatchMode yes
 ConnectTimeout 30
-ServerAliveInterval {ASKS_EVERY}
-ServerAliveCountMax {ASKS}
 """)
 
 

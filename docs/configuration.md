@@ -110,6 +110,7 @@ A key's path joins the names of the tables that hold it with `.`, and `[]` stand
 | `providers.<name>.program.classes.<name>.gpu.model` | yes | What each of them is, the same for all. A GPU's model, as `nvidia-smi` names the device, such as `NVIDIA H100 80GB HBM3`: not empty, and with no control character. |
 | `providers.<name>.program.classes.<name>.settings` |  | What the program is told for a sandbox of the class, over the provider's own settings. |
 | `providers.<name>.program.classes.<name>.usd_per_hour` |  | What a sandbox costs. With it, `ls` and a run's summary price the class's sandboxes. A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`: what an operator says a sandbox costs, which a run's record keeps beside the time it ran. |
+| `providers.<name>.program.companions` |  | Whether it can start a runner's companions. Without it, none is placed there that has some, and the program is never asked for more than one container. Defaults to `false`. |
 | `providers.<name>.program.environment` |  | The variables of this machine's environment that it gets, beside HOME and PATH. |
 | `providers.<name>.program.files` |  | The paths of the files that it reads, such as one with a login, each by the setting that tells it the path. |
 | `providers.<name>.program.settings` |  | What it is told with each call, as its guide says. Any user of the machine can read them, so put a secret into one of its `files`. |

@@ -12,9 +12,11 @@ pub struct Failure {
     pub stopped: bool,
 }
 
+type Gathered<S> = (S, Vec<(CompanionName, S)>);
+
 /// The sessions of `main` and of each companion, in the order declared, if each opened one and
-/// the sandbox didn't end (`ended`). Otherwise the start's failure, by its container where the
-/// sandbox holds companions, and every session that opened is dropped, which ends it.
+/// the sandbox didn't end (`ended`). Otherwise the container that failed, which is `main` if the
+/// sandbox ended, and why, and every session that opened is dropped, which ends it.
 ///
 /// The failure is the earliest that no stop caused, or, where a stop caused each, the earliest.
 /// Of two at one time, the container declared first gives it, and the sandbox's end comes last.
@@ -22,11 +24,11 @@ pub fn gathered<S>(
     main: Result<S, Failure>,
     companions: Vec<(CompanionName, Result<S, Failure>)>,
     ended: Option<Failure>,
-) -> Result<(S, Vec<S>), String> {
+) -> Result<Gathered<S>, (Container, String)> {
     let alone = companions.is_empty();
     let rest = (companions.into_iter())
         .map(|(name, session)| match session {
-            Ok(session) => Ok(session),
+            Ok(session) => Ok((name, session)),
             Err(failure) => Err((Some(Container::Companion(name)), failure)),
         })
         .chain(ended.map(|failure| Err((None, failure))));
@@ -36,8 +38,8 @@ pub fn gathered<S>(
     let rank = |failure: &Failure| (failure.stopped, failure.at);
     for next in rest {
         gathered = match (gathered, next) {
-            (Ok((main, mut companions)), Ok(session)) => {
-                companions.push(session);
+            (Ok((main, mut companions)), Ok(companion)) => {
+                companions.push(companion);
                 Ok((main, companions))
             }
             (Ok(_), Err(failed)) => Err(failed),
@@ -46,7 +48,10 @@ pub fn gathered<S>(
         };
     }
     gathered.map_err(|(container, failure)| match container {
-        Some(container) if !alone => format!("its container `{container}`: {}", failure.reason),
-        Some(_) | None => failure.reason,
+        Some(container) if !alone => {
+            let reason = format!("its container `{container}`: {}", failure.reason);
+            (container, reason)
+        }
+        Some(_) | None => (Container::Main, failure.reason),
     })
 }

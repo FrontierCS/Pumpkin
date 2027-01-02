@@ -1,6 +1,7 @@
 [providers.aws.program]
 program = ${jsonencode(program)}
 images = { registry = "aws", repository = ${jsonencode(repository)} }
+companions = true
 
 [providers.aws.program.settings]
 timers = ${jsonencode(timers)}

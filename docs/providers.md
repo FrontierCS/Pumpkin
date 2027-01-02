@@ -35,7 +35,7 @@ Pumpkin chooses the smallest fitting class for each role.
 
 A container escape reaches the host and its keys. The driver fetches each asset's files, checks each one's size and SHA-256, and shares them across runs in the same workspace.
 
-Each run reserves whole cores until it ends. The provider sets no timer, so a hung driver keeps its containers running.
+Each run reserves whole cores until it ends.
 
 ### Setting up the daemons
 
@@ -67,7 +67,7 @@ A run's [hard end](glossary.md#hard-end) sets the deadline for stopping its remo
 - the longest `finalize_grace_seconds` among its agents;
 - the final call's `timeout_seconds` and its class's `startup_seconds`.
 
-If the driver's machine sleeps, the hard end comes that much later. A sandbox created before the sleep keeps its earlier end, so it can end while the run still needs it.
+A sandbox ends sooner if it and the driver haven't heard from each other for two and a half minutes, as when the driver's machine sleeps or the network between them is down. What needs it then fails.
 
 ## The controller
 

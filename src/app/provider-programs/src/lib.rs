@@ -13,7 +13,7 @@ use provider::{
     UnixTime, Unusable,
 };
 use provider_calls::{Container, User as Runs};
-use schema::ir::{Asset, CpuFlag, CpuModel, Gpu, Image, Name, User};
+use schema::ir::{self, Asset, CpuFlag, CpuModel, Gpu, Image, Name, User};
 use schema::sandbox::{SANDBOXCTL_PATH, SANDBOXD_PATH};
 use schema::workflow::{Class, Offers, Resources, StartupSeconds, UsdPerHour};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,10 @@ pub struct Table {
     pub files: BTreeMap<Name, PathBuf>,
     /// Where the images of the sandboxes are.
     images: Images,
+    /// Whether it can start a runner's companions. Without it, none is placed there that has some,
+    /// and the program is never asked for more than one container.
+    #[serde(default)]
+    companions: bool,
     /// The classes of sandbox that the provider offers roles, by name.
     classes: BTreeMap<Name, SandboxClass>,
 }
@@ -115,7 +119,7 @@ impl Table {
                 gpu: class.gpu.clone(),
                 cpu_features: class.cpu_features.clone(),
                 cpu_model: class.cpu_model.clone(),
-                companions: true,
+                companions: self.companions,
                 assets: true,
             };
             let class = Class {
@@ -196,6 +200,7 @@ struct Sandboxes {
 const SETTLES_WITHIN: Duration = Duration::from_secs(5);
 
 struct Carrying {
+    container: String,
     program: Child,
     said: Said,
 }
@@ -322,21 +327,15 @@ impl Connects for Programs<'_> {
         create.by.saturating_add(after)
     }
 
-    fn said(&self, id: &SandboxId) -> String {
-        let said: Vec<Said> = {
+    fn said(&self, id: &SandboxId, container: &ir::Container) -> String {
+        let said = {
             let sandboxes = unpoisoned(self.sandboxes.lock());
-            let sessions = sandboxes.sessions.get(id.as_str()).into_iter().flatten();
-            sessions.map(|carrying| carrying.said.clone()).collect()
+            let mut sessions = sandboxes.sessions.get(id.as_str()).into_iter().flatten();
+            let session = sessions.find(|it| it.container == container.to_string());
+            session.map(|it| it.said.clone())
         };
         // The program of a lost session has exited, or is about to, and knows why.
-        let by = Deadline::after(Duration::from_millis(100));
-        while !said.iter().any(Said::ended) && by.remaining().is_some() {
-            thread::sleep(Duration::from_millis(1));
-        }
-        let ended = said.iter().find(|said| said.ended());
-        let said = ended.map_or(&*said, std::slice::from_ref);
-        let said = said.iter().map(Said::text).filter(|said| !said.is_empty());
-        said.collect::<Vec<_>>().join("\n")
+        said.map_or_else(String::new, |said| said.whole(Duration::from_millis(100)))
     }
 
     fn connect(
@@ -389,7 +388,11 @@ impl Connects for Programs<'_> {
             // Before the next can fail, as the delete then ends those that are here.
             let sessions = &mut unpoisoned(self.sandboxes.lock()).sessions;
             let sessions = sessions.entry(id.clone()).or_default();
-            sessions.push(Carrying { program, said });
+            sessions.push(Carrying {
+                container: name.to_owned(),
+                program,
+                said,
+            });
         }
         let main = streams.remove(0);
         Ok(Connected {

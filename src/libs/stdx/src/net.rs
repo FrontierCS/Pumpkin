@@ -47,20 +47,29 @@ impl Socket for UnixStream {}
 
 /// Waits up to `wait` for `socket` to become readable (or hit an error or hangup).
 pub fn wait_readable(socket: &(impl AsFd + ?Sized), wait: Duration) -> io::Result<()> {
-    wait_ready(socket, PollFlags::IN, wait)
+    wait_ready(socket, PollFlags::IN, wait).map(drop)
 }
 
 /// Waits up to `wait` for `socket` to become writable (or hit an error or hangup).
 pub fn wait_writable(socket: &(impl AsFd + ?Sized), wait: Duration) -> io::Result<()> {
-    wait_ready(socket, PollFlags::OUT, wait)
+    wait_ready(socket, PollFlags::OUT, wait).map(drop)
 }
 
-fn wait_ready(socket: &(impl AsFd + ?Sized), events: PollFlags, wait: Duration) -> io::Result<()> {
+pub fn is_writable(socket: &(impl AsFd + ?Sized)) -> io::Result<bool> {
+    wait_ready(socket, PollFlags::OUT, Duration::ZERO)
+}
+
+fn wait_ready(
+    socket: &(impl AsFd + ?Sized),
+    events: PollFlags,
+    wait: Duration,
+) -> io::Result<bool> {
     let timeout = Timespec::try_from(wait).ok();
     let fd = socket.as_fd();
     let mut fds = [PollFd::new(&fd, events)];
     match event::poll(&mut fds, timeout.as_ref()) {
-        Ok(_) | Err(Errno::INTR) => Ok(()),
+        Ok(ready) => Ok(ready > 0),
+        Err(Errno::INTR) => Ok(false),
         Err(error) => Err(error.into()),
     }
 }

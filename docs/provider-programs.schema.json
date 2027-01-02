@@ -49,14 +49,14 @@
       "description": "The request of `check`, and of `create`.",
       "properties": {
         "containers": {
-          "description": "One is `main`. The others are its companions.",
+          "description": "One is `main`. Others are its companions, which only a provider with `companions = true` is\nasked for.",
           "items": {
             "$ref": "#/$defs/Container"
           },
           "type": "array"
         },
         "cpu_millis": {
-          "description": "The most CPU that the sandbox may use, or each container, where the platform can't limit\nthem together.",
+          "description": "The most CPU that each container may use.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -66,7 +66,7 @@
           "type": "string"
         },
         "memory_bytes": {
-          "description": "The most memory, likewise. A container finds its limit in `/sys/fs/cgroup/memory.max`.",
+          "description": "The most memory that each may use. A container finds its limit in `/sys/fs/cgroup/memory.max`.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

@@ -22,6 +22,7 @@ address = "localhost:5000"
 program = "pumpkin-docker"
 images = { registry = "here", repository = "pumpkin/roles" }
 settings = { daemon = "<the daemon's ID>" }
+companions = true
 
 [providers.box.program.classes.small]
 cpu_millis = 4000
@@ -31,7 +32,7 @@ startup_seconds = 60
 
 Docker pulls the images itself. So if the registry needs a login, name its helper in `~/.docker/config.json` too: `{ "credHelpers": { "<address>": "<credential_helper>" } }`.
 
-For another daemon, add `host`, as `docker --host` takes it, such as `"ssh://box"`. Set `ServerAliveInterval 30` for it in `~/.ssh/config` here, and `ClientAliveInterval 30` in its `sshd_config`. Otherwise, if one machine dies, a run waits for its sandboxes until its deadline, or they stay until their hard end. Name what `docker` or `ssh` needs of your environment, such as `SSH_AUTH_SOCK`, in the provider's `environment`.
+For another daemon, add `host`, as `docker --host` takes it, such as `"ssh://box"`. Name what `docker` or `ssh` needs of your environment, such as `SSH_AUTH_SOCK`, in the provider's `environment`.
 
 - **An escape** from a sandbox reaches the daemon's machine.
 - **CPU and memory:** nothing sets aside what a class offers, and `main` and each [companion](../../../docs/glossary.md#companion) may each use all that the role asks for. Each sees all of the machine's CPUs, so two tasks that pin themselves to the first share it.

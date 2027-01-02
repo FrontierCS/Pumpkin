@@ -22,7 +22,7 @@ use provider::{
     Create, Found, ImageRef, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef, Sweep,
     UnixTime,
 };
-use schema::ir::{Asset, Command, Image, JsonPointer, Name, User};
+use schema::ir::{Asset, Command, Container, Image, JsonPointer, Name, User};
 use schema::sandbox::{Launch, command_env, command_stderr, command_stdout, pumpkin_dir};
 use schema::workflow::{
     AgentId, At, ByRole, ContainerId, OpPayloadLimit, ParseError, ParseErrors, RoleId, RunnerId,
@@ -64,7 +64,6 @@ fn provider_role(workflow: &Workflow, role: RoleId, instances: NonZeroU32) -> Ro
         user: sandbox.user,
         resources: sandbox.needs.resources(),
         instances,
-        companions: workflow.companions(role).len(),
     }
 }
 
@@ -457,7 +456,8 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             (Err(reason), None) => return Err(reason.into()),
         };
         let recorded = self.made(on, &id, which, SandboxState::Created);
-        let sessions = recorded.and_then(|()| {
+        let unrecorded = |error| (Container::Main, error);
+        let sessions = recorded.map_err(unrecorded).and_then(|()| {
             let (sandbox, opens) = ((which, &id, hosting.provider), (ops, model));
             self.meet(sandbox, registrations, (clock, by), opens, arrivals, wrap)
         });
@@ -467,8 +467,8 @@ impl<'p, H: Host> Sandboxes<'p, H> {
                 id,
                 sessions,
             }),
-            Err(reason) => {
-                let reason = reason + &self.said(on, &id);
+            Err((container, reason)) => {
+                let reason = reason + &self.said(on, &id, &container);
                 Err(Unstarted::Created { which, id, reason })
             }
         }
@@ -570,8 +570,8 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         if disposed { Ok(reason) } else { Err(reason) }
     }
 
-    fn said(&self, on: &Name, id: &SandboxId) -> String {
-        let said = self.providers.get(on).meets.said(id);
+    fn said(&self, on: &Name, id: &SandboxId, container: &Container) -> String {
+        let said = self.providers.get(on).meets.said(id, container);
         said.map_or_else(String::new, |said| {
             format!("; provider `{on}` says: {said}")
         })
@@ -595,10 +595,10 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             id,
             sessions,
         } = started;
-        let lost = sessions.main.ended().is_some();
+        let lost = sessions.lost();
         // First, as a sandbox ends with its session, even if its delete takes long, or fails.
         drop(sessions);
-        self.delete_one(which, &id, lost)
+        self.delete_one(which, &id, lost.as_ref())
     }
 
     pub fn lost(&self, which: Which) -> (Vec<log::Entry>, Result<String, String>) {
@@ -609,7 +609,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             made.map(|made| made.id.clone())
         };
         match id {
-            Some(id) => self.delete_one(which, &id, true),
+            Some(id) => self.delete_one(which, &id, Some(&Container::Main)),
             None => (Vec::new(), Ok(String::new())),
         }
     }
@@ -618,7 +618,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         &self,
         which: Which,
         id: &SandboxId,
-        lost: bool,
+        lost: Option<&Container>,
     ) -> (Vec<log::Entry>, Result<String, String>) {
         let on = self.on(which);
         let done = (stdx::unpoisoned(self.inventory.lock()).created.iter())
@@ -627,11 +627,13 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             return (Vec::new(), Ok(String::new()));
         }
         let mut known = String::new();
-        if lost {
-            known = self.said(on, id);
+        if let Some(container) = lost {
+            known = self.said(on, id, container);
         }
         let (logged, went, recorded) = self.delete_now(which, id);
-        if lost && let Ok(found @ (Found::Something(_) | Found::Nothing)) = &went {
+        if lost.is_some()
+            && let Ok(found @ (Found::Something(_) | Found::Nothing)) = &went
+        {
             known.push_str("; ");
             known.push_str(&there(on, found));
         }

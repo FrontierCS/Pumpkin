@@ -4,11 +4,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use carrier::Heard;
 use process::{Bound, Environment, Run, printed};
 use rustix::process::Pid;
 use schema::frame;
 use schema::ir::GpuModel;
-use schema::sandbox::{FromSandbox, Hello, MAX_HELLO_BYTES, ToSandbox};
+use schema::sandbox::{ALIVE_EVERY, FromSandbox, Hello, MAX_HELLO_BYTES, ToSandbox};
+use stdx::net::Socket;
+use stdx::time::Machine;
 use stdx::{Context, unpoisoned};
 
 use crate::commands::Commands;
@@ -21,7 +24,7 @@ use crate::ops::Ops;
 const GPUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn serve(
-    (input, mut output): (impl Read, impl Write + Send + 'static),
+    (input, mut output): (&impl Socket, impl Write + Send + 'static),
     gpus: Option<Vec<GpuModel>>,
     (serve_ops, serve_model): (bool, bool),
     carrier: Option<Pid>,
@@ -29,6 +32,18 @@ pub fn serve(
     frame::write(&mut output, &hello(gpus), &[])
         .context("opening the session with the gateway failed: sending the hello failed")?;
     let sender = Sender(Arc::new(Mutex::new(Box::new(output))));
+    let alive = sender.clone();
+    thread::Builder::new()
+        .name("alive".to_owned())
+        .spawn(move || {
+            loop {
+                thread::sleep(ALIVE_EVERY);
+                if alive.send(&FromSandbox::Alive, &[]).is_err() {
+                    return;
+                }
+            }
+        })
+        .context("starting the thread that keeps the session alive failed")?;
     let ops = Ops::default();
     if serve_ops {
         ops.serve(sender.clone()).context("serving ops failed")?;
@@ -47,7 +62,11 @@ pub fn serve(
         model,
         puts: Puts::default(),
     };
-    let served = session.serve(&mut BufReader::new(input));
+    let heard = Heard {
+        connection: input,
+        clock: &Machine,
+    };
+    let served = session.serve(&mut BufReader::new(heard));
     // The op in flight, the callers waiting their turns and the model requests in flight end as
     // `sandboxd` exits, which closes their connections.
     session.commands.kill_all();
@@ -117,6 +136,7 @@ impl Session {
     /// session itself failed.
     fn handle(&mut self, message: ToSandbox, body: &[u8]) -> io::Result<()> {
         match message {
+            ToSandbox::Alive => Ok(()),
             ToSandbox::Put { stream, dir, root } => {
                 self.puts.begin(&self.sender, stream, &dir, root)
             }

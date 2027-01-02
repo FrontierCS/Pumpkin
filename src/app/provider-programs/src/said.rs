@@ -93,14 +93,10 @@ impl Said {
         end(unpoisoned(self.end.lock()).make_contiguous())
     }
 
-    pub fn ended(&self) -> bool {
-        self.reader.is_finished()
-    }
-
     /// A process that the program left behind may hold its standard error open.
-    pub fn whole(&self) -> String {
-        let by = Deadline::after(Duration::from_secs(1));
-        while !self.ended() && by.remaining().is_some() {
+    pub fn whole(&self, within: Duration) -> String {
+        let by = Deadline::after(within);
+        while !self.reader.is_finished() && by.remaining().is_some() {
             thread::sleep(Duration::from_millis(1));
         }
         self.text()

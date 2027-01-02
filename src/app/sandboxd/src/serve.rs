@@ -58,7 +58,7 @@ pub fn serve(flags: &Serve) -> Result<(), String> {
     let carrier = socket_peercred(&stream).context("finding who carries the session failed")?;
     let input = stream.try_clone().context("the session's connection")?;
     let (ops, model) = (flags.ops, flags.model);
-    session::serve((input, stream), gpus, (ops, model), Some(carrier.pid))
+    session::serve((&input, stream), gpus, (ops, model), Some(carrier.pid))
 }
 
 fn end_at(until: u64) -> io::Result<()> {

@@ -51,7 +51,7 @@ fn check(cases: &[([Ended; 3], Option<u64>)], expect: &Expect) {
             companions.collect(),
             ended.map(failure),
         );
-        let outcome = gathered.map_or_else(|reason| reason, |_| "started".to_owned());
+        let outcome = gathered.map_or_else(|(_, reason)| reason, |_| "started".to_owned());
         format!("{}: {outcome}", failed.collect::<Vec<_>>().join(", "))
     });
     expect.assert_eq(&lines.collect::<Vec<_>>().join("\n"));

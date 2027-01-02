@@ -18,8 +18,8 @@ use schema::ir::{AbsolutePath, GpuModel};
 use schema::sandbox::op::OpReply;
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Entry, Hello, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES,
-    RelativePath, ToSandbox, file_mode,
+    ALIVE_EVERY, Entry, FromSandbox, Hello, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT,
+    MAX_OP_PAYLOAD_BYTES, RelativePath, ToSandbox, file_mode,
 };
 use schema::workflow::OpPayloadLimit;
 use serde_json::{Value, json};
@@ -520,10 +520,10 @@ fn deadlines() {
         else {
             panic!("expected Freeze");
         };
-        peer_clock.advance(Duration::from_secs(30));
+        peer_clock.advance(Duration::from_secs(20));
         let _ = frame::read::<ToSandbox>(&mut peer);
     });
-    let err = session.freeze(Duration::from_secs(30)).unwrap_err();
+    let err = session.freeze(Duration::from_secs(20)).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::TimedOut);
     assert!(wait_ended(&rx).contains("didn't answer"));
     assert_eq!(
@@ -558,4 +558,27 @@ fn deadlines() {
         Ok(None) | Err(_)
     ));
     drop(session);
+}
+
+/// Or a run would wait on a dead connection until its deadline, and pay for the sandbox behind it.
+#[test]
+fn a_dead_connection_ends_the_session_and_a_quiet_one_does_not() {
+    let clock = FakeClock::new(Some(Duration::from_millis(1)));
+    let (_session, rx, mut peer) = open_with_clock(&clock, None);
+    for _ in 0..20 {
+        clock.advance(ALIVE_EVERY);
+        let (said, _) = frame::read::<ToSandbox>(&mut peer).unwrap().unwrap();
+        assert_eq!(said, ToSandbox::Alive);
+        frame::write(&mut peer, &FromSandbox::Alive, &[]).unwrap();
+    }
+    let mut silent = Duration::ZERO;
+    let reason = loop {
+        match rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(Arrival::Ended { reason }) => break reason,
+            _ => silent += ALIVE_EVERY,
+        }
+        clock.advance(ALIVE_EVERY);
+    };
+    assert!(silent >= Duration::from_secs(150));
+    assert!(reason.contains("nothing came over its connection"));
 }

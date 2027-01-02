@@ -7,6 +7,7 @@ locals {
     images = { registry = "aws", repository = ${jsonencode(aws_ecr_repository.images["roles"].name)} }
     settings = { environment = "main", secret = ${jsonencode(local.modal_secret)} }
     files = { config = "~/.modal.toml" }
+    companions = true
     # Then a table [controllers.${var.name}.providers.modal.program.classes.<name>] for each class.
   EOT
 }

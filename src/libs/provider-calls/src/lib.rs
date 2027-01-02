@@ -28,12 +28,12 @@ pub struct Create<S> {
     pub settings: S,
     /// The sandbox's, which no other ever has: at most 63 lowercase letters, digits, `.` and `-`.
     pub id: String,
-    /// One is `main`. The others are its companions.
+    /// One is `main`. Others are its companions, which only a provider with `companions = true` is
+    /// asked for.
     pub containers: Vec<Container>,
-    /// The most CPU that the sandbox may use, or each container, where the platform can't limit
-    /// them together.
+    /// The most CPU that each container may use.
     pub cpu_millis: u64,
-    /// The most memory, likewise. A container finds its limit in `/sys/fs/cgroup/memory.max`.
+    /// The most memory that each may use. A container finds its limit in `/sys/fs/cgroup/memory.max`.
     pub memory_bytes: u64,
     /// The sandbox's hard end, at which its containers exit. If the platform can, have it end the
     /// sandbox then, whatever they do.

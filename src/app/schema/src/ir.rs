@@ -304,9 +304,9 @@ pub struct RunnerRuntime {
     #[serde(default, skip_serializing_if = "Env::is_empty")]
     pub env: Env,
     /// The containers that each of the runner's sandboxes holds beside its own, each named once
-    /// among them. They share the sandbox's `needs` and its lifetime. Only a class that holds
-    /// companions takes the runner, and it is refused, before any image is built, if they are more
-    /// than its provider's sandbox holds for its needs.
+    /// among them. They share the sandbox's lifetime. Each may use all the CPU and memory that the
+    /// role's `needs` name, though a provider may have no more than that for all of them together.
+    /// Only a class that offers companions takes the runner.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub companions: Vec<Companion>,
 }

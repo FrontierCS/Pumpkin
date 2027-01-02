@@ -236,6 +236,7 @@ fn placed_companions() {
         error.help,
         [
             "declare no companions",
+            "set `companions = true` for provider `gpus`, if its program can start them",
             "add a class that holds 15 companions with 1 × `NVIDIA H100 80GB HBM3`, and at least 0.5 CPUs and 1.0 GiB",
         ]
     );
@@ -278,6 +279,7 @@ fn placed_assets() {
         error.help,
         [
             "declare no companions",
+            "set `companions = true` for provider `cloud`, if its program can start them",
             "declare no assets",
             "add a class that holds 1 companion and the role's assets with at least 8 CPUs and 2.0 GiB",
         ]

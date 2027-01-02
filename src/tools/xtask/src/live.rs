@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use std::{env, fs, process, thread};
@@ -37,8 +37,21 @@ pub fn provider(config: &Path) -> Result<()> {
         run
     };
     run(&mut outcome("docs/examples/hello/task.star"))?;
-    run(outcome(PROBE).args(["--arg", "companion=true"]))?;
-    for example in ["companions", "assets"] {
+    // A provider may offer none.
+    let mut check = Command::new(install.join("bin/pumpkin"));
+    check.args(["check", PROBE, "--arg", "companion=true", "--config"]);
+    let companions = check.arg(&config).output()?.status.success();
+    run(outcome(PROBE).args(["--arg", &format!("companion={companions}")]))?;
+    let held: &[&str] = if companions {
+        &["companions", "assets"]
+    } else {
+        eprintln!(
+            "No class of {} offers companions, so none is tried.",
+            config.display()
+        );
+        &["assets"]
+    };
+    for example in held {
         let outcome = read(&mut outcome(&format!("docs/examples/{example}/task.star")))?;
         let outcome: Value = serde_json::from_str(&outcome)?;
         let values = &outcome["verdict"]["result"]["values"];
@@ -51,8 +64,10 @@ pub fn provider(config: &Path) -> Result<()> {
             return Err(format!("the example `{example}` failed: {values:#}").into());
         }
     }
-    let id = read(started(PROBE).args(["--arg", "lasts=true"]))?;
-    let ended = ends_without_driver(&runs.join(id));
+    let lasts = || read(started(PROBE).args(["--arg", "lasts=true"]));
+    let (killed, kept) = (lasts()?, lasts()?);
+    let ended = ends_without_driver(&runs.join(killed), &runs.join(&kept));
+    run(pumpkin("cancel").arg(kept))?;
     // Then the machine ends too, or `reap` says that it still found it.
     thread::sleep(Duration::from_mins(2));
     run(&mut pumpkin("reap"))?;
@@ -60,63 +75,88 @@ pub fn provider(config: &Path) -> Result<()> {
     each_delete_found(&runs)
 }
 
-fn ends_without_driver(record: &Path) -> Result<()> {
-    // The three minutes that the guide gives, and the time that a platform takes to end a machine.
-    const ENDS_WITHIN: Duration = Duration::from_mins(3 + 2);
-    let by = Deadline::after(Duration::from_mins(10));
-    let log = || fs::read_to_string(record.join("log.jsonl")).unwrap_or_default();
-    while !log().contains("agent_started") {
-        if by.remaining().is_none() {
-            return Err("the probe's agent didn't start in 10 minutes".into());
-        }
-        thread::sleep(Duration::from_secs(1));
-    }
-    let read =
-        |path| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(record.join(path))?)?) };
-    let (sandbox, providers) = (read("agents/agent/sandbox.json")?, read("provider.json")?);
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    let provider = &providers["providers"][text(&sandbox["provider"])]["report"];
-    let id = text(&sandbox["id"]);
-    let mut settings = provider["settings"].clone();
-    for (setting, path) in provider["files"].as_object().into_iter().flatten() {
-        settings[setting] = path.clone();
-    }
-    let session = Call::Session(Session {
-        settings,
-        id: id.clone(),
-        container: "main".to_owned(),
-        command: vec!["/.pumpkin/sandboxd".to_owned(), "--help".to_owned()],
-    });
-    let session = session.args()?;
-    let sha256 = text(&provider["sha256"]);
-    let program = record
-        .with_file_name(".programs")
-        .join(sha256.trim_start_matches("sha256:"));
-    let runs = || -> Result<bool> {
-        let mut timeout = Command::new("timeout");
-        timeout.arg("60").arg(&program).args(&session);
-        // As Pumpkin never gives a session a file, such as `/dev/null`.
-        timeout.stdin(Stdio::piped());
-        Ok(timeout.output()?.status.success())
-    };
-    if !runs()? {
+fn ends_without_driver(killed: &Path, kept: &Path) -> Result<()> {
+    // A platform takes time to notice, and to end a machine.
+    const ENDS_WITHIN: Duration = Duration::from_mins(5);
+    let (ends, lasts) = (
+        RunsCommands::in_agent(killed)?,
+        RunsCommands::in_agent(kept)?,
+    );
+    if !(ends.still()? && lasts.still()?) {
         return Err("a second command in a container that runs failed".into());
     }
-    let driver = fs::read_to_string(record.join("driver.pid"))?;
+    let driver = fs::read_to_string(killed.join("driver.pid"))?;
     run(Command::new("kill").args(["-KILL", driver.trim()]))?;
     let by = Deadline::after(ENDS_WITHIN);
-    while runs()? {
+    let mut seen_gone = 0;
+    while seen_gone < 3 {
         if by.remaining().is_none() {
             return Err(format!(
-                "sandbox {id} still runs {} minutes after its driver was killed: end a session's \
-                 command once its input ends or its connection is dead",
-                ENDS_WITHIN.as_secs() / 60
+                "the sandbox of {} still runs {} minutes after its driver was killed, or no command \
+                 runs in that of {} either: end a session's command once its input ends",
+                killed.display(),
+                ENDS_WITHIN.as_secs() / 60,
+                kept.display()
             )
             .into());
         }
+        // A command may fail for want of a connection too, and then so does the other.
+        seen_gone = if !ends.still()? && lasts.still()? {
+            seen_gone + 1
+        } else {
+            0
+        };
         thread::sleep(Duration::from_secs(5));
     }
     Ok(())
+}
+
+/// Runs a command in the sandbox of a run's agent, as its provider's `session`.
+struct RunsCommands {
+    program: PathBuf,
+    session: [String; 2],
+}
+
+impl RunsCommands {
+    fn in_agent(record: &Path) -> Result<Self> {
+        let by = Deadline::after(Duration::from_mins(10));
+        let log = || fs::read_to_string(record.join("log.jsonl")).unwrap_or_default();
+        while !log().contains("agent_started") {
+            if by.remaining().is_none() {
+                return Err("the probe's agent didn't start in 10 minutes".into());
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        let read =
+            |path| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(record.join(path))?)?) };
+        let (sandbox, providers) = (read("agents/agent/sandbox.json")?, read("provider.json")?);
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let provider = &providers["providers"][text(&sandbox["provider"])]["report"];
+        let mut settings = provider["settings"].clone();
+        for (setting, path) in provider["files"].as_object().into_iter().flatten() {
+            settings[setting] = path.clone();
+        }
+        let session = Call::Session(Session {
+            settings,
+            id: text(&sandbox["id"]),
+            container: "main".to_owned(),
+            command: vec!["/.pumpkin/sandboxd".to_owned(), "--help".to_owned()],
+        });
+        let sha256 = text(&provider["sha256"]);
+        let programs = record.with_file_name(".programs");
+        Ok(Self {
+            program: programs.join(sha256.trim_start_matches("sha256:")),
+            session: session.args()?,
+        })
+    }
+
+    fn still(&self) -> Result<bool> {
+        let mut timeout = Command::new("timeout");
+        timeout.arg("60").arg(&self.program).args(&self.session);
+        // As Pumpkin never gives a session a file, such as `/dev/null`.
+        timeout.stdin(Stdio::piped());
+        Ok(timeout.output()?.status.success())
+    }
 }
 
 fn each_delete_found(runs: &Path) -> Result<()> {
@@ -281,6 +321,7 @@ program = "./program"
 images = {{ registry = "here", repository = "pumpkin/roles" }}
 settings = {{ daemon = "{daemon}" }}
 files = {{ login = "~/login" }}
+companions = true
 classes.small = {{ cpu_millis = 4000, memory_bytes = 4294967296, startup_seconds = 120 }}
 "#
     ))

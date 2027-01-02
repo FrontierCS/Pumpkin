@@ -400,7 +400,7 @@ impl Program {
                 if status.success() {
                     return Ok(());
                 }
-                let why = match said.whole() {
+                let why = match said.whole(Duration::from_secs(1)) {
                     why if why.is_empty() => format!("it ended with {status}, and said nothing"),
                     why => why,
                 };

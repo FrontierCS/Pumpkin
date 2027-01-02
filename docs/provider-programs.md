@@ -11,11 +11,9 @@ check {...}, as a create
 create {"settings":{"zone":"b","size":"large"},"id":"20261228-214116-8de6d5d8.lease-0",
   "containers":[
     {"name":"main","image":"registry.example/pumpkin/roles@sha256:5f70...",
-     "user":{"uid":1000,"gid":1000},"command":["/.pumpkin/sandboxd","serve",...]},
-    {"name":"db","image":"registry.example/pumpkin/roles@sha256:9c1e...",
-     "user":{"uid":1000,"gid":1000},"command":[...]}],
+     "user":{"uid":1000,"gid":1000},"command":["/.pumpkin/sandboxd","serve",...]}],
   "cpu_millis":2000,"memory_bytes":4294967296,"until_unix_seconds":1798497796}
-session {"settings":{"zone":"b"},"id":"20261228-214116-8de6d5d8.lease-0","container":"db",
+session {"settings":{"zone":"b"},"id":"20261228-214116-8de6d5d8.lease-0","container":"main",
   "command":["/.pumpkin/sandboxd","stdio"]}
 delete {"settings":{"zone":"b"},"id":"20261228-214116-8de6d5d8.lease-0"}
 ```
@@ -60,29 +58,29 @@ Start each container, then return.
 | --- | --- | --- |
 | `settings` | yes | The `settings` of the provider's table and of the class's. Of a name in both, the class's. |
 | `id` | yes | The sandbox's, which no other ever has: at most 63 lowercase letters, digits, `.` and `-`. |
-| `containers` | yes | One is `main`. The others are its companions. |
+| `containers` | yes | One is `main`. Others are its companions, which only a provider with `companions = true` is asked for. |
 | `containers[].name` | yes | A DNS label. |
 | `containers[].image` | yes | For Linux on x86-64, with zstd layers. The platform pulls it by a right of its own. Its environment and working directory apply. |
 | `containers[].user` | yes | Run it as this user, whom the image names too. |
 | `containers[].user.uid` | yes | The user's number. |
 | `containers[].user.gid` | yes | The group's number. |
 | `containers[].command` | yes | The container's first process, in place of the image's entrypoint and command. It needs no capability. |
-| `cpu_millis` | yes | The most CPU that the sandbox may use, or each container, where the platform can't limit them together. |
-| `memory_bytes` | yes | The most memory, likewise. A container finds its limit in `/sys/fs/cgroup/memory.max`. |
+| `cpu_millis` | yes | The most CPU that each container may use. |
+| `memory_bytes` | yes | The most memory that each may use. A container finds its limit in `/sys/fs/cgroup/memory.max`. |
 | `until_unix_seconds` | yes | The sandbox's hard end, at which its containers exit. If the platform can, have it end the sandbox then, whatever they do. |
 
-**Close it.** Give each container a fresh root and a network namespace of its own. If `main` is alone, no network interface but loopback may be up. Otherwise, all share a network that has nothing else, and find each other there by name. `sandboxd` looks as it starts, and then refuses its session:
+**Close it.** Give `main` a fresh root, and a network namespace of its own in which no interface but loopback is up. `sandboxd` looks as it starts, and then refuses its session:
 
-- if an interface other than loopback is up, or with companions, if there is a default route or one by a gateway, as in every pod network, even if a policy closes it;
+- if another interface is up;
 - if it isn't its container's first process, or runs as root;
 - if `/sys/fs/cgroup/memory.max` holds no limit;
 - if the role's user may write to `/`, `/.pumpkin` or what that holds, or `/pumpkin` holds files already.
 
-It can't see two ways out that you have to close: to the machine that the containers run on, often at the network's first address, and to a name server that answers for public names. Where one sandbox could starve another, limit processes, swap and, if the platform can, disk.
+Where one sandbox could starve another, limit processes, swap and, if the platform can, disk.
 
 **Give it CPUs of its own** if the platform can. Under a limit alone, it sees all CPUs of its machine, and two tasks that measure speed may both pin themselves to the first, and take twice as long.
 
-**If you make a machine for each sandbox,** have it end by itself, as no delete comes if Pumpkin has died: at the hard end, once `main` has exited, and if no container starts within a time that you choose, such as an hour. `main` exits by itself a minute after the class's `startup_seconds` are over, if no session has come. If you can't, refuse the create, unless a setting of yours allows that by name. Where the platform can't close a container's network as above, make a machine too, and run the containers there with Docker.
+**If you make a machine for each sandbox,** have it end by itself, as no delete comes if Pumpkin has died: at the hard end, once `main` has exited, and if no container starts within a time that you choose, such as an hour. `main` exits by itself a minute after the class's `startup_seconds` are over, if no session has come. If you can't, refuse the create, unless a setting of yours allows that by name. Where the platform can't close a container's network as above, make a machine too, and run the container there with Docker.
 
 **Leave cleaning up to the delete,** which follows however the create ends. At its deadline, even if the driver has died, or at a cancel, its process group gets SIGTERM, and ten seconds later SIGKILL. The delete runs five seconds after a create that failed, which isn't tried again. What the platform makes later runs on, and is paid for. So if it may still carry out a request that timed out, wait until you know.
 
@@ -90,28 +88,35 @@ It can't see two ways out that you have to close: to the machine that the contai
 
 ## Session
 
-Execute `command` in `container`, and carry its standard input and output, byte by byte and without a terminal. If you can, run it as another user than the image's, such as `65534:65534`, so that the role's commands can't kill it. That takes a kernel that keeps users apart: in gVisor, they can still end the container's first process.
+Execute `command` in `container`, and carry its standard input and output, byte by byte and without a terminal. When the input ends, end that of `command`, which then exits, and the sandbox with it. When `command` ends, exit too, and say on the standard error what you know of why. Do no more: whether the connection is still alive, Pumpkin finds out itself, at both of its ends.
+
+If you can, run it as another user than the image's, such as `65534:65534`, so that the role's commands can't kill it. That takes a kernel that keeps users apart: in gVisor, they can still end the container's first process.
 
 A session can take hours, mostly silent, and a run may hold hundreds at once. So if a small program can carry it, such as `ssh`, let that replace yours. If only a large library can, let one process carry all sessions of a run, behind a small one for each, as [an example](examples/modal/pumpkin-modal) does.
 
-- **When the input ends,** end that of `command`. It then exits, and the sandbox with it.
-- **When the connection dies without a word,** have both sides notice within three minutes. Here, the program exits, or the run waits until its deadline. There, the input of `command` ends, and the sandbox with it. If your platform takes longer, the sandbox runs on that long, and is paid for, so tell your users. For `ssh`, set `ServerAliveInterval` here and `ClientAliveInterval` in the `sshd_config` there.
-- **When the session is lost,** say why in the last lines on the standard error.
-
 ## Delete
 
-Delete the sandbox, return within ten minutes, once it can't run on, and print what was there: `{"found":"db Exited (1) 3 minutes ago"}`, or `{"found":null}` if nothing was.
+Delete the sandbox, return within ten minutes, once it can't run on, and print what was there: `{"found":"main Exited (1) 3 minutes ago"}`, or `{"found":null}` if nothing was.
 
-- **Its containers may have exited,** as each does with its session. Keep what you can of them until the delete, and say how each ended and what it wrote last, by which a person learns why a sandbox was lost.
+- **Its container may have exited,** as it does with its session. Keep what you can of it until the delete, and say how it ended and what it wrote last, by which a person learns why a sandbox was lost.
 - **It may come again,** or after a create that made nothing. Before a run, Pumpkin asks to delete `pumpkin.none`, which never exists.
 - **Fail if you reach another place,** such as another account. Otherwise a sandbox that runs on counts as gone. So have the settings name the place by something that only it has. Or, as those who share them may each log in to another place, note it in a file at the create, and compare.
 - **Keep reading old settings.** A reap passes those in the run's record, not today's.
 
+## Companions
+
+A [runner](glossary.md#runner) may declare containers that run beside `main`, such as a database. Your program can do without: only a provider with `companions = true` in its table is asked for more than one container. To offer them:
+
+- **Join them** by a network that has nothing else, on which each finds the others by name. `sandboxd` refuses one with a default route, or a route by a gateway, as every pod network has, even if a policy closes it.
+- **Close two ways out** that it can't see: to the machine that the containers run on, often at the network's first address, and to a name server that answers for public names.
+- **Open a session to each** as it is asked for, and have a delete say of each how it ended.
+- **Leave them idle** for five minutes, and then connect from one to another, as some networks forget a silent peer.
+
 ## Trying it
 
-Run these [examples](examples/README.md) with your configuration: `hello`; `companions` and `assets`, whose results have to count as many `held` as `of`; and `probe` with `--arg companion=true`, which fails if a sandbox isn't closed, be it alone or with a companion. Leave companions idle for five minutes too, and then connect from one to another, as some networks forget a silent peer.
+Run these [examples](examples/README.md) with your configuration: `hello`; `assets`, whose result has to count as many `held` as `of`; and `probe`, which fails if a sandbox isn't closed. With companions, run `companions` too, which counts likewise, and `probe` with `--arg companion=true`.
 
-Then see that a sandbox ends without its driver. In a checkout of Pumpkin, `cargo xtask live provider <configuration>` does this, and all but the idle companions:
+Then see that a sandbox ends without its driver. In a checkout of Pumpkin, `cargo xtask live provider <configuration>` does all this:
 
 ```sh
 id=$(./pumpkin run "$(./pumpkin examples --path probe)" --config my-cloud.toml --arg lasts=true)

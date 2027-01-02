@@ -7,6 +7,7 @@
 //! also wait behind a frame being sent under another deadline.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::io::{self, BufReader};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,15 +18,16 @@ use std::time::Duration;
 use std::{fmt, fs};
 
 use bound::{Bound, Until};
-use carrier::Carried;
+use carrier::{Carried, Heard};
 use ended::Ended;
 pub use op::Op;
 use schema::ir::{AbsolutePath, GpuModel, Mode};
 use schema::sandbox::op::{OpCall, OpReply};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Entry, ExitStatus, FromSandbox, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT,
-    MAX_OP_PAYLOAD_BYTES, RelativePath, Root, ToSandbox, dir_mode, pumpkin_dir, pumpkin_subdirs,
+    ALIVE_EVERY, Entry, ExitStatus, FromSandbox, MAX_MODEL_REQUEST_BYTES,
+    MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES, RelativePath, Root, ToSandbox, dir_mode,
+    pumpkin_dir, pumpkin_subdirs,
 };
 use schema::workflow::OpPayloadLimit;
 use stdx::time::Clock;
@@ -57,6 +59,8 @@ pub struct Session<C> {
     id: u64,
     shared: Arc<Shared>,
     reader: Option<JoinHandle<()>>,
+    // Dropping it ends the thread that keeps the session alive.
+    _alive: mpsc::Sender<Infallible>,
     gpus: Option<Vec<GpuModel>>,
     clock: C,
 }
@@ -265,14 +269,28 @@ impl<C: Clock> Session<C> {
             takes_models,
             models: BTreeMap::new(),
         };
+        let (alive, dropped) = mpsc::channel();
+        // The reader can't do it, as it waits while nobody takes what it has read.
+        thread::Builder::new()
+            .name("alive".to_owned())
+            .spawn({
+                let (shared, clock) = (Arc::clone(&shared), clock.clone());
+                let by = clock.now() + ALIVE_EVERY;
+                move || shared.keep_alive((&clock, by), &dropped)
+            })
+            .map_err(|error| context("the thread that keeps the session alive", &error))?;
         let reader = thread::Builder::new()
             .name("session".to_owned())
-            .spawn(move || route(assembler))
+            .spawn({
+                let clock = clock.clone();
+                move || route(assembler, &clock)
+            })
             .map_err(|error| context("the session's reader thread didn't start", &error))?;
         Ok(Self {
             id,
             shared,
             reader: Some(reader),
+            _alive: alive,
             gpus,
             clock,
         })
@@ -675,6 +693,25 @@ impl Shared {
         }
     }
 
+    fn keep_alive(&self, (clock, mut by): (&impl Clock, Duration), dropped: &Receiver<Infallible>) {
+        while self.ended.get().is_none() {
+            if let Some(wait) = (Bound { clock, by }).wait() {
+                match dropped.recv_timeout(wait) {
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            by = clock.now() + ALIVE_EVERY;
+            let writer = lock(&self.writer);
+            // Without room, the sandbox has what was sent before still to read, and a write would
+            // hold up those that have a deadline.
+            if let Ok(true) = stdx::net::is_writable(&self.connection) {
+                let by = Bound { clock, by };
+                let _ = self.write(&writer, &ToSandbox::Alive, &[], by, Due::Request);
+            }
+        }
+    }
+
     fn write_failed(&self, error: &io::Error, due: Due) -> io::Error {
         // A failed write may leave part of a frame on the connection.
         if error.kind() == io::ErrorKind::TimedOut {
@@ -721,10 +758,11 @@ impl Shared {
     }
 }
 
-fn route(mut ops: Assembler) {
+fn route(mut ops: Assembler, clock: &impl Clock) {
     let shared = Arc::clone(&ops.shared);
     let routes = &shared.routes;
-    let mut reader = BufReader::new(&shared.connection);
+    let connection = &shared.connection;
+    let mut reader = BufReader::new(Heard { connection, clock });
     let reason = loop {
         let (message, body) = match schema::frame::read::<FromSandbox>(&mut reader) {
             Ok(Some(frame)) => frame,
@@ -733,6 +771,7 @@ fn route(mut ops: Assembler) {
             Err(error) => break format!("the session failed: {error}"),
         };
         let outcome = match message {
+            FromSandbox::Alive => Ok(()),
             FromSandbox::Op { op, call, size } => ops.open(op, call, size),
             FromSandbox::OpData { op } => ops.data(op, &body),
             FromSandbox::ModelRequest {
