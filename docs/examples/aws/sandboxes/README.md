@@ -2,7 +2,7 @@
 
 For whoever runs Pumpkin's drivers on AWS and wants each sandbox on an EC2 instance of its own. `pumpkin-ec2` is a [provider's program](../../../provider-programs.md) in one file, and the Terraform module beside it makes what that needs. Copy both into a repository of your own, and change them.
 
-It starts with `python3` 3.9 or newer, and gets boto3 by [`uv`](https://docs.astral.sh/uv/) from PyPI, once on each machine. On the driver's machine, a sandbox takes a second of CPU, 8 MB while it starts and again while it ends, beside 1 GB for all together, and 2 MB while it runs.
+It starts with `python3` 3.9 or newer, and gets boto3 by [`uv`](https://docs.astral.sh/uv/) from PyPI, once on each machine. On the driver's machine, a sandbox takes three seconds of CPU, 8 MB while it starts and again while it ends, beside 1.5 GB for all together, and 2 MB while it runs.
 
 ## Setting it up
 
@@ -74,7 +74,7 @@ It could also take the role of Systems Manager's [Default Host Management](https
 
 ## How a sandbox ends
 
-- **Its session ends,** or its driver does: at once, and the instance ends itself.
+- **Its session ends,** or its driver does: at once, and the instance ends itself. A delete waits until AWS says that it has, which takes some 20 seconds.
 - **The driver's machine falls silent:** within three minutes.
 - **Its time is over:** at the [hard end](../../../providers.md#how-long-a-sandbox-can-last). Soon after, a timer in EventBridge Scheduler ends the instance from outside. No message says when the timer may not, so that the instance runs on if nothing else ends it.
 - **No container has started:** an hour after the instance's boot.

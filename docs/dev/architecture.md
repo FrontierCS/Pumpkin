@@ -60,7 +60,7 @@ Each member's SSH key runs a forced command naming them. This prevents accidents
 
 ### Deadlines and spending bounds
 
-The core's hard end is when it abandons an unfinished run. If the driver dies, the sandboxes end with their sessions. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
+The core's hard end is when it abandons an unfinished run. If the driver dies, the sandboxes end with their sessions. Each end of a session gives it up after 150 seconds without a byte, so they end too if the driver freezes or the network fails, whatever carries the session. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
 
 ### The run record
 

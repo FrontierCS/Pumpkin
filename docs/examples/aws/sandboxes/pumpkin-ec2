@@ -117,13 +117,15 @@ def main() -> None:
         os.execvp("ssh", ssh(directory, session_script(request)))
     if call == "create":
         return create(request, directory)
+    if call == "delete":
+        return delete(request, directory)
     if not HAS_BOTO3:
         sys.exit(ask_aws(call, request).returncode)
     try:
         settings = Settings(**request["settings"])
     except TypeError as wrong:
         sys.exit(f"the provider's settings don't fit this program: {wrong}")
-    calls = {"check": check, "launch": launch, "look": look, "delete": delete}
+    calls = {"check": check, "launch": launch, "look": look, "end": end, "wait": wait}
     try:
         calls[call](settings, request, directory)
     except (BotoCoreError, ClientError) as error:
@@ -193,6 +195,19 @@ def create(request: dict, directory: Path) -> None:
         time.sleep(0.1)
 
 
+def delete(request: dict, directory: Path) -> None:
+    ended = ask_aws("end", request, stdout=subprocess.PIPE)
+    if ended.returncode:
+        sys.exit(ended.returncode)
+    found = json.loads(ended.stdout)
+    # By a call of its own, as those that wait would take all turns from those that still have to
+    # end an instance.
+    if found and ask_aws("wait", request).returncode:
+        sys.exit(1)
+    shutil.rmtree(directory, ignore_errors=True)
+    print(json.dumps({"found": ", ".join(found) or None}))
+
+
 def check(settings: Settings, request: dict, _: Path) -> None:
     aws = reach(settings)
     lent_to_pull(aws, settings)
@@ -246,9 +261,10 @@ def look(settings: Settings, request: dict, _: Path) -> None:
             )
 
 
-def delete(settings: Settings, request: dict, directory: Path) -> None:
+def end(settings: Settings, request: dict, directory: Path) -> None:
+    """Prints the state in which it finds each instance of the sandbox, and ends it."""
     aws = reach(settings)
-    _, account, timers = place(settings)
+    _, account, _ = place(settings)
     reached = aws.client("sts").get_caller_identity()["Account"]
     if reached != account:
         sys.exit(f"the credentials are of the AWS account {reached}, and `timers` names {account}")
@@ -259,16 +275,22 @@ def delete(settings: Settings, request: dict, directory: Path) -> None:
         if time.time() - launching.stat().st_mtime < LISTS_WITHIN_SECONDS:
             say("waiting for EC2 to list the instance that it was asked for")
             sys.exit(NOT_YET)
-    found = []
     for instance in instances:
         if not has_ended(instance):
             terminate(ec2, instance["InstanceId"])
-        # Without an instance, the timer stays, as it may have to end one that EC2 lists later.
-        with contextlib.suppress(BotoCoreError, ClientError):
-            aws.client("scheduler").delete_schedule(Name=request["id"], GroupName=timers)
-        found.append(state(instance))
-    shutil.rmtree(directory, ignore_errors=True)
-    print(json.dumps({"found": ", ".join(found) or None}))
+    print(json.dumps([state(instance) for instance in instances]))
+
+
+def wait(settings: Settings, request: dict, _: Path) -> None:
+    """Returns once the sandbox's instances have ended, and can't run on."""
+    aws = reach(settings)
+    aws.client("ec2").get_waiter("instance_terminated").wait(
+        Filters=named(request), WaiterConfig={"Delay": 2, "MaxAttempts": 240}
+    )
+    # Without an instance, the timer stays, as it may have to end one that EC2 lists later.
+    _, _, timers = place(settings)
+    with contextlib.suppress(BotoCoreError, ClientError):
+        aws.client("scheduler").delete_schedule(Name=request["id"], GroupName=timers)
 
 
 def create_script(request: dict) -> str:
